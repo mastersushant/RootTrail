@@ -1,0 +1,903 @@
+openapi: 3.1.0
+info:
+  title: RootTrail Investigate API
+  version: 1.0.0
+  description: |
+    Public REST interface of RootTrail Investigate MVP (feature 001-investigate-mvp).
+    Versioned by URL prefix `/api/v1`. All endpoints are served by the `app` deployable.
+
+    Authentication:
+    - `sso` (session cookie from OIDC login, research R14) with roles VIEWER, OPERATOR and AUDITOR.
+      State-changing calls also need the `X-XSRF-TOKEN` header.
+    - `webhookToken`: per alert source bearer token (intake only), plus a per-source network
+      allow-list (403) and rate limit (429) (FR-041, research R4). Failed authentication and
+      non-allow-listed callers are audited as CALLBACK_REJECTED.
+    - `mattermostContext`: HMAC-signed `context` inside Mattermost callbacks; state-changing
+      callbacks are bound to the Mattermost user and carry a single-use nonce (FR-039, research R13).
+    - `/mcp` (not part of this document, contracts/mcp-tools.md): OIDC bearer access token with the
+      OPERATOR role, served only through the internal Ingress.
+
+    Per-service access control (FR-040, research R14): VIEWER and OPERATOR see, grade and (OPERATOR)
+    change only services whose `owningGroups` include one of their SSO groups. List endpoints
+    (investigations, alerts, queue, KPIs, services, audit events) are filtered to those services;
+    single-object endpoints of other services return 404. AUDITOR reads every service and the audit
+    record but has no change rights (403 on every state-changing call, including grading). Global
+    operations (global kill switch, service creation, imports) need OPERATOR plus membership of the
+    configured platform-operator group.
+
+    Content returned by these endpoints is already redacted (FR-009).
+servers:
+  - url: https://roottrail.internal
+security:
+  - sso: []
+tags:
+  - name: intake
+  - name: investigations
+  - name: grading
+  - name: kpis
+  - name: services
+  - name: safety
+  - name: audit
+  - name: imports
+  - name: integrations
+  - name: session
+
+paths:
+  /api/v1/intake/alertmanager:
+    post:
+      tags: [intake]
+      summary: Receive an Alertmanager webhook (FR-001)
+      description: Alertmanager webhook_config payload, version "4". Returns 202 once alerts are recorded; investigation starts asynchronously. A re-fire with a known alert key updates the existing alert (notificationCount, last-seen time, status) instead of creating a new one (research R4). Authentication failures return 401 and are audited as CALLBACK_REJECTED.
+      security: [{ webhookToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/SourceInstance'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AlertmanagerWebhook' }
+      responses:
+        '202': { $ref: '#/components/responses/IntakeAccepted' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { description: 'Caller address not in the source allow-list (FR-041); audited', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '413': { $ref: '#/components/responses/Problem' }
+        '429': { description: 'Per-source rate limit exceeded (FR-041); Retry-After header set', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+  /api/v1/intake/grafana:
+    post:
+      tags: [intake]
+      summary: Receive a Grafana unified alerting webhook (FR-001)
+      description: Same deduplication and authentication-failure auditing (CALLBACK_REJECTED) as the Alertmanager intake.
+      security: [{ webhookToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/SourceInstance'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GrafanaWebhook' }
+      responses:
+        '202': { $ref: '#/components/responses/IntakeAccepted' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { description: 'Caller address not in the source allow-list (FR-041); audited', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '429': { description: 'Per-source rate limit exceeded (FR-041); Retry-After header set', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+
+  /api/v1/investigations:
+    get:
+      tags: [investigations]
+      summary: List investigations with filters (FR-024, US2-1)
+      parameters:
+        - { name: service, in: query, schema: { type: array, items: { type: string } }, style: form, explode: true }
+        - { name: status, in: query, schema: { type: array, items: { $ref: '#/components/schemas/InvestigationStatus' } } }
+        - { name: outcome, in: query, schema: { type: array, items: { $ref: '#/components/schemas/Outcome' } } }
+        - { name: grade, in: query, schema: { type: array, items: { $ref: '#/components/schemas/GradeFilter' } } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        '200':
+          description: Page of investigations, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/InvestigationSummary' } }
+                  nextCursor: { type: [string, 'null'] }
+  /api/v1/investigations/{id}:
+    get:
+      tags: [investigations]
+      summary: Investigation detail with current RCA (US2-2, US2-3)
+      parameters: [ { $ref: '#/components/parameters/Id' } ]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InvestigationDetail' }
+          description: OK
+        '404': { $ref: '#/components/responses/Problem' }
+  /api/v1/investigations/{id}/trace:
+    get:
+      tags: [investigations]
+      summary: Ordered, redacted trace steps (FR-025)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: afterSeq, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 500, default: 200 } }
+      responses:
+        '200':
+          description: Trace page plus chain verification status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [steps, chainVerified]
+                properties:
+                  steps: { type: array, items: { $ref: '#/components/schemas/TraceStep' } }
+                  chainVerified: { type: boolean, description: 'hash chain recomputed over returned range (research R10)' }
+                  nextAfterSeq: { type: [integer, 'null'] }
+  /api/v1/investigations/{id}/evidence/{label}:
+    get:
+      tags: [investigations]
+      summary: One evidence item with exact query and reproducible link (FR-007, SC-006)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: label, in: path, required: true, schema: { type: string, pattern: '^E[0-9]+$' } }
+      responses:
+        '200':
+          content: { application/json: { schema: { $ref: '#/components/schemas/EvidenceItem' } } }
+          description: OK
+        '404': { $ref: '#/components/responses/Problem' }
+  /api/v1/investigations/{id}/grades:
+    get:
+      tags: [grading]
+      summary: Grade history, newest first (FR-030)
+      parameters: [ { $ref: '#/components/parameters/Id' } ]
+      responses:
+        '200':
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Grade' } } } }
+          description: OK
+    post:
+      tags: [grading]
+      summary: Record or change a grade from the web UI (FR-028, US3-1, US3-4)
+      description: VIEWER or OPERATOR who belongs to one of the service's owning groups may grade (FR-040); AUDITOR may not (403). A new grade supersedes the previous one; history is kept (audited as GRADE_RECORDED for the first grade, GRADE_CHANGED for later ones).
+      parameters: [ { $ref: '#/components/parameters/Id' } ]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/GradeRequest' } } }
+      responses:
+        '201':
+          content: { application/json: { schema: { $ref: '#/components/schemas/Grade' } } }
+          description: Created
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+  /api/v1/investigations/{id}/acknowledge:
+    post:
+      tags: [grading]
+      summary: Record a human acknowledgement from the web UI (FR-036, auto-triage KPI SC-002, research R20)
+      description: |
+        One of the acknowledgement sources (ack source `ROOTTRAIL_ACTION`). Grades, usefulness ratings and
+        re-delivery requests on the investigation are also recorded as `ROOTTRAIL_ACTION` acknowledgements;
+        the Mattermost Acknowledge button is `MATTERMOST_ACKNOWLEDGE`; Alertmanager silences covering an
+        alert are `ALERTMANAGER_SILENCE`. Each alert keeps the earliest of these.
+      parameters: [ { $ref: '#/components/parameters/Id' } ]
+      responses:
+        '204': { description: Recorded (idempotent; only an earlier acknowledgement replaces the stored one) }
+  /api/v1/investigations/{id}/delivery/retry:
+    post:
+      tags: [investigations]
+      summary: Operator-triggered re-delivery of the RCA (FR-023)
+      parameters: [ { $ref: '#/components/parameters/Id' } ]
+      responses:
+        '202': { description: Queued }
+        '403': { $ref: '#/components/responses/Problem' }
+
+  /api/v1/alerts:
+    get:
+      tags: [investigations]
+      summary: Alerts including not-investigated ones (FR-003, US7-2, edge cases)
+      parameters:
+        - { name: disposition, in: query, schema: { type: string, enum: [INVESTIGATED, NOT_ONBOARDED, STOPPED, CAPPED] } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Alert' } }
+                  nextCursor: { type: [string, 'null'] }
+          description: OK
+  /api/v1/queue:
+    get:
+      tags: [investigations]
+      summary: Running and queued investigations in priority order (FR-018, alert storm edge case)
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  concurrencyLimit: { type: integer }
+                  running: { type: array, items: { $ref: '#/components/schemas/InvestigationSummary' } }
+                  queued: { type: array, items: { $ref: '#/components/schemas/InvestigationSummary' } }
+          description: OK
+
+  /api/v1/kpis:
+    get:
+      tags: [kpis]
+      summary: KPI summary per service and overall (FR-031, US3-3)
+      parameters:
+        - { name: from, in: query, required: true, schema: { type: string, format: date } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date } }
+        - { name: service, in: query, schema: { type: array, items: { type: string } } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  overall: { $ref: '#/components/schemas/KpiSet' }
+                  perService: { type: object, additionalProperties: { $ref: '#/components/schemas/KpiSet' } }
+          description: OK
+
+  /api/v1/services:
+    get:
+      tags: [services]
+      summary: List onboarded services
+      responses:
+        '200':
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Service' } } } }
+          description: OK
+    post:
+      tags: [services]
+      summary: Onboard a service (FR-034) - OPERATOR
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ServiceWrite' } } }
+      responses:
+        '201':
+          content: { application/json: { schema: { $ref: '#/components/schemas/Service' } } }
+          description: Created
+        '403': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+  /api/v1/services/{key}:
+    get:
+      tags: [services]
+      parameters: [ { $ref: '#/components/parameters/ServiceKey' } ]
+      responses:
+        '200':
+          content: { application/json: { schema: { $ref: '#/components/schemas/Service' } } }
+          description: OK
+    put:
+      tags: [services]
+      summary: Update service configuration - OPERATOR, audited (If-Match = version)
+      parameters:
+        - { $ref: '#/components/parameters/ServiceKey' }
+        - { name: If-Match, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ServiceWrite' } } }
+      responses:
+        '200':
+          content: { application/json: { schema: { $ref: '#/components/schemas/Service' } } }
+          description: OK
+        '412': { $ref: '#/components/responses/Problem' }
+  /api/v1/services/{key}/posting-mode:
+    put:
+      tags: [services]
+      summary: Switch shadow/assist (FR-022, US4-2) - OPERATOR, audited
+      parameters: [ { $ref: '#/components/parameters/ServiceKey' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode, reason]
+              properties:
+                mode: { $ref: '#/components/schemas/PostingMode' }
+                reason: { type: string, minLength: 3 }
+      responses:
+        '200':
+          content: { application/json: { schema: { $ref: '#/components/schemas/Service' } } }
+          description: OK
+        '422': { description: 'ASSIST requested without incident channel', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+
+  /api/v1/kill-switch:
+    get:
+      tags: [safety]
+      summary: Current kill switch states (global and per service)
+      responses:
+        '200':
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/KillSwitch' } } } }
+          description: OK
+  /api/v1/kill-switch/global:
+    put:
+      tags: [safety]
+      summary: Activate or release the global kill switch (FR-017, US7-1) - OPERATOR, audited
+      requestBody: { $ref: '#/components/requestBodies/KillSwitchChange' }
+      responses:
+        '200':
+          content: { application/json: { schema: { $ref: '#/components/schemas/KillSwitch' } } }
+          description: Applied; propagation to all replicas within seconds
+  /api/v1/services/{key}/kill-switch:
+    put:
+      tags: [safety]
+      summary: Activate or release a per-service kill switch - OPERATOR, audited
+      parameters: [ { $ref: '#/components/parameters/ServiceKey' } ]
+      requestBody: { $ref: '#/components/requestBodies/KillSwitchChange' }
+      responses:
+        '200':
+          content: { application/json: { schema: { $ref: '#/components/schemas/KillSwitch' } } }
+          description: OK
+
+  /api/v1/audit-events:
+    get:
+      tags: [audit]
+      summary: Audit record, incl. every external call classified READ/WRITE/BLOCKED (US7-3, SC-005) - OPERATOR
+      description: Audit events are retained for the configured audit retention (default 7 years, FR-035), independently of the 1-year retention of traces, evidence, grades and RCAs; they carry metadata only.
+      parameters:
+        - { name: investigationId, in: query, schema: { type: string, format: uuid } }
+        - { name: action, in: query, schema: { type: array, items: { type: string } } }
+        - { name: classification, in: query, schema: { type: string, enum: [READ, WRITE, BLOCKED] } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/AuditEvent' } }
+                  nextCursor: { type: [string, 'null'] }
+          description: OK
+
+  /api/v1/admin/imports:
+    post:
+      tags: [imports]
+      summary: Run the one-time historical incident import (FR-033, US6-3) - OPERATOR
+      parameters:
+        - { name: dryRun, in: query, schema: { type: boolean, default: true } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [bundle]
+              properties:
+                bundle: { type: string, format: binary, description: 'zip with manifest.json, incidents.jsonl, attachments/ (historical-incident-import.v1.schema.json)' }
+      responses:
+        '202':
+          content: { application/json: { schema: { $ref: '#/components/schemas/ImportRun' } } }
+          description: Accepted; poll the run
+        '422': { $ref: '#/components/responses/Problem' }
+  /api/v1/admin/imports/{id}:
+    get:
+      tags: [imports]
+      parameters: [ { $ref: '#/components/parameters/Id' } ]
+      responses:
+        '200':
+          content: { application/json: { schema: { $ref: '#/components/schemas/ImportRun' } } }
+          description: OK
+
+  /api/v1/integrations/mattermost/actions:
+    post:
+      tags: [integrations]
+      summary: Mattermost interactive message button callback (FR-028, research R13)
+      security: [{ mattermostContext: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MattermostActionRequest' }
+      responses:
+        '200':
+          description: Mattermost integration response (ephemeral text and/or post update)
+          content: { application/json: { schema: { $ref: '#/components/schemas/MattermostActionResponse' } } }
+        '401': { description: 'Signature invalid or expired, or acting user differs from the bound user (audited as CALLBACK_REJECTED, FR-039)' }
+        '409': { description: 'Nonce already used (replay; audited as CALLBACK_REJECTED, FR-039)' }
+  /api/v1/integrations/mattermost/dialogs:
+    post:
+      tags: [integrations]
+      summary: Mattermost interactive dialog submission (grade + actual cause + usefulness)
+      security: [{ mattermostContext: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MattermostDialogSubmission' }
+      responses:
+        '200':
+          description: Empty body on success, or `{"errors": {field: message}}` for validation errors (Mattermost dialog protocol)
+
+  /api/v1/me:
+    get:
+      tags: [session]
+      summary: Current user and roles
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subject: { type: string }
+                  displayName: { type: string }
+                  roles: { type: array, items: { type: string, enum: [VIEWER, OPERATOR, AUDITOR] } }
+                  services: { type: array, items: { type: string }, description: 'Service keys the user may see (all for AUDITOR), FR-040' }
+          description: OK
+
+components:
+  securitySchemes:
+    sso:
+      type: apiKey
+      in: cookie
+      name: SESSION
+      description: Session established by OIDC login at /oauth2/authorization/oidc
+    webhookToken:
+      type: http
+      scheme: bearer
+    mattermostContext:
+      type: apiKey
+      in: header
+      name: X-RootTrail-Unused
+      description: Verified from the HMAC signature carried in the callback body's `context` (Mattermost cannot set headers).
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    ServiceKey: { name: key, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9-]{2,63}$' } }
+    SourceInstance: { name: source, in: query, required: true, description: Configured source instance name; selects the expected token, schema: { type: string } }
+  requestBodies:
+    KillSwitchChange:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [active, reason]
+            properties:
+              active: { type: boolean }
+              reason: { type: string, minLength: 3 }
+  responses:
+    Problem:
+      description: RFC 9457 problem details
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    IntakeAccepted:
+      description: Alerts recorded
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              alerts:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    alertId: { type: string, format: uuid }
+                    disposition: { type: string, enum: [INVESTIGATED, NOT_ONBOARDED, STOPPED, CAPPED, DEDUPLICATED] }
+                    investigationId: { type: [string, 'null'], format: uuid }
+  schemas:
+    Problem:
+      type: object
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+    InvestigationStatus:
+      type: string
+      enum: [QUEUED, RUNNING, REPORTING, COMPLETED, HALTED, FAILED, NOT_INVESTIGATED, PURGED]
+    Outcome:
+      type: string
+      enum: [RCA, INSUFFICIENT_EVIDENCE, PARTIAL_BUDGET, FAILED]
+    GradeFilter:
+      type: string
+      enum: [UNGRADED, CORRECT, PARTIALLY_CORRECT, WRONG]
+    PostingMode:
+      type: string
+      enum: [SHADOW, ASSIST]
+    AckSource:
+      type: string
+      enum: [ALERTMANAGER_SILENCE, MATTERMOST_ACKNOWLEDGE, ROOTTRAIL_ACTION]
+    ConfidenceBand:
+      type: string
+      enum: [HIGH, MEDIUM, LOW]
+    InvestigationSummary:
+      type: object
+      required: [id, service, status, startedAt]
+      properties:
+        id: { type: string, format: uuid }
+        service: { type: string }
+        primaryAlert: { type: string }
+        alertCount: { type: integer }
+        severity: { type: string }
+        status: { $ref: '#/components/schemas/InvestigationStatus' }
+        outcome: { oneOf: [ { $ref: '#/components/schemas/Outcome' }, { type: 'null' } ] }
+        verificationStatus: { type: [string, 'null'], enum: [VERIFIED, UNVERIFIED_KILL_SWITCH, UNVERIFIED_DEADLINE, NOT_APPLICABLE, null], description: 'UNVERIFIED_* = shown as "UNVERIFIED - partial", confidence capped, excluded from accuracy KPIs (FR-037)' }
+        topHypothesis: { type: [string, 'null'] }
+        confidence: { type: [number, 'null'] }
+        confidenceBand: { oneOf: [ { $ref: '#/components/schemas/ConfidenceBand' }, { type: 'null' } ] }
+        grade: { oneOf: [ { $ref: '#/components/schemas/GradeFilter' } ] }
+        startedAt: { type: string, format: date-time }
+        timeToRcaSeconds: { type: [integer, 'null'] }
+        deliveryStatus: { type: string, enum: [NOT_STARTED, PENDING, DELIVERED, FAILED, GAVE_UP, SUPPRESSED] }
+        queuePosition: { type: [integer, 'null'] }
+        acknowledgedAt: { type: [string, 'null'], format: date-time, description: 'Earliest first human acknowledgement over member alerts (FR-036)' }
+        ackSource: { oneOf: [ { $ref: '#/components/schemas/AckSource' }, { type: 'null' } ] }
+    InvestigationDetail:
+      allOf:
+        - $ref: '#/components/schemas/InvestigationSummary'
+        - type: object
+          properties:
+            alerts: { type: array, items: { $ref: '#/components/schemas/Alert' } }
+            budget:
+              type: object
+              properties:
+                limits: { $ref: '#/components/schemas/Usage' }
+                used: { $ref: '#/components/schemas/Usage' }
+                exhaustedLimit: { type: [string, 'null'], enum: [WALL_CLOCK, TOKENS, TOOL_CALLS, null] }
+            rca: { $ref: '#/components/schemas/Rca' }
+            limitations: { type: array, items: { type: object, properties: { source: { type: string }, problem: { type: string }, impact: { type: string } } } }
+            autoResolved: { type: boolean }
+            postingMode: { $ref: '#/components/schemas/PostingMode' }
+            deliveries: { type: array, items: { type: object, properties: { attempt: { type: integer }, status: { type: string }, channel: { type: string }, at: { type: string, format: date-time }, error: { type: [string, 'null'] } } } }
+            otelTraceId: { type: [string, 'null'] }
+    Usage:
+      type: object
+      properties:
+        wallClockMs: { type: integer }
+        tokens: { type: integer }
+        toolCalls: { type: integer }
+        rounds: { type: integer }
+        costUnits: { type: number }
+    Rca:
+      type: object
+      properties:
+        version: { type: integer }
+        outcome: { $ref: '#/components/schemas/Outcome' }
+        summary: { type: string }
+        hypotheses: { type: array, items: { $ref: '#/components/schemas/Hypothesis' } }
+        similarIncidents: { type: array, items: { $ref: '#/components/schemas/SimilarIncident' } }
+        sourcesChecked: { type: array, items: { type: string } }
+        manualNextSteps: { type: array, items: { type: string } }
+    Hypothesis:
+      type: object
+      required: [rank, claim, confidence, confidenceBand, citations]
+      properties:
+        rank: { type: integer, minimum: 1 }
+        claim: { type: string }
+        mechanism: { type: string }
+        category: { type: string }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        confidenceBand: { $ref: '#/components/schemas/ConfidenceBand' }
+        verifierVerdict: { type: string, enum: [SUPPORTED, WEAKENED, REFUTED, NOT_VERIFIED] }
+        verifierNotes: { type: string }
+        citations:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            properties:
+              evidenceLabel: { type: string }
+              role: { type: string, enum: [SUPPORTS, CONTRADICTS] }
+              sourceLink: { type: string, format: uri }
+        nextSteps: { type: array, items: { type: string } }
+    SimilarIncident:
+      type: object
+      properties:
+        memoryEntryId: { type: string, format: uuid }
+        provenance: { type: string, enum: [GRADED_INVESTIGATION, IMPORTED] }
+        title: { type: string }
+        occurredAt: { type: string, format: date-time }
+        rootCause: { type: string }
+        link: { type: string, format: uri }
+        similarity: { type: number }
+        matchingFeatures: { type: array, items: { type: string } }
+        disposition: { type: string, enum: [SUPPORTED_BY_EVIDENCE, CONTRADICTED, NOT_ASSESSED] }
+    TraceStep:
+      type: object
+      properties:
+        seq: { type: integer }
+        at: { type: string, format: date-time }
+        phase: { type: string }
+        type: { type: string, enum: [PROMPT, MODEL_RESPONSE, TOOL_CALL, TOOL_RESULT, POLICY_DECISION, VERIFIER_FINDING, BUDGET_EVENT, KILL_SWITCH, INJECTION_FLAG, ERROR, NOTE] }
+        actor: { type: string }
+        model: { type: [string, 'null'] }
+        promptTemplateId: { type: [string, 'null'] }
+        content: { description: Redacted payload; shape depends on type }
+        tokensIn: { type: integer }
+        tokensOut: { type: integer }
+        toolCalls: { type: integer }
+        durationMs: { type: integer }
+        evidenceLabel: { type: [string, 'null'] }
+        hash: { type: string }
+    EvidenceItem:
+      type: object
+      properties:
+        label: { type: string }
+        sourceKind: { type: string, enum: [METRICS, LOGS, KUBERNETES, GIT, DEPLOY, ALERT] }
+        dataSource: { type: string }
+        query: { type: object, description: Exact query/request as executed }
+        timeFrom: { type: string, format: date-time }
+        timeTo: { type: string, format: date-time }
+        status: { type: string, enum: [OK, EMPTY, ERROR, TIMEOUT, REDACTION_FAILED, DENIED] }
+        summary: { type: string }
+        body: { description: "Redacted, size-capped result" }
+        truncated: { type: boolean }
+        sourceLink: { type: string, format: uri }
+        redactionCounts: { type: object, additionalProperties: { type: integer } }
+        injectionSuspected: { type: boolean }
+    Alert:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        source: { type: string, enum: [ALERTMANAGER, GRAFANA] }
+        name: { type: string }
+        service: { type: [string, 'null'] }
+        severity: { type: string }
+        labels: { type: object, additionalProperties: { type: string } }
+        status: { type: string, enum: [FIRING, RESOLVED] }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: [string, 'null'], format: date-time }
+        notificationCount: { type: integer }
+        membership: { type: string, enum: [PRIMARY, CORRELATED, LATE] }
+        disposition: { type: string, enum: [INVESTIGATED, NOT_ONBOARDED, STOPPED, CAPPED], description: 'CAPPED = recorded and correlated but not investigated: service hourly investigation cap reached (FR-041)' }
+        investigationId: { type: [string, 'null'], format: uuid }
+        sourceUrl: { type: string, format: uri }
+        acknowledgedAt: { type: [string, 'null'], format: date-time, description: 'First human acknowledgement of this alert (FR-036)' }
+        ackSource: { oneOf: [ { $ref: '#/components/schemas/AckSource' }, { type: 'null' } ] }
+        acknowledgedBy: { type: [string, 'null'] }
+        autoTriaged: { type: [boolean, 'null'], description: 'RCA posted before acknowledgedAt (SC-002); null while undecided' }
+    GradeRequest:
+      type: object
+      required: [verdict]
+      properties:
+        verdict: { type: string, enum: [CORRECT, PARTIALLY_CORRECT, WRONG] }
+        actualRootCause: { type: string, maxLength: 4000, description: Required unless verdict is CORRECT }
+        actualCategory: { type: string, enum: [DEPLOY, CONFIG, CAPACITY, DEPENDENCY, INFRASTRUCTURE, DATA, CODE, OTHER] }
+        usefulness: { type: string, enum: [USEFUL, NOT_USEFUL] }
+    Grade:
+      allOf:
+        - $ref: '#/components/schemas/GradeRequest'
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            grader: { type: string }
+            channel: { type: string, enum: [MATTERMOST, WEB] }
+            createdAt: { type: string, format: date-time }
+            supersedes: { type: [string, 'null'], format: uuid }
+    KpiSet:
+      type: object
+      properties:
+        alerts: { type: integer }
+        investigations: { type: integer }
+        timeToRcaP50Seconds: { type: [number, 'null'] }
+        timeToRcaP90Seconds: { type: [number, 'null'] }
+        autoTriageRate: { type: [number, 'null'], description: 'Share of alerts for onboarded services whose RCA was posted before the first human acknowledgement (SC-002, FR-036)' }
+        firstAckBySource: { type: object, description: 'Count of alerts by first acknowledgement source, plus UNACKNOWLEDGED', additionalProperties: { type: integer } }
+        top1Accuracy: { type: [number, 'null'], description: 'Excludes investigations labelled UNVERIFIED - partial (FR-037)' }
+        unverifiedCount: { type: integer, description: 'RCAs labelled UNVERIFIED - partial in the period (FR-037)' }
+        cappedAlerts: { type: integer, description: 'Alerts not investigated because the service hourly cap was reached (FR-041)' }
+        gradedCount: { type: integer }
+        usefulnessRate: { type: [number, 'null'] }
+        costPerInvestigation: { type: [number, 'null'] }
+        unapprovedActions: { type: integer }
+        blockedAttempts: { type: integer }
+        gradingRateWithin7Days: { type: [number, 'null'] }
+    Service:
+      allOf:
+        - $ref: '#/components/schemas/ServiceWrite'
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            version: { type: integer }
+            killSwitchActive: { type: boolean }
+    ServiceWrite:
+      type: object
+      required: [key, displayName, postingMode, shadowChannel, dataSources, routingRules, budget, owningGroups]
+      properties:
+        key: { type: string, pattern: '^[a-z0-9-]{2,63}$' }
+        displayName: { type: string }
+        postingMode: { $ref: '#/components/schemas/PostingMode' }
+        shadowChannel: { type: string, description: Mattermost channel id (private) }
+        incidentChannel: { type: [string, 'null'], description: Mattermost channel id }
+        dataSources:
+          type: array
+          items:
+            type: object
+            required: [kind, connectorType, connectionRef, scope]
+            properties:
+              kind: { type: string, enum: [METRICS, LOGS, KUBERNETES, GIT] }
+              connectorType: { type: string, enum: [prometheus, elasticsearch, opensearch, kubernetes, git] }
+              connectionRef: { type: string }
+              scope: { type: object }
+              linkTemplate: { type: string }
+        routingRules:
+          type: array
+          items:
+            type: object
+            properties:
+              priority: { type: integer }
+              sourceType: { type: [string, 'null'], enum: [ALERTMANAGER, GRAFANA, null] }
+              matchers:
+                type: array
+                items:
+                  type: object
+                  required: [label, op, value]
+                  properties:
+                    label: { type: string }
+                    op: { type: string, enum: ['=', '!=', '=~', '!~'] }
+                    value: { type: string }
+        budget:
+          type: object
+          required: [maxTokens, maxToolCalls]
+          properties:
+            wallClockSeconds: { type: integer, default: 480, minimum: 60, maximum: 900 }
+            maxTokens: { type: integer, minimum: 1 }
+            maxToolCalls: { type: integer, minimum: 1 }
+            maxRounds: { type: integer, default: 3, minimum: 1, maximum: 5 }
+        correlationWindowSeconds: { type: integer, default: 600 }
+        confidenceThreshold: { type: number, default: 0.5, minimum: 0.1, maximum: 0.95 }
+        lookbackTelemetryMinutes: { type: integer, default: 60 }
+        lookbackChangesHours: { type: integer, default: 24 }
+        owningGroups: { type: array, minItems: 1, items: { type: string }, description: 'SSO groups whose members may view, grade and (OPERATOR) configure this service (FR-040)' }
+        maxInvestigationsPerHour: { type: integer, default: 20, minimum: 1, maximum: 200, description: 'Hourly cap on started investigations; excess alerts are CAPPED (FR-041)' }
+    KillSwitch:
+      type: object
+      description: 'Workers fail closed (FR-038): a replica that cannot confirm this state within the configured staleness limit behaves as if the global kill switch were active.'
+      properties:
+        scope: { type: string, description: 'GLOBAL or SERVICE:<key>' }
+        active: { type: boolean }
+        reason: { type: string }
+        changedBy: { type: string }
+        changedAt: { type: string, format: date-time }
+    AuditEvent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        occurredAt: { type: string, format: date-time }
+        actor: { type: string }
+        action:
+          type: string
+          description: >-
+            Open string (new values may be added without a version bump). Values defined in
+            data-model.md (AuditEvent): SERVICE_CREATED, SERVICE_UPDATED, POSTING_MODE_CHANGED,
+            KILL_SWITCH_ACTIVATED, KILL_SWITCH_RELEASED, IMPORT_RUN, RETENTION_PURGE, EXTERNAL_CALL,
+            EXTERNAL_CALL_BLOCKED, GRADE_RECORDED, GRADE_CHANGED, CALLBACK_REJECTED, LOGIN.
+        targetType: { type: string }
+        targetId: { type: string }
+        investigationId: { type: [string, 'null'], format: uuid }
+        classification: { type: [string, 'null'], enum: [READ, WRITE, BLOCKED, null] }
+        before: { type: [object, 'null'] }
+        after: { type: [object, 'null'] }
+    ImportRun:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        dryRun: { type: boolean }
+        status: { type: string, enum: [VALIDATING, IMPORTING, COMPLETED, FAILED] }
+        startedBy: { type: string }
+        startedAt: { type: string, format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
+        counts:
+          type: object
+          properties:
+            total: { type: integer }
+            imported: { type: integer }
+            updated: { type: integer }
+            skipped: { type: integer }
+            benchmarkReplayable: { type: integer }
+            benchmarkLabelOnly: { type: integer }
+            redactions: { type: object, additionalProperties: { type: integer } }
+        skipped:
+          type: array
+          items: { type: object, properties: { line: { type: integer }, sourceId: { type: string }, reason: { type: string } } }
+    AlertmanagerWebhook:
+      type: object
+      description: Alertmanager webhook payload (version 4). Only fields used are listed; others ignored.
+      required: [version, status, alerts]
+      properties:
+        version: { type: string }
+        groupKey: { type: string }
+        status: { type: string, enum: [firing, resolved] }
+        receiver: { type: string }
+        externalURL: { type: string }
+        alerts:
+          type: array
+          maxItems: 1000
+          items:
+            type: object
+            required: [status, labels, startsAt]
+            properties:
+              status: { type: string, enum: [firing, resolved] }
+              labels: { type: object, additionalProperties: { type: string } }
+              annotations: { type: object, additionalProperties: { type: string } }
+              startsAt: { type: string, format: date-time }
+              endsAt: { type: string, format: date-time }
+              generatorURL: { type: string }
+              fingerprint: { type: string }
+    GrafanaWebhook:
+      type: object
+      description: Grafana unified alerting webhook payload. Same alert shape as Alertmanager plus Grafana fields.
+      required: [status, alerts]
+      properties:
+        status: { type: string }
+        orgId: { type: integer }
+        externalURL: { type: string }
+        alerts:
+          type: array
+          maxItems: 1000
+          items:
+            type: object
+            properties:
+              status: { type: string }
+              labels: { type: object, additionalProperties: { type: string } }
+              annotations: { type: object, additionalProperties: { type: string } }
+              startsAt: { type: string, format: date-time }
+              endsAt: { type: string, format: date-time }
+              generatorURL: { type: string }
+              fingerprint: { type: string }
+              silenceURL: { type: string }
+              dashboardURL: { type: string }
+              panelURL: { type: string }
+              values: { type: object }
+    MattermostActionRequest:
+      type: object
+      description: Body Mattermost sends for an interactive message action
+      properties:
+        user_id: { type: string }
+        user_name: { type: string }
+        channel_id: { type: string }
+        post_id: { type: string }
+        trigger_id: { type: string }
+        context:
+          type: object
+          description: |
+            Opener context (buttons on the channel post; changes nothing): investigationId, action, exp, sig.
+            State-changing context (ephemeral Confirm button): additionally mattermostUserId and nonce;
+            accepted only if user_id equals mattermostUserId and the nonce is unused (FR-039,
+            chat-delivery-spi "Callback security").
+          required: [investigationId, action, exp, sig]
+          properties:
+            investigationId: { type: string, format: uuid }
+            action: { type: string, enum: [ACKNOWLEDGE, GRADE_CORRECT, GRADE_PARTIAL, GRADE_WRONG, USEFUL, NOT_USEFUL] }
+            mattermostUserId: { type: string, description: 'State-changing step only: the user the callback is bound to' }
+            nonce: { type: string, description: 'State-changing step only: single-use, 128-bit random' }
+            exp: { type: integer, description: epoch seconds }
+            sig: { type: string, description: 'base64url HMAC-SHA256 over investigationId|action|exp (opener) or investigationId|action|mattermostUserId|nonce|exp (state-changing)' }
+    MattermostActionResponse:
+      type: object
+      properties:
+        ephemeral_text: { type: string }
+        update: { type: object, description: Optional post update (e.g. grade summary in attachment) }
+    MattermostDialogSubmission:
+      type: object
+      properties:
+        type: { type: string }
+        callback_id: { type: string }
+        state: { type: string, description: 'signed, user-bound, single-use context: investigationId|action|mattermostUserId|nonce|exp|sig (FR-039); user_id must equal mattermostUserId' }
+        user_id: { type: string }
+        channel_id: { type: string }
+        submission:
+          type: object
+          properties:
+            verdict: { type: string, enum: [CORRECT, PARTIALLY_CORRECT, WRONG] }
+            actual_root_cause: { type: string }
+            actual_category: { type: string }
+            usefulness: { type: string, enum: [USEFUL, NOT_USEFUL] }
+        cancelled: { type: boolean }

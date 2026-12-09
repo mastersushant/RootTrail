@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "roottrail/historical-incident-import/v1",
+  "title": "RootTrail historical incident import v1 (FR-033, research R6)",
+  "description": "Bundle = manifest.json (Manifest) + incidents.jsonl (one HistoricalIncident per line) + optional attachments/. All text is redacted on import before storage; exporters do not need to pre-redact, but SHOULD avoid including secrets.",
+  "$defs": {
+    "Manifest": {
+      "type": "object",
+      "required": ["schemaVersion", "exportedAt", "exportedBy", "sourceSystems", "services"],
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": { "const": "1.0" },
+        "exportedAt": { "type": "string", "format": "date-time" },
+        "exportedBy": { "type": "string", "description": "team or person responsible for the export" },
+        "sourceSystems": { "type": "array", "minItems": 1, "items": { "type": "string", "examples": ["servicenow", "jira", "confluence", "gdoc-postmortems"] } },
+        "services": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[a-z0-9-]{2,63}$" }, "description": "RootTrail service keys covered; each must be onboarded" },
+        "notes": { "type": "string" }
+      }
+    },
+    "HistoricalIncident": {
+      "type": "object",
+      "required": ["sourceSystem", "sourceId", "service", "title", "startedAt", "resolvedAt", "rootCause", "rootCauseCategory"],
+      "additionalProperties": false,
+      "properties": {
+        "sourceSystem": { "type": "string" },
+        "sourceId": { "type": "string", "minLength": 1, "description": "idempotency key together with sourceSystem" },
+        "service": { "type": "string", "pattern": "^[a-z0-9-]{2,63}$" },
+        "title": { "type": "string", "maxLength": 300 },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "resolvedAt": { "type": "string", "format": "date-time" },
+        "severity": { "type": "string", "examples": ["critical", "high", "warning", "sev1", "p2"] },
+        "alerts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+              "firedAt": { "type": "string", "format": "date-time" }
+            }
+          }
+        },
+        "symptoms": { "type": "string", "maxLength": 8000 },
+        "rootCause": { "type": "string", "minLength": 10, "maxLength": 8000 },
+        "rootCauseCategory": { "enum": ["DEPLOY", "CONFIG", "CAPACITY", "DEPENDENCY", "INFRASTRUCTURE", "DATA", "CODE", "OTHER"] },
+        "contributingFactors": { "type": "array", "items": { "type": "string", "maxLength": 2000 } },
+        "resolution": { "type": "string", "maxLength": 8000 },
+        "postmortem": {
+          "oneOf": [
+            { "type": "object", "required": ["markdown"], "additionalProperties": false, "properties": { "markdown": { "type": "string", "maxLength": 200000 } } },
+            { "type": "object", "required": ["attachment"], "additionalProperties": false, "properties": { "attachment": { "type": "string", "pattern": "^attachments/(?!.*\\.\\.)[A-Za-z0-9._/-]+\\.(md|txt)$", "description": "path inside the bundle; '..' is rejected (no path traversal)" } } }
+          ]
+        },
+        "links": {
+          "type": "array",
+          "items": { "type": "object", "required": ["url"], "properties": { "label": { "type": "string" }, "url": { "type": "string", "format": "uri" } } }
+        },
+        "evidenceSnapshot": {
+          "type": "object",
+          "description": "Optional. When present the case is REPLAYABLE in the benchmark; otherwise LABEL_ONLY.",
+          "additionalProperties": false,
+          "properties": {
+            "metrics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["query", "series"],
+                "properties": {
+                  "query": { "type": "string", "description": "PromQL as originally run" },
+                  "series": { "type": "array", "items": { "type": "object", "required": ["labels", "points"], "properties": { "labels": { "type": "object" }, "points": { "type": "array", "items": { "type": "array", "prefixItems": [ { "type": "number" }, { "type": "number" } ] } } } } }
+                }
+              }
+            },
+            "logs": {
+              "type": "array",
+              "items": { "type": "object", "required": ["query", "lines"], "properties": { "query": { "type": "string" }, "lines": { "type": "array", "maxItems": 2000, "items": { "type": "object", "properties": { "ts": { "type": "string", "format": "date-time" }, "message": { "type": "string" }, "fields": { "type": "object" } } } } } }
+            },
+            "k8sEvents": {
+              "type": "array",
+              "items": { "type": "object", "properties": { "ts": { "type": "string", "format": "date-time" }, "type": { "type": "string" }, "reason": { "type": "string" }, "object": { "type": "string" }, "message": { "type": "string" } } }
+            },
+            "changes": {
+              "type": "array",
+              "items": { "type": "object", "properties": { "ts": { "type": "string", "format": "date-time" }, "kind": { "enum": ["COMMIT", "DEPLOY", "CONFIG"] }, "ref": { "type": "string" }, "title": { "type": "string" } } }
+            }
+          }
+        }
+      }
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/Manifest" },
+    { "$ref": "#/$defs/HistoricalIncident" }
+  ]
+}

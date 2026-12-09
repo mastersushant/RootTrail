@@ -1,0 +1,27 @@
+# Local Claude Code settings
+.claude/settings.local.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Java / Gradle
+.gradle/
+build/
+out/
+*.class
+
+# Node / pnpm
+node_modules/
+dist/
+.pnpm-store/
+coverage/
+
+# Env and secrets
+.env
+.env.*
+*.pem
+*.key
