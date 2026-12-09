@@ -90,6 +90,21 @@ package of the `safety` module checks every query intent against (R2).
 `scope` (text PK: `GLOBAL` or `SERVICE:<uuid>`), `active` (bool), `reason` (text), `changed_by`,
 `changed_at`. Each change → AuditEvent + `NOTIFY` (R11).
 
+### Deployment configuration defaults (Helm values and Service fields)
+
+Accepted by the product owner on 2026-12-09 as configurable defaults, tuned in shadow mode (plan.md
+"Decided defaults"). Per-service values live on `Service`; the others are Helm values validated at
+startup.
+
+| Key | Default | Rule | Requirement |
+|---|---|---|---|
+| `Service.max_investigations_per_hour` | 20 | 1-200 | FR-041 |
+| `roottrail.alert-sources.<name>.rate-limit` | 10 requests/s, burst 50 | > 0; in memory per replica for the pilot (follow-up FU-1: shared Postgres-backed limit before scale-out) | FR-041 |
+| `roottrail.verification.unverified-confidence-cap` | 0.49 | 0.0-0.95; caps `Hypothesis.score_adjusted` when `Investigation.verification_status` is `UNVERIFIED_*` | FR-037 |
+| `roottrail.kill-switch.max-staleness` | 6 s | above the 2 s poll interval and below 10 s (FR-017) | FR-038 |
+| `roottrail.budget.verifier-reserve.seconds` / `.tokens` | 90 s / 12,000 | > 0 and less than the service's wall-clock and token budgets | FR-037 |
+| `roottrail.retention.audit-days` | 2557 (7 years) | ≥ 365 | FR-035 |
+
 ## Runtime entities
 
 ### Investigation (mutable status, 1y then tombstone)
@@ -107,7 +122,7 @@ package of the `safety` module checks every query intent against (R2).
 | first_alert_at | timestamptz | min(alert.starts_at); time-to-RCA start |
 | queued_at / started_at / completed_at | timestamptz | |
 | lease_owner / lease_expires_at | text / timestamptz | worker ownership (R12) |
-| budget_snapshot | jsonb | limits in force at start (copied from Service), incl. the verifier reserve (tokens + seconds for one VERIFY pass, R5) and the report reserve |
+| budget_snapshot | jsonb | limits in force at start (copied from Service), incl. the verifier reserve (one VERIFY pass: default 90 s + 12,000 tokens, `roottrail.budget.verifier-reserve.*`, R5) and the report reserve (default 45 s + 8,000 tokens) |
 | usage | jsonb | `{wallClockMs, tokensIn, tokensOut, toolCalls, rounds, costUnits}` checkpointed per step |
 | exhausted_limit | enum `WALL_CLOCK`,`TOKENS`,`TOOL_CALLS`, null | FR-016 |
 | limitations | jsonb | unavailable/erroring sources and impact (FR-014) |

@@ -103,7 +103,8 @@ package boundaries; ADR-002 fixed agent pipeline (plan-then-execute) vs. ReAct; 
 prompt-injection isolation model; ADR-004 Postgres for queue, kill-switch signalling and append-only trace; ADR-005 Flyway; ADR-006
 model routing by task role; ADR-007 Mattermost delivery and callback signing; ADR-008 retention by
 partition drop and tombstones, with separate audit-event retention; ADR-009 acknowledgement sources
-for the auto-triage KPI.
+for the auto-triage KPI; plus ADR-010 to ADR-018 for FR-037 to FR-041 and platform decisions P1 to
+P8 (see "ADR coverage of later decisions" below).
 
 ## Project Structure
 
@@ -298,8 +299,10 @@ spec clarifications (session 2026-12-09) because they change scope or add requir
 9. **ServiceNow follow-on (002) before pilot week 13**: pilot teams that open incidents in ServiceNow
    will not see RCAs there until 002 lands; 002 depends on 001's stable intake normaliser and delivery
    SPI, and on a ServiceNow integration user with read plus work-note rights (security review).
-10. **Callback UX**: anti-replay (FR-039) makes **Acknowledge** and **Useful/Not useful** two clicks
-    (button, then an ephemeral **Confirm**), and the acknowledgement time is the Confirm press.
+10. **Callback UX** - **DECIDED (product owner, 2026-12-09)**: anti-replay (FR-039) makes
+    **Acknowledge** and **Useful/Not useful** two clicks (button, then an ephemeral **Confirm** bound
+    to the clicking user); this is accepted, and the acknowledgement time is the Confirm press. Closed;
+    grading rate (SC-008) is still watched in shadow mode.
 11. **Owning-group data**: per-service access control (FR-040) needs each pilot service's SSO groups
     and an IdP group claim in the token; missing groups block onboarding (`owning_groups` required).
 12. **Encryption at rest and TLS in transit (security open item S2)**: not yet decided. Open
@@ -307,6 +310,41 @@ spec clarifications (session 2026-12-09) because they change scope or add requir
     app → connectors, Mattermost, OTel Collector) or a service mesh; encryption at rest for the CNPG
     volumes (storage-class/KMS) and for the backup object store; key ownership and rotation. To be
     settled at the week-1 security sign-off.
+
+### Decided defaults (product owner, 2026-12-09; configurable, tuned in shadow mode)
+
+| Default | Value | Config key / field | Requirement | Research |
+|---|---|---|---|---|
+| Hourly investigation cap per service | 20 started investigations per rolling hour | `service.max_investigations_per_hour` (API `maxInvestigationsPerHour`) | FR-041 | R4 |
+| Webhook rate limit per alert source | 10 requests/s (token bucket, burst 50) | `roottrail.alert-sources.<name>.rate-limit` | FR-041 | R4 |
+| Confidence cap for "UNVERIFIED - partial" RCAs | 0.49 (band at most LOW) | `roottrail.verification.unverified-confidence-cap` | FR-037 | R19 |
+| Kill-switch fail-closed staleness limit | 6 s (must be < 10 s, FR-017) | `roottrail.kill-switch.max-staleness` | FR-038 | R11 |
+| Verifier reserve | 90 s wall clock + 12,000 tokens (+ the verifier's falsification tool calls) | `roottrail.budget.verifier-reserve.{seconds,tokens}`; copied into `investigation.budget_snapshot` | FR-037 | R5 |
+
+### Tracked follow-ups (decided, not open risks)
+
+- **FU-1 Shared webhook rate limit before scale-out** (product owner, 2026-12-09): the per-source
+  rate limit (FR-041) is in memory per replica for the pilot, so the effective limit is
+  `rate-limit × replicas`. Before RootTrail scales out beyond the pilot replica count, move it to a
+  shared Postgres-backed limit (R4). Owner: tech lead; trigger: any increase of app replicas beyond
+  the pilot values or onboarding beyond the pilot services.
+
+### ADR coverage of later decisions (FR-037 to FR-041, P1 to P8)
+
+In addition to ADR-001 to ADR-009 above, the following ADRs record the 2026-12-09 decisions:
+
+| ADR | Decision | Covers |
+|---|---|---|
+| ADR-010 | PostgreSQL + pgvector as an in-namespace CloudNativePG cluster, CNPG-managed roles (migrator, app, retention); migrations only in the Helm hook Job | P1, P4 (extends ADR-005) |
+| ADR-011 | Platform-owned shared vLLM; RootTrail is a client with per-role profiles, API keys and quotas; no vLLM in the chart | P2 (extends ADR-006) |
+| ADR-012 | `/mcp` only on an internal Ingress with OIDC bearer tokens (operator role) | P3, R18 |
+| ADR-013 | Backup retention 35 days (base backups + WAL/PITR) and re-running `RetentionJob` after restores | P5, FR-026, SC-011 (extends ADR-008) |
+| ADR-014 | Verifier reserve before GATHER; "UNVERIFIED - partial" label, confidence cap, KPI/benchmark exclusion | P8, FR-037, constitution II v1.1.0 |
+| ADR-015 | Fail-closed kill switch with a staleness limit | P7, FR-038 (extends ADR-004) |
+| ADR-016 | User-bound, single-use Mattermost callbacks; two-click Acknowledge/Useful/Not useful | P7, FR-039 (extends ADR-007) |
+| ADR-017 | Per-service access control from SSO owning groups; read-all auditor role | P7, FR-040, FR-027 |
+| ADR-018 | Intake hardening: source allow-list, per-source rate limit (per replica, FU-1), per-service hourly cap with `CAPPED` | P7, FR-041 |
+| - | ServiceNow deferred to feature 002 | P6: scope decision recorded as a spec clarification; no ADR |
 
 ## Complexity Tracking
 

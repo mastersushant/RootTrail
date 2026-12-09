@@ -218,13 +218,16 @@ for the 8-minute budget and fully in-boundary. Pseudonymisation preserves diagno
   parsing, a servlet filter checks (1) the caller address (from the trusted Ingress
   `X-Forwarded-For` hop) is in the source's `allowed-cidrs` → else 403; (2) the bearer token
   (constant-time compare) → else 401; (3) a per-source token bucket (default 10 requests/s, burst
-  50; in-memory per replica, so the effective limit is × replicas) → else 429 with `Retry-After`.
+  50; in-memory per replica, so the effective limit is × replicas; accepted for the pilot by the
+  product owner on 2026-12-09, with a move to a shared Postgres-backed limit before scale-out
+  tracked as follow-up FU-1 in plan.md) → else 429 with `Retry-After`.
   Failures of (1) and (2) write a `CALLBACK_REJECTED` audit event, de-duplicated to one per source
   address and reason per minute so a flood cannot grow the audit table; 429s are only counted in
   metrics. The NetworkPolicy additionally limits ingress to the app to the Ingress controller.
 - **Per-service hourly cap (FR-041)**: inside the same advisory-locked grouping transaction, opening
   a *new* group (investigation) checks `count(investigations started for the service in the last
-  60 min) < service.max_investigations_per_hour` (default 20). When the cap is reached the alert is
+  60 min) < service.max_investigations_per_hour` (default 20, accepted by the product owner on
+  2026-12-09). When the cap is reached the alert is
   still recorded, deduplicated and correlated, and gets `intake_disposition=CAPPED` (shown as "not
   investigated (capped)"); it joins an open group normally if one exists. Capped alerts count as
   not auto-triaged and appear in the KPI view.
@@ -251,7 +254,9 @@ the *only* path to spend resources, enforced by decorators around the model gate
 
 - **Limits** (per service, defaults from spec assumptions): `wallClock` 8 min, `maxTokens` (prompt +
   completion), `maxToolCalls`, `maxRounds` 3, plus `verifierReserve` (default 90 s, 12k tokens and
-  the verifier's falsification tool calls, sized from the benchmark's p95 VERIFY cost) and
+  the verifier's falsification tool calls, sized from the benchmark's p95 VERIFY cost; config
+  `roottrail.budget.verifier-reserve.seconds=90`, `.tokens=12000`; default accepted by the product
+  owner on 2026-12-09, tuned in shadow mode) and
   `reportReserve` (45 s, 8k tokens). Both reserves are deducted at investigation start: PLAN,
   GATHER, REFINE and HYPOTHESIZE see only `budget − verifierReserve − reportReserve`; VERIFY may
   spend the verifier reserve; REPORT the report reserve (FR-037).
@@ -466,7 +471,7 @@ received while halted stay visible as "not investigated (stopped)" (US7-2).
 
 **Fail-closed (FR-038, product owner 2026-12-09)**: `KillSwitchState` records `confirmedAt`, the
 last time the replica read the `kill_switch` table (or received a `NOTIFY` on a live connection).
-If `now − confirmedAt` exceeds `roottrail.kill-switch.max-staleness` (default 6 s, must be < 10 s so
+If `now − confirmedAt` exceeds `roottrail.kill-switch.max-staleness` (default 6 s, accepted by the product owner on 2026-12-09; must be < 10 s so
 FR-017 still holds) or the read fails, the state is `UNCONFIRMED` and is treated exactly like an
 active global kill switch at every enforcement point: no dequeue, intake records new alerts as
 `STOPPED` when it can write at all, and running investigations are cancelled and finalised as
@@ -718,7 +723,8 @@ extra latency and failure mode, no added safety since the policy path is identic
 bands (high ≥ 0.75, medium ≥ 0.5, low otherwise). The reporting threshold (default 0.5) is per
 service and calibrated during shadow mode using reliability diagrams from grades (KPI view). Raw and
 adjusted scores are both stored. When VERIFY did not run (FR-037), every adjusted score is capped at
-`roottrail.verification.unverified-confidence-cap` (default 0.49, so the band is at most "low") and
+`roottrail.verification.unverified-confidence-cap` (default 0.49, accepted by the product owner on
+2026-12-09, so the band is at most "low") and
 the RCA carries the "UNVERIFIED - partial" label; if the cap leaves no hypothesis above the
 reporting threshold, hypotheses are still listed under that label rather than being turned into
 "insufficient evidence", so the engineer sees the leads.
