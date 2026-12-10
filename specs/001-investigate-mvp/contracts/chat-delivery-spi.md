@@ -77,7 +77,7 @@ request passing through the injected `ChatWriteGuard`.
 
 | Concern | Mattermost API |
 |---|---|
-| Identity | Bot account; personal access token from K8s Secret `roottrail-mattermost` |
+| Identity | Bot account; personal access token from K8s Secret `roottrail-mattermost` (mounted only in `roottrail-worker`) |
 | Post RCA | `POST /api/v4/posts` `{channel_id, message, props: {attachments: [...]}}` |
 | Update RCA | `PUT /api/v4/posts/{post_id}/patch` |
 | Thread reply | `POST /api/v4/posts` with `root_id` |
@@ -132,6 +132,16 @@ rejected and audited the same way. The nonce is created only when the state-chan
 to the clicking user (dialog opened or ephemeral **Confirm** sent); channel-post openers carry no
 nonce. (Intake webhook failures are audited separately as `WEBHOOK_AUTH_REJECTED`.) The callback URL must be reachable from Mattermost; Mattermost
 config `ServiceSettings.AllowedUntrustedInternalConnections` must include the RootTrail host.
+
+**Which process calls Mattermost (plan P15, research R13)**: only `roottrail-worker` holds the bot
+token and may reach Mattermost. Callbacks are received by `roottrail-api`, which verifies the signed
+context, nonce and expiry itself and hands the Mattermost calls a callback needs (resolve user, open
+dialog with the callback's `trigger_id`, send the ephemeral **Confirm**) to the worker as
+`WorkerCall`s (`MATTERMOST_USER_LOOKUP`, `MATTERMOST_DIALOG_OPEN`, `MATTERMOST_EPHEMERAL_POST`;
+data-model.md), awaiting each for at most `roottrail.worker-call.callback-timeout` (default 2 s). On a
+timeout the callback answers with an ephemeral "RootTrail is busy, try again", records nothing and
+issues no nonce. The worker executes these calls through the same `ChatWriteGuard` and audit as all
+other Mattermost calls.
 
 ## Contract tests (reusable SPI suite)
 

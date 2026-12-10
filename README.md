@@ -194,7 +194,7 @@ alert source and the RCA posted as a work note. See [HLD §11](docs/hld/HLD.md#1
 | Constitution (v1.1.0) | [.specify/memory/constitution.md](.specify/memory/constitution.md) |
 | Feature spec (001) | [specs/001-investigate-mvp/spec.md](specs/001-investigate-mvp/spec.md) |
 | Implementation plan | [specs/001-investigate-mvp/plan.md](specs/001-investigate-mvp/plan.md) |
-| Research (R1-R25) | [specs/001-investigate-mvp/research.md](specs/001-investigate-mvp/research.md) |
+| Research (R1-R26) | [specs/001-investigate-mvp/research.md](specs/001-investigate-mvp/research.md) |
 | Data model | [specs/001-investigate-mvp/data-model.md](specs/001-investigate-mvp/data-model.md) |
 | Contracts (OpenAPI, SPIs, MCP tools, import schema) | [specs/001-investigate-mvp/contracts/](specs/001-investigate-mvp/contracts/) |
 | Quickstart and validation guide | [specs/001-investigate-mvp/quickstart.md](specs/001-investigate-mvp/quickstart.md) |

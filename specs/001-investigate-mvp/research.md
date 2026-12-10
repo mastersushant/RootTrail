@@ -8,7 +8,10 @@ Technical Context; R22 records the incident-memory promotion gate (FR-042, produ
 2026-12-09); R23 and R24 record the postmortem attachment (FR-043) and the shadow-to-assist
 accuracy gate (FR-044) decided by the product owner on 2026-12-10; R25 records the backend
 language switch from Java to Python (product owner, 2026-12-10), after which every technology
-choice in R1-R24 was rewritten in place. Fixed inputs (not re-litigated here): Python 3.13 (uv
+choice in R1-R24 was rewritten in place. The later product-owner decisions of 2026-12-10 are
+recorded in place: the assist-gate waiver (FR-045) in R24, MCP tool execution in the worker in R18
+(and the Mattermost callback follow-ups in R13), the auth endpoint renames in R14; R26 records the
+sampled content audit as a separate CronJob. Fixed inputs (not re-litigated here): Python 3.13 (uv
 workspace), FastAPI + Uvicorn, Pydantic v2, SQLAlchemy 2 (async) + psycopg 3, Alembic, Pydantic AI,
 React + Vite + TypeScript + pnpm, PostgreSQL + pgvector, Helm, self-hosted open-weight models behind
 an OpenAI-compatible endpoint (vLLM), OIDC SSO with viewer/operator roles, Mattermost.
@@ -462,9 +465,16 @@ start: at start-up `roottrail-api` and `roottrail-worker` only check that `alemb
 the head revision shipped in their image and refuse to start otherwise. The Job connects with a dedicated migration DB role
 (`roottrail_migrator`, owns the schema, has DDL rights); the app runtime role (`roottrail_app`) has
 DML rights only (no DDL; no `UPDATE`/`DELETE` on the append-only trace and audit tables). Both roles
-(and `roottrail_retention`, R16) are declared as CloudNativePG managed roles on the in-cluster
-Postgres cluster (plan.md, platform decisions); the migrations grant the runtime privileges on the
-objects they create.
+(and `roottrail_retention`, R16; `roottrail_gate`, R17; `roottrail_auditor`, R26) are declared as
+CloudNativePG managed roles on the in-cluster Postgres cluster (plan.md, platform decisions); the
+migrations grant the runtime privileges on the objects they create (`roottrail_auditor` gets
+`SELECT` only on the content tables the audit samples, R26). No RootTrail role is a superuser, so the
+`vector` extension is created by the CNPG cluster bootstrap (`postInitApplicationSQL` on the
+`roottrail` database and `postInitTemplateSQL` on `template1`, which the release-gate scratch
+databases inherit); revision 0001 keeps `CREATE EXTENSION IF NOT EXISTS vector` only as a no-op
+check (locally the compose init script creates the extension). `env.py` builds the engine from the
+URL in the Alembic config and imports only Alembic and SQLAlchemy, never `roottrail_app` modules, so
+the release-gate harness (R17) can run the packaged revisions without importing application code.
 
 **Rationale**: Alembic is the standard migration tool for SQLAlchemy, runs in the same Python
 image and toolchain as the app (no second runtime), and lets each revision carry plain SQL for the
@@ -576,7 +586,10 @@ separate `roottrail-worker` process claims and runs investigations (`roottrail_i
 driven by `roottrail_app.worker`); `roottrail-api` runs intake, dedup and correlation and enqueues in the intake transaction (R4), but never runs an investigation. Each claimed
 investigation runs as its own asyncio task on the worker's event loop (SQLAlchemy 2 async +
 psycopg 3); the lease heartbeat is a sibling task. New work wakes the worker via `NOTIFY` with a
-short poll as fallback. The queue is visible via `GET /api/v1/queue`.
+short poll as fallback. The queue is visible via `GET /api/v1/queue`. A second, short-lived queue,
+`worker_call`, uses the same pattern for work the API hands to the worker because it needs
+credentials the API does not hold (`/mcp` tool calls, Mattermost callback follow-ups; R18, R13); it
+has its own slots per worker replica and its own `NOTIFY` channels.
 
 **Rationale**: Ordering by severity then age (FR-018) is a single SQL `ORDER BY`; no new broker.
 The work is I/O-bound (model and connector HTTP calls), so one event loop per worker pod carries the
@@ -631,6 +644,16 @@ implementation, `MattermostChatDelivery` (`roottrail_delivery.mattermost`, over 
   thread (the shadow channel for a SHADOW service, never the incident channel).
 - Mattermost must allow callbacks to the in-cluster RootTrail host
   (`ServiceSettings.AllowedUntrustedInternalConnections`).
+- **Which process calls Mattermost** (product owner, 2026-12-10, plan P15): only `roottrail-worker`
+  holds the bot token and has egress to Mattermost. Callbacks arrive at `roottrail-api`, which
+  verifies the signed context and nonce itself (no egress needed) and hands every Mattermost call
+  the callback needs (user lookup `GET /api/v4/users/{id}`, dialog open with the callback's
+  `trigger_id`, ephemeral **Confirm** post) to the worker as a `worker_call` (R18), awaiting the
+  result for at most `roottrail.worker-call.callback-timeout` (default 2 s, within the short
+  `trigger_id` lifetime). Callback worker calls are claimed before MCP calls and have their own
+  slots, so a busy investigation load cannot starve them; on timeout the API answers with an
+  ephemeral "RootTrail is busy, try again" and records nothing (plan risk 16). The calls go through
+  the same `ChatWriteGuard` and audit as all other Mattermost calls.
 - **Reminder recipient**: `investigation.resolver` is filled from the acknowledging identity
   (`acknowledged_by`/`human_action_by`) when it is an SSO or Mattermost identity; a free-text
   silence `createdBy` is never used, and without a resolver the reminder is a reply in the RCA's own thread.
@@ -677,17 +700,27 @@ for other services so their existence is not disclosed. `AUDITOR` (security revi
 services, traces, KPIs and audit events and has no change rights (not even grading). Global actions
 (global kill switch, imports, creating a service) need `OPERATOR` and membership of the configured
 `roottrail.security.platform-operator-group`. Mattermost callbacks apply the same check to the
-resolved SSO identity; MCP calls apply it to the token's groups. UI and API share one origin through the Ingress
-(`/` → UI nginx, `/api`, `/oauth2`, `/login` → `roottrail-api`). Machine endpoints use separate auth:
+resolved SSO identity; MCP calls apply it to the token's groups. BFF endpoints (product owner,
+2026-12-10, plan P17; no Spring-era defaults): `GET /auth/login` starts the Authorization Code +
+PKCE flow (optional `returnTo`, same-origin paths only), `GET /auth/callback` is the registered OIDC
+redirect URI (validates `state`, PKCE verifier and nonce, creates the session, rotates the session
+id), and `POST /auth/logout` (CSRF-protected) deletes the server-side session and redirects to the
+IdP end-session endpoint; the session cookie is `roottrail_session` (opaque id; HttpOnly, Secure,
+SameSite=Lax, `Path=/`). UI and API share one origin through the Ingress (`/` → UI nginx, `/api`,
+`/auth` → `roottrail-api`). Machine endpoints use separate auth:
 webhooks (per-source bearer token, constant-time compare), Mattermost callbacks (HMAC context);
 failures return 401 and write a `WEBHOOK_AUTH_REJECTED` (webhooks) or `CALLBACK_REJECTED`
 (Mattermost) audit event. `/mcp` is a resource
 server endpoint (product owner, 2026-12-09): exposed only through a separate internal Ingress (never
 the internet-facing one), it requires an OIDC access token (`Authorization: Bearer`, validated
 against the org IdP's JWKS with Authlib's JOSE support) whose group claim maps to `OPERATOR`; no
-session cookie is accepted there.
+session cookie is accepted there. Token validation needs only the IdP's JWKS, so `roottrail-api`
+stays within its egress allow-list (Postgres, IdP, OTel Collector; R18).
 
-**Alternatives considered**: SPA holding access tokens (rejected: tokens in browser storage);
+**Alternatives considered**: keeping the Spring Security default names (`SESSION`,
+`/oauth2/authorization/oidc`, `/login/oauth2/code/oidc`) after the switch to Python (rejected by the
+product owner on 2026-12-10: they leak the former framework into the contract and are not what
+Authlib provides); SPA holding access tokens (rejected: tokens in browser storage);
 signed client-side session cookies (Starlette `SessionMiddleware`) (rejected: tokens would travel
 in the cookie and sessions could not be revoked server-side); fastapi-users or a full auth
 framework (rejected: built around local user accounts, not an external IdP BFF);
@@ -769,7 +802,9 @@ temporary local Git repo.
 partitioned **weekly** on `created_at`; a daily `RetentionJob` (DB role `roottrail_retention`, the
 only role allowed to drop partitions or delete rows) drops partitions whose upper bound is older
 than 365 days, so the lag is at most 7 days (SC-011). Smaller tables (`hypothesis`, `rca_report`,
-`grade`, `delivery_attempt`, `alert`) are purged row-wise by the same job in batches. The `investigation` row
+`grade`, `delivery_attempt`, `alert`) are purged row-wise by the same job in batches; completed
+`worker_call` rows (R18) are deleted by the same daily run once they completed more than 24 hours
+earlier (`roottrail.worker-call.retention-hours`). The `investigation` row
 becomes a tombstone (`status=PURGED`, IDs, service, timestamps, outcome category and KPI fields
 retained, all content nulled) so memory entries and KPI aggregates still resolve. Monthly
 `kpi_snapshot` rows are computed before purge so historical KPIs survive. `incident_memory_entry`
@@ -839,7 +874,11 @@ runs the pilot suite in the pilot cluster before it is promoted there (`--suite 
 release passed this gate. Suites: a small synthetic suite committed in
 `eval/cases/synthetic` (runs in CI against a small model or recorded model responses); the real
 pilot suite stored in Postgres (`benchmark_case`), run in-cluster by a scheduled/manual Job, because
-real cases are internal data; and the memory promotion suite (`MEMORY_PROMOTION`, R22), the pilot
+real cases are internal data (the in-cluster eval, release-gate and memory-promotion Jobs connect as
+the runtime role `roottrail_app` to read `benchmark_case` and memory entries and to write
+`benchmark_run`/`benchmark_result` rows, the gate status and the batch decision; the release gate
+additionally uses `roottrail_gate` only for its scratch database, never `roottrail_migrator`); and
+the memory promotion suite (`MEMORY_PROMOTION`, R22), the pilot
 cases replayed with and without the pending memory batch. Pilot cases come from the import
 (`origin=IMPORTED`) and from graded investigations (`origin=GRADED_INVESTIGATION`): a graded
 investigation whose evidence items are still stored becomes a `REPLAYABLE` case with its recorded,
@@ -868,13 +907,41 @@ same `ToolDefinition`s the executor validates against (single source of truth, v
 those tool definitions **in-process** rather than over an MCP network hop. A2A federation is out of
 scope for this feature.
 
+**Where MCP tool calls execute** (product owner, 2026-12-10, plan P15): `roottrail-api` only
+terminates the MCP protocol. For each `tools/call` it validates the bearer token (JWKS) and the
+operator role, checks per-service access for the `investigationId` or `serviceKey` (FR-040),
+validates the arguments against the tool's input JSON Schema (the `ToolDefinition`'s Pydantic
+model; invalid → MCP tool error, nothing enqueued) and inserts a `worker_call` row (`kind =
+MCP_TOOL_CALL`, caller subject and groups, validated arguments, `deadline_at`) followed by `NOTIFY
+roottrail_worker_call`. `roottrail-worker` claims calls with `FOR UPDATE SKIP LOCKED` in slots of its
+own (default 4 per replica, not counted against the investigation concurrency cap), checks the kill
+switch and the ad-hoc budget (default 20 tool calls per caller and service in 10 minutes, counted
+from `worker_call` rows, so the limit holds across replicas), executes the call through the same
+decorated connector as an investigation (policy → tracing → redaction → connector, R21 rule 3),
+writes the redacted, capped result to the row and sends `NOTIFY roottrail_worker_call_done` with the
+id. The API awaits that notification (`LISTEN`, with a 500 ms polling fallback) up to
+`roottrail.worker-call.mcp-timeout` (default 60 s); on timeout it marks the row `CANCELLED` (the
+worker cancels a running call through connector contract C4) and returns an MCP tool error. Rows
+hold redacted content only and are deleted by the daily retention task once completed more than 24
+hours earlier (R16). As a
+result `roottrail-api` mounts no connector Secret, no Mattermost bot token and no vLLM key, runs under
+a ServiceAccount without RBAC and without a mounted token, and its NetworkPolicy allows egress only
+to Postgres, the IdP and the OTel Collector; `roottrail-reader` and the connector Secrets belong to
+the worker alone. The same `worker_call` queue carries the Mattermost follow-ups of chat callbacks
+(R13).
+
 **Rationale and deviation**: see plan Complexity Tracking. In-process invocation keeps the planner →
 policy → executor boundary deterministic and avoids a self-loop network hop inside the 8-minute
 budget, while the tool surface is still MCP-defined and consumable by other agents.
 
 **Alternatives considered**: internal agent as an MCP client of its own server (rejected for MVP:
 extra latency and failure mode, no added safety since the policy path is identical); no MCP at all
-(rejected: Principle VI).
+(rejected: Principle VI); executing MCP tool calls in `roottrail-api` (the previous plan; rejected
+by the product owner on 2026-12-10: it put every connector credential and the Kubernetes
+ServiceAccount into the HTTP-facing process); serving `/mcp` from the worker directly (rejected: the
+worker would need an HTTP listener and Ingress, and the API already owns authentication); a
+separate broker or RPC between API and worker (rejected: new infrastructure; Postgres
+`LISTEN`/`NOTIFY` and `SKIP LOCKED` already carry the investigation queue, R12).
 
 ---
 
@@ -1142,6 +1209,30 @@ the gate is not met the request is refused with 409 and the figures, the mode is
 revocation). The startup validator rejects thresholds below 0.50 / 20 outside the `local` and
 `test` profiles, so the pilot can tighten but not loosen the gate.
 
+**Waiver (product owner, 2026-12-10, FR-045, plan P14)**: a service that cannot reach the gate (for
+example a low-volume service) may move to assist under an **assist-gate waiver**, built on the
+memory-promotion waiver pattern (R22): `POST /api/v1/services/{key}/assist-gate/waiver-approvals`
+with a reason; the caller must belong to one of `roottrail.benchmark.waiver.approver-groups` (tech
+lead, product lead); the caller's own SSO identity and group are recorded (no names from the
+request); a second approval by the same user or for the same group is refused (409). The first
+approval creates an `assist_gate_waiver` row in `PENDING_APPROVAL`; the approval from the other
+group, by a different user, makes it `ACTIVE` with `expires_at = activated_at +
+roottrail.posting-mode.assist-gate.waiver.validity-days` (default 90) and stores the gate figures at
+activation. Every approval writes `ASSIST_GATE_WAIVER_APPROVED` (with the figures and whether it
+activated the waiver). While a waiver is active, `AssistGate` reports `met=false` with
+`waiverActive=true`, and `PostingModeService` accepts SHADOW → ASSIST with the operator's reason,
+writing `POSTING_MODE_CHANGED` with `basis=WAIVER`, the waiver id and the current figures. A new
+waiver approved while one is active is a renewal: when it becomes active the old one becomes
+`SUPERSEDED`. `AssistWaiverExpiryTask` in `roottrail-worker` (every 5 minutes) sets each waiver past
+`expires_at` to `EXPIRED` (`ASSIST_GATE_WAIVER_EXPIRED`) and, if the service is in ASSIST, re-evaluates
+the gate: met or another active waiver → it stays (figures recorded); otherwise the service is set
+to SHADOW with actor `system` and reason `ASSIST_GATE_WAIVER_EXPIRED` (`POSTING_MODE_CHANGED`), so
+the next delivery goes to the shadow channel. Pending waivers never expire by themselves; an
+approver can see and complete them in the service settings. Approvals are global actions (like
+memory waivers), not limited to the service's owning groups. `GET /services/{key}/assist-gate`
+always returns the live accuracy and graded count plus the pending or active waiver (approvers,
+reasons, expiry).
+
 **Rationale**: Principle III requires autonomy grants to be per action type and service, justified
 by measured accuracy and revocable instantly. In this feature the only graduated grant is exposing
 RCAs in the incident channel; tying it to the shadow-exit target of SC-003 (50%) on a minimum sample
@@ -1150,8 +1241,11 @@ accountable for the switch.
 
 **Alternatives considered**: operator decision only (rejected: not justified by measured accuracy,
 Principle III); automatic switch once the gate is met (rejected: humans set policy; teams must be
-ready to receive RCAs); a waiver to bypass the gate (not in the product owner's decision; recorded
-as an open question for low-volume services, plan risk 14); accuracy over all modes (rejected:
+ready to receive RCAs); a single-approver or operator-only override for low-volume services
+(rejected: Principle IV requires both the tech lead and the product lead for a measured shortfall;
+the product owner chose the dual-approval waiver, plan risk 14 closed); a waiver without expiry
+(rejected: the exception would outlive the evidence it was based on); lowering the thresholds per
+service (rejected: the pilot floor of 0.50 / 20 must hold); accuracy over all modes (rejected:
 assist-mode grades would justify the grant after the fact).
 
 ---
@@ -1180,8 +1274,9 @@ is unchanged. Stack:
 - **Processes**: two long-running entrypoints from `roottrail-app`, deployed as two Deployments:
   `roottrail-api` (FastAPI: UI API, intake with dedup/correlation, callbacks, MCP; never runs
   investigations) and `roottrail-worker` (asyncio: queue onward, delivery retries, reminders,
-  silences polling, KPI snapshots, import processing, retention, memory-promotion bookkeeping).
-  Kubernetes Jobs are only the Alembic migration hook Job and the `roottrail-eval` Jobs.
+  silences polling, KPI snapshots, import processing, retention, memory-promotion bookkeeping and,
+  since 2026-12-10, MCP tool calls and Mattermost callback follow-ups, R18). Kubernetes Jobs are the
+  Alembic migration hook Job, the content-audit CronJob (R26) and the `roottrail-eval` Jobs.
 - **Quality**: ruff (lint + format), pyright strict, import-linter (R21), pytest + pytest-asyncio,
   Hypothesis, testcontainers-python, respx and pytest-httpserver.
 - **Image**: multi-stage `python:3.13-slim` (or a distroless/Chainguard Python 3.13 base if
@@ -1230,3 +1325,42 @@ layout, and the separate worker process adds a second Deployment and a second sc
 - *Single process running API and worker*: rejected; investigations would compete with webhook
   intake for the event loop and CPU, threatening the intake latency target (p95 < 300 ms), and
   separate processes let the kill switch halt and scale the worker independently of the API and UI.
+
+---
+
+## R26. Sampled content audit (SC-007, SC-012)
+
+**Decision** (product owner, 2026-12-10, plan P16): the sampled secret/PII audit runs as a
+**separate Kubernetes CronJob `roottrail-content-audit`**, not inside `roottrail-worker`. It uses the
+backend image and the one-shot command `roottrail-worker job content-audit`
+(`roottrail_app.jobs.content_audit`) under its own CloudNativePG managed role **`roottrail_auditor`**,
+which has `USAGE` on schema `roottrail` and `SELECT` only on the content tables it samples
+(`trace_step`, `evidence_item`, `incident_memory_entry`, `historical_incident`, `grade`,
+`rca_report`, `alert`), granted explicitly by one Alembic revision (no default privileges, so a new
+table is never readable by it implicitly); it has no other rights, so the job cannot change
+anything. Schedule `roottrail.content-audit.schedule` (default
+monthly, `0 4 1 * *`; SC-007) plus on-demand runs (`kubectl create job
+--from=cronjob/roottrail-content-audit`) after the historical import and before shadow mode
+(SC-012). Each run opens a read-only transaction, draws a random sample of
+`roottrail.content-audit.sample-size` rows per table (default 200; imported rows are sampled in full
+up to 2,000 for the SC-012 run with `--scope import`), scans the redacted text with the production
+detectors (R3) plus an independent rule set (a second secret/PII catalogue, so a detector gap is not
+hidden by the same detector) and writes a **metadata-only report** (counts per finding type, table
+and row ids, detector ids; never the matched text) as JSON to its log, which the log pipeline keeps;
+it writes nothing to the database. A finding makes the Job exit non-zero, so the CronJob's failed
+status alerts through the cluster monitoring; the runbook `docs/runbooks/secret-pii-audit.md` names
+the reviewer, escalation and purge steps. Job hardening as for every Job: shared Job defaults
+(limits, non-root, read-only root file system, `activeDeadlineSeconds`), its own ServiceAccount
+`roottrail-content-audit` without Kubernetes API rights and with `automountServiceAccountToken:
+false`, only the `roottrail_auditor` DB Secret mounted, egress to Postgres only.
+
+**Rationale**: the audit checks that redaction worked, so it must not share the worker's write
+credentials or its redaction configuration as its only check; a separate SELECT-only role makes the
+check unable to alter what it audits, and a CronJob gives an independent schedule, history and
+failure signal per run.
+
+**Alternatives considered**: a scheduled task inside `roottrail-worker` as `roottrail_app` (the
+previous plan; rejected by the product owner: the audit would run with write rights on the data it
+audits and share the worker's failure modes); writing the report to a table (rejected: it would need
+write rights; the log pipeline already keeps Job output); a manual SQL runbook only (rejected: not
+repeatable, SC-007 needs periodic audits).

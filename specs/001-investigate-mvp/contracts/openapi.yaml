@@ -4,12 +4,13 @@ info:
   version: 1.0.0
   description: |
     Public REST interface of RootTrail Investigate MVP (feature 001-investigate-mvp).
-    Versioned by URL prefix `/api/v1`. All endpoints are served by the `roottrail-api`
-    process (FastAPI); the worker serves no HTTP API.
+    Versioned by URL prefix `/api/v1`; the OIDC BFF endpoints live under `/auth`. All endpoints are
+    served by the `roottrail-api` process (FastAPI); the worker serves no HTTP API.
 
     Authentication:
-    - `sso` (server-side session cookie from OIDC login via the BFF, research R14) with roles VIEWER,
-      OPERATOR and AUDITOR. State-changing calls also need the `X-CSRF-Token` header.
+    - `sso` (server-side session cookie `roottrail_session` from OIDC login via the BFF at
+      `/auth/login` → IdP → `/auth/callback`, ended by `POST /auth/logout`; research R14) with roles
+      VIEWER, OPERATOR and AUDITOR. State-changing calls also need the `X-CSRF-Token` header.
     - `webhookToken`: per alert source bearer token (intake only), plus a per-source network
       allow-list (403) and rate limit (429) (FR-041, research R4). Failed authentication and
       non-allow-listed callers are audited as WEBHOOK_AUTH_REJECTED (Mattermost callback failures
@@ -17,7 +18,8 @@ info:
     - `mattermostContext`: HMAC-signed `context` inside Mattermost callbacks; state-changing
       callbacks are bound to the Mattermost user and carry a single-use nonce (FR-039, research R13).
     - `/mcp` (not part of this document, contracts/mcp-tools.md): OIDC bearer access token with the
-      OPERATOR role, served only through the internal Ingress.
+      OPERATOR role, served only through the internal Ingress; tool calls are validated by
+      `roottrail-api` and executed by `roottrail-worker` (plan P15).
 
     Per-service access control (FR-040, research R14): VIEWER and OPERATOR see, grade and (OPERATOR)
     change only services whose `owningGroups` include one of their SSO groups. List endpoints
@@ -304,10 +306,12 @@ paths:
         service's graded RCAs delivered in shadow mode (UNVERIFIED - partial excluded) at least
         `roottrail.posting-mode.assist-gate.min-top1-accuracy` (default 0.50) over at least
         `min-graded` (default 20) graded RCAs within `lookback-days` (default 90), computed from
-        stored grades at request time. Otherwise 409 with the gate figures, the mode is unchanged and
-        a POSTING_MODE_CHANGE_REFUSED audit event is written. ASSIST → SHADOW is always applied.
-        Every applied change writes POSTING_MODE_CHANGED with the reason (and, for SHADOW → ASSIST,
-        the gate figures).
+        stored grades at request time, or an assist-gate waiver for the service is ACTIVE (FR-045).
+        Otherwise 409 with the gate figures, the mode is unchanged and a POSTING_MODE_CHANGE_REFUSED
+        audit event is written. ASSIST → SHADOW is always applied. Every applied change writes
+        POSTING_MODE_CHANGED with the reason (and, for SHADOW → ASSIST, the gate figures and the basis
+        GATE or WAIVER). When an ACTIVE waiver expires and the gate is not met, the system switches the
+        service back to SHADOW (POSTING_MODE_CHANGED, actor `system`).
       parameters: [ { $ref: '#/components/parameters/ServiceKey' } ]
       requestBody:
         required: true
@@ -338,13 +342,44 @@ paths:
   /api/v1/services/{key}/assist-gate:
     get:
       tags: [services]
-      summary: Current shadow-to-assist accuracy gate status of a service (FR-044) - VIEWER, OPERATOR, AUDITOR of the service
+      summary: Current shadow-to-assist accuracy gate status of a service, with any pending or active waiver (FR-044, FR-045) - VIEWER, OPERATOR, AUDITOR of the service, and members of the waiver approver groups
       parameters: [ { $ref: '#/components/parameters/ServiceKey' } ]
       responses:
         '200':
           content: { application/json: { schema: { $ref: '#/components/schemas/AssistGateStatus' } } }
           description: OK
         '404': { $ref: '#/components/responses/Problem' }
+  /api/v1/services/{key}/assist-gate/waiver-approvals:
+    post:
+      tags: [services]
+      summary: Approve an assist-gate waiver for a service (FR-045) - member of a configured approver group
+      description: >-
+        The caller's own SSO identity and approver group are recorded as the approval (no approver
+        names are accepted from the request). The caller must belong to one of
+        roottrail.benchmark.waiver.approver-groups (tech lead, product lead). The first approval
+        creates a PENDING_APPROVAL waiver; the approval of the other group, by a different user,
+        makes it ACTIVE until activatedAt + roottrail.posting-mode.assist-gate.waiver.validity-days
+        (default 90). An approval while a waiver is ACTIVE starts a renewal (a new waiver that
+        supersedes the active one once both groups approved). Each approval is audited as
+        ASSIST_GATE_WAIVER_APPROVED with the current gate figures. A waiver never switches the
+        service; an OPERATOR still calls PUT /services/{key}/posting-mode with a reason.
+      parameters: [ { $ref: '#/components/parameters/ServiceKey' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 3, maxLength: 2000 }
+      responses:
+        '200':
+          content: { application/json: { schema: { $ref: '#/components/schemas/AssistGateStatus' } } }
+          description: Approval recorded; `waiver` shows the pending or active waiver
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { description: 'The same user already approved this waiver, or the caller''s approver group already approved it', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
 
   /api/v1/kill-switch:
     get:
@@ -561,13 +596,41 @@ paths:
                   services: { type: array, items: { type: string }, description: 'Service keys the user may see (all for AUDITOR), FR-040' }
           description: OK
 
+  /auth/login:
+    get:
+      tags: [session]
+      summary: Start OIDC login (Authorization Code + PKCE, Authlib BFF; research R14)
+      security: []
+      parameters:
+        - { name: returnTo, in: query, required: false, description: 'Same-origin path to return to after login (absolute or foreign URLs are ignored)', schema: { type: string, pattern: '^/' } }
+      responses:
+        '302': { description: 'Redirect to the IdP authorization endpoint (state, nonce, PKCE challenge stored server-side)' }
+  /auth/callback:
+    get:
+      tags: [session]
+      summary: OIDC redirect URI; completes login and sets the roottrail_session cookie
+      security: []
+      parameters:
+        - { name: code, in: query, required: true, schema: { type: string } }
+        - { name: state, in: query, required: true, schema: { type: string } }
+      responses:
+        '302': { description: 'Session created (new session id, cookie roottrail_session: HttpOnly, Secure, SameSite=Lax, Path=/); redirect to returnTo or /' }
+        '400': { description: 'Invalid or expired state, PKCE or nonce; no session created', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+  /auth/logout:
+    post:
+      tags: [session]
+      summary: End the session (server-side session deleted, cookie cleared) and redirect to the IdP end-session endpoint; needs X-CSRF-Token
+      responses:
+        '302': { description: 'Redirect to the IdP end-session endpoint' }
+        '403': { $ref: '#/components/responses/Problem' }
+
 components:
   securitySchemes:
     sso:
       type: apiKey
       in: cookie
-      name: SESSION
-      description: Server-side session (Postgres) established by OIDC login (Authorization Code + PKCE, Authlib BFF) at /oauth2/authorization/oidc; HttpOnly, Secure, SameSite=Lax
+      name: roottrail_session
+      description: Opaque id of a server-side session (Postgres) established by OIDC login (Authorization Code + PKCE, Authlib BFF) via /auth/login and /auth/callback, ended by /auth/logout; HttpOnly, Secure, SameSite=Lax
     webhookToken:
       type: http
       scheme: bearer
@@ -826,6 +889,27 @@ components:
         requiredGraded: { type: integer, description: 'roottrail.posting-mode.assist-gate.min-graded (default 20)' }
         lookbackDays: { type: integer, description: 'roottrail.posting-mode.assist-gate.lookback-days (default 90)' }
         computedAt: { type: string, format: date-time }
+        waiverActive: { type: boolean, description: 'True while an ACTIVE assist-gate waiver allows SHADOW → ASSIST although met is false (FR-045)' }
+        waiver: { $ref: '#/components/schemas/AssistGateWaiver' }
+    AssistGateWaiver:
+      type: [object, 'null']
+      description: 'The pending or active assist-gate waiver of the service (FR-045, data-model AssistGateWaiver); null when there is none'
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [PENDING_APPROVAL, ACTIVE, EXPIRED, SUPERSEDED] }
+        approvals:
+          type: array
+          items:
+            type: object
+            properties:
+              subject: { type: string }
+              group: { type: string }
+              reason: { type: string }
+              at: { type: string, format: date-time }
+        requestedAt: { type: string, format: date-time }
+        activatedAt: { type: [string, 'null'], format: date-time }
+        expiresAt: { type: [string, 'null'], format: date-time }
+        gateFiguresAtActivation: { type: [object, 'null'], description: 'top1Accuracy, gradedCount and thresholds when the waiver became ACTIVE' }
     KpiSet:
       type: object
       properties:
@@ -930,7 +1014,8 @@ components:
             KILL_SWITCH_ACTIVATED, KILL_SWITCH_RELEASED, IMPORT_RUN, RETENTION_PURGE, EXTERNAL_CALL,
             EXTERNAL_CALL_BLOCKED, GRADE_RECORDED, GRADE_CHANGED, CALLBACK_REJECTED (Mattermost
             callback), WEBHOOK_AUTH_REJECTED (intake token or allow-list failure),
-            MEMORY_PROMOTION_DECIDED, LOGIN.
+            MEMORY_PROMOTION_DECIDED, ASSIST_GATE_WAIVER_APPROVED, ASSIST_GATE_WAIVER_EXPIRED
+            (FR-045), LOGIN.
         targetType: { type: string }
         targetId: { type: string }
         investigationId: { type: [string, 'null'], format: uuid }

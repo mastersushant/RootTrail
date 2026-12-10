@@ -1,7 +1,8 @@
 # Contract: MCP tools v1 (read-only investigation tools)
 
 **Packages**: `roottrail_investigation.pipeline` (tool definitions: name, Pydantic input model,
-output model), `roottrail_app.mcp` (MCP server endpoint) | Research: R18
+output model), `roottrail_app.mcp` (MCP server endpoint in `roottrail-api`),
+`roottrail_app.workercall` (hand-off to and execution in `roottrail-worker`) | Research: R18 | Plan: P3, P15
 
 The same `ToolDefinition`s are (a) the allowed `tool` values in a `QueryPlan` executed in-process by
 the investigation executor and (b) published as MCP tools for other in-boundary agents. The MCP
@@ -14,6 +15,20 @@ operator role, validated by `roottrail_app.security` before the MCP handler runs
 401/403 (research R14). All calls pass through the same policy, redaction,
 trace and budget path; MCP callers must supply an `investigationId` they are authorised for, or a
 `serviceKey` with an ad-hoc budget (default 20 tool calls / 10 min). There are **no write tools**.
+
+**Execution (plan P15)**: `roottrail-api` never executes a tool. For each `tools/call` it
+(1) authenticates the bearer token and the operator role, (2) checks per-service access for the
+`investigationId` or `serviceKey` (FR-040), (3) validates the arguments against the tool's input
+JSON Schema (invalid → MCP tool error `INVALID_ARGUMENTS`, nothing enqueued) and (4) enqueues a
+`WorkerCall` (`kind=MCP_TOOL_CALL`, data-model.md) and awaits its completion (`LISTEN
+roottrail_worker_call_done`, polling fallback) for at most `roottrail.worker-call.mcp-timeout`
+(default 60 s). `roottrail-worker` claims the call, checks the kill switch and the budget, runs it
+through the decorated connector (policy → tracing → redaction → connector) exactly as for an
+investigation, and stores the redacted, capped result, which the API returns as the tool result.
+Errors map to MCP tool errors: `POLICY_DENIED` (scope, look-back or read-only guard),
+`BUDGET_EXHAUSTED`, `KILL_SWITCH_ACTIVE`, `TIMEOUT` (await timed out; the call is cancelled) and the
+`ConnectorError` subclasses. `roottrail-api` holds no connector credentials and no Kubernetes
+ServiceAccount token, so it cannot reach a data source itself.
 
 | Tool | Input (JSON schema summary) | Output |
 |---|---|---|

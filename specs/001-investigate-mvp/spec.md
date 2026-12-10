@@ -36,6 +36,8 @@
 - Q: Constitution Principle III requires autonomy to be justified by measured accuracy. What gates the switch of a service from shadow to assist mode? → A: Both an accuracy gate and an operator decision. The switch is allowed only if that service's RCAs produced in shadow mode reach at least 50% top-1 accuracy over at least 20 graded RCAs, computed from the KPI data (thresholds configurable, never below these values for a pilot deployment), and an operator records the switch with a reason, which is audited. Without the gate the switch is refused and the current accuracy is shown. Switching from assist back to shadow is always allowed (FR-044).
 - Q: Are the per-service minimum budgets and the extra verification of a refuted leader accepted? → A: Yes. Minimum budgets are 180 seconds wall clock and 30,000 tokens (with the default verifier and report reserves; in general the reserves plus 45 seconds and plus 10,000 tokens), validated at onboarding and on every change (FR-016). When verification refutes the leading hypothesis, one extra verification pass, bounded by the remaining verifier reserve and the deadline, checks the new leader; if it cannot run or refutes it too, the outcome is "insufficient evidence" (FR-013).
 - Q: Does the product owner's decision to build the backend in Python instead of Java change any requirement? → A: No. The implementation technology is a plan-level decision (plan.md, research R25, constitution v1.2.0); this specification stays technology-agnostic, and every requirement, scenario and success criterion applies unchanged.
+- Q: A low-volume service may take months to collect enough graded shadow-mode RCAs for the accuracy gate (FR-044), and FR-044 has no override. Is a waiver allowed? → A: Yes, a dual-approval waiver (FR-045). A member of the tech-lead group and a member of the product-lead group (two different people) each record an authenticated approval with a reason; only with both is the waiver active, and only then may an operator switch the service to assist (still with a reason). Every approval, activation, renewal and expiry is audited. The waiver expires after a configurable period (default 90 days); at expiry the service reverts to shadow mode automatically unless it then meets the accuracy gate or the waiver was renewed by a new dual approval. The current accuracy and graded count are always shown, with or without a waiver.
+- Q: Do the product owner's deployment decisions of 2026-12-10 (MCP tool calls executed by the worker process so the API holds no connector credentials, the sampled content audit as a separate scheduled job with its own read-only database role, and the renamed login, callback, logout and session-cookie names) change any requirement? → A: No. They are plan-level decisions (plan P15 to P17, research R14, R18, R26); every requirement, scenario and success criterion applies unchanged. The sampled audits of SC-007 and SC-012 are now run by that separate read-only job.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -164,7 +166,9 @@ the accuracy gate; this controls exposure of unproven answers.
 **Independent Test**: Try to switch a shadow service with too few graded RCAs to assist and confirm
 the switch is refused with its current accuracy shown; grade enough shadow-mode RCAs to pass the
 gate, switch it with a reason, fire an alert for it and for a service left in shadow, and confirm
-each RCA appears only in the correct Mattermost channel.
+each RCA appears only in the correct Mattermost channel. For a second service below the gate, record
+a tech-lead and a product-lead waiver approval, switch it to assist, and confirm it reverts to
+shadow when the waiver expires.
 
 **Acceptance Scenarios**:
 
@@ -182,6 +186,17 @@ each RCA appears only in the correct Mattermost channel.
    and the accuracy figures it was based on; **given** a service in assist mode, **When** an
    operator switches it back to shadow with a reason, **Then** the switch is always applied,
    whatever the accuracy, and audited (FR-044).
+5. **Given** a service in shadow mode that does not meet the accuracy gate, **When** a member of
+   the tech-lead group records a waiver approval with a reason, **Then** the waiver is pending and
+   a switch to assist is still refused; **When** a different person from the product-lead group
+   also approves with a reason, **Then** the waiver is active, an operator can switch the service
+   to assist with a reason, the switch is audited with the waiver and the current accuracy figures,
+   and the current accuracy is still shown (FR-045).
+6. **Given** a service in assist mode under a waiver, **When** the waiver expires (default 90 days)
+   and the service does not meet the accuracy gate and no renewed waiver is active, **Then** the
+   service reverts to shadow mode automatically and the expiry and the reversion are audited;
+   **given** the service meets the gate at expiry, or the waiver was renewed by a new dual
+   approval, **Then** it stays in assist mode (FR-045).
 
 ---
 
@@ -306,7 +321,12 @@ and confirm all are read operations.
   is not audited.
 - Operator asks to switch a service to assist before it has enough graded shadow-mode RCAs (for
   example a quiet service): the switch is refused with the current accuracy and graded count; the
-  service stays in shadow mode (FR-044).
+  service stays in shadow mode (FR-044) unless an active dual-approval waiver exists (FR-045).
+- The same person (or two people from the same approver group) tries to give both waiver
+  approvals: the second approval is refused and the waiver stays pending (FR-045).
+- An assist-gate waiver expires while an RCA for the service is being delivered: the reversion to
+  shadow applies to the next delivery; deliveries already started keep the channel chosen at
+  delivery time (FR-020, FR-045).
 - A postmortem attached when grading contains secrets, personal data or instruction-like text: it
   is redacted before storage and treated as untrusted data wherever it is later used (FR-008,
   FR-009, FR-043); its link is never fetched by RootTrail.
@@ -448,18 +468,33 @@ and confirm all are read operations.
   key evidence links, suggested next steps, similar incidents, and a link to the full investigation.
 - **FR-022**: Operators MUST be able to set and change each service's posting mode with a reason;
   changes MUST be audited, and a switch from shadow to assist MUST pass the accuracy gate of
-  FR-044.
+  FR-044 or be covered by an active assist-gate waiver (FR-045).
 - **FR-044**: A switch of a service from shadow to assist mode MUST be applied only if (a) the
   service's RCAs delivered in shadow mode reach the accuracy gate: a top-1 accuracy (as defined for
   the KPI, FR-031; RCAs labelled "UNVERIFIED - partial" excluded, FR-037) of at least the configured
   level (default 50%) over at least the configured number of graded RCAs (default 20), computed
-  from stored grades at the time of the request, and (b) an operator of that service records the
-  switch with a reason. Pilot deployments MUST NOT configure thresholds below these defaults. If
-  the gate is not met the switch MUST be refused, the service MUST stay in shadow mode, and the
+  from stored grades at the time of the request, or an assist-gate waiver for the service is
+  active (FR-045), and (b) an operator of that service records the switch with a reason. Pilot
+  deployments MUST NOT configure thresholds below these defaults. If the gate is not met and no
+  waiver is active the switch MUST be refused, the service MUST stay in shadow mode, and the
   current accuracy and graded count MUST be shown against the thresholds. Every applied switch
   MUST be audited with the reason and the accuracy figures it was based on; every refused switch
   MUST be audited too. A switch from assist back to shadow MUST always be allowed (with a reason,
   audited), as the instant revocation of the assist grant.
+- **FR-045**: A service that does not meet the accuracy gate of FR-044 MAY be switched from shadow
+  to assist only under an active assist-gate waiver. A waiver MUST become active only when a
+  member of the configured tech-lead approver group and a member of the configured product-lead
+  approver group, two different authenticated people, have each recorded an approval with a
+  reason; approvals by the same person or a second approval from the same group MUST be refused.
+  Each approval, the activation, any renewal and the expiry MUST be audited, with the accuracy
+  figures current at that time. A waiver MUST expire after a configurable period (default 90
+  days) from its activation. When it expires, a service in assist mode MUST revert to shadow mode
+  automatically (audited as a posting-mode change by the system) unless at that time it meets the
+  accuracy gate or another waiver for it is active (a renewal: a new waiver with a new dual
+  approval, which supersedes the old one when it becomes active). The service's current shadow-mode
+  accuracy and graded count MUST still be shown against the thresholds while a waiver is pending
+  or active, together with the waiver's approvers, reasons and expiry. A waiver never switches a
+  service by itself; the operator's switch with a reason (FR-044 b) is still required.
 - **FR-023**: System MUST retry Mattermost posting on failure and show delivery status on the
   investigation.
 
@@ -547,7 +582,7 @@ and confirm all are read operations.
 **Audit**
 
 - **FR-035**: System MUST record an immutable audit event for every posting-mode change and every
-  refused switch to assist (FR-044),
+  refused switch to assist (FR-044), assist-gate waiver approval, activation and expiry (FR-045),
   kill-switch activation and release, grade recorded or changed (including whether a postmortem
   was attached, FR-043), service onboarding or
   configuration change, historical import run, memory promotion decision (FR-042), retention purge,
@@ -575,7 +610,8 @@ and confirm all are read operations.
   timestamps, source link, notification count, intake disposition (investigated, not onboarded,
   stopped, capped); belongs to one investigation.
 - **Service**: an onboarded pilot service; alert-matching rules, data sources, channels, posting
-  mode (switched to assist only through the accuracy gate, FR-044), budget, hourly investigation
+  mode (switched to assist only through the accuracy gate, FR-044, or under an active waiver,
+  FR-045), budget, hourly investigation
   cap, owning groups (required to enable the service), kill-switch state.
 - **Investigation**: the unit of work for one alert group; status (including "not investigated"
   with its reason for alert groups that were stopped or capped), budget usage, outcome (ranked RCA
@@ -597,12 +633,15 @@ and confirm all are read operations.
 - **Memory Promotion Batch**: a set of pending incident memory entries evaluated together by one
   scheduled replay-benchmark run; the run and its baseline, regression result, any recorded waiver,
   the decision (promoted or rejected), when and the report of metric changes (FR-042).
+- **Assist-Gate Waiver**: a time-limited exception to the accuracy gate for one service (FR-045);
+  the two approvals (who, which approver group, reason, when), status (pending, active, expired,
+  superseded), activation time, expiry time and the accuracy figures at activation.
 - **Historical Incident Import**: one run of the one-time import; source, records imported, skipped
   (with reason) and redacted, who ran it and when.
 - **Benchmark Case**: a past incident (imported or graded) with its known actual cause, used by the
   replay benchmark to score agent releases.
 - **Audit Event**: a record of a configuration or onboarding change, posting-mode change or
-  refused switch to assist,
+  refused switch to assist, assist-gate waiver approval or expiry,
   kill-switch use, grade recorded or changed, historical import, memory promotion decision,
   retention purge, external call or
   rejected webhook/chat callback; who, what, when and
@@ -688,7 +727,10 @@ mode without a spec change.
   product owner on 2026-12-10, FR-016).
 - The shadow-to-assist accuracy gate defaults to 50% top-1 accuracy over at least 20 graded
   shadow-mode RCAs per service (confirmed by the product owner on 2026-12-10, FR-044); the
-  thresholds can be raised, never lowered, for a pilot deployment.
+  thresholds can be raised, never lowered, for a pilot deployment. A service below the gate can
+  move to assist only under a dual-approval waiver (tech lead and product lead), valid by default
+  for 90 days (configurable) and renewable by a new dual approval (confirmed by the product owner
+  on 2026-12-10, FR-045).
 - Default correlation window: 10 minutes per service; deduplication by alert identity (source
   fingerprint).
 - Default concurrency: up to 10 investigations at once; the rest queue.
