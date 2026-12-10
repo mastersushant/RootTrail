@@ -1,5 +1,22 @@
 <!--
 Sync Impact Report
+- Version change: 1.2.0 -> 1.3.0 (MINOR: materially expanded guidance in Principle III; no
+  principle added, removed or redefined)
+- Amended 2026-12-10 (product owner decision, feature 001-investigate-mvp, FR-045, plan P14/P19):
+  - III. Humans Set Policy, Agents Do Toil: added an explicit rule that an autonomy gate (such as
+    the shadow -> assist accuracy gate) may be bypassed only by a time-limited, dual-approval
+    (tech lead + product lead) waiver, recorded with a reason, audited and expiring automatically,
+    with measured accuracy still recorded and the grant still instantly revocable. Previously the
+    assist-gate waiver relied on Principle IV's release waiver by analogy.
+  - Principles I, II, IV-VII and Engineering Standards unchanged.
+- Templates: .specify/templates/* not modified; plan-template "Constitution Check" Principle III
+  gate now includes the autonomy-gate waiver rule.
+- Dependent artifacts updated: specs/001-investigate-mvp/spec.md (clarification session
+  2026-12-10, FR-045), plan.md (Constitution Check III, P14, P19), research.md (R24),
+  data-model.md (AssistGateWaiver), contracts/openapi.yaml, tasks.md, docs/hld/HLD.md, README.md.
+- Follow-up TODOs: none
+
+Previous report (1.2.0):
 - Version change: 1.1.0 -> 1.2.0 (MINOR: materially changed guidance in Engineering Standards; no
   principle added, removed or redefined)
 - Amended 2026-12-10 (product owner decision, feature 001-investigate-mvp, research R25):
@@ -90,6 +107,12 @@ Rationale: a confident wrong answer costs engineers time and trust; citations ma
 - Autonomy MUST be granted per action type and per service, MUST be justified by measured
   accuracy (Principle IV), and MUST be revocable instantly without a deployment.
 - Policies MUST be expressed as versioned, reviewable code/configuration.
+- An autonomy gate (for example the accuracy gate for moving a service from shadow to assist
+  mode) MAY be bypassed only by a time-limited waiver approved by both the tech lead and the
+  product lead (two distinct, authenticated approvals), recorded with a reason and audited. A
+  waiver MUST expire automatically; on expiry the grant reverts unless the gate is met or a new
+  waiver is approved. The measured accuracy MUST still be computed and recorded while a waiver
+  is in force, and the grant MUST remain revocable instantly.
 
 Rationale: leadership must be able to control, audit and withdraw automation at any moment.
 
@@ -206,4 +229,4 @@ Rationale: an unsafe or manipulated agent in production is the risk that ends th
   deviations block merge.
 - Compliance is reviewed at every plan, every PR, and in a quarterly constitution review.
 
-**Version**: 1.2.0 | **Ratified**: 2026-12-08 | **Last Amended**: 2026-12-10
+**Version**: 1.3.0 | **Ratified**: 2026-12-08 | **Last Amended**: 2026-12-10

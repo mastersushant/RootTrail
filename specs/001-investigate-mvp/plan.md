@@ -22,9 +22,10 @@ together with the replay benchmark that gates releases.
 Technically (backend switched from Java to Python by the product owner on 2026-12-10, research
 R25, decision P13): a Python 3.13 modular monolith in a uv workspace (`backend/packages/<module>`,
 8 member packages with import-linter-enforced boundaries) run as two processes, `roottrail-api`
-(FastAPI on Uvicorn; holds no connector, chat or model credentials and reaches only Postgres, the
-IdP and the OTel Collector) and `roottrail-worker` (asyncio worker on a Postgres queue that also
-executes `/mcp` tool calls and Mattermost callback follow-ups as queued worker calls, P15); our own explicit
+(FastAPI on Uvicorn; holds no connector or model credentials and reaches only Postgres, the
+IdP, the OTel Collector and, for the three callback follow-ups only, Mattermost, P18) and
+`roottrail-worker` (asyncio worker on a Postgres queue that also
+executes `/mcp` tool calls as queued worker calls, P15); our own explicit
 agent state machine with Pydantic AI for typed structured outputs from self-hosted open-weight
 models on the platform team's shared in-boundary vLLM service through a per-role model gateway;
 PostgreSQL + pgvector (CloudNativePG cluster in the RootTrail namespace) through SQLAlchemy 2
@@ -103,25 +104,29 @@ and 2026-12-10) are resolved in the spec, and all technical unknowns are resolve
 
 *GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
 
-Evaluated against `.specify/memory/constitution.md` v1.2.0 (v1.1.0, amended 2026-12-09: Principle II
+Evaluated against `.specify/memory/constitution.md` v1.3.0 (v1.1.0, amended 2026-12-09: Principle II
 allows a clearly labelled "UNVERIFIED - partial" RCA when verification could not run despite a
 reserved verifier budget; v1.2.0, amended 2026-12-10: Engineering Standards stack is Python 3.13 /
-FastAPI / Pydantic AI / uv workspace), and re-checked after the product owner's 2026-12-10 decisions
+FastAPI / Pydantic AI / uv workspace; v1.3.0, amended 2026-12-10: Principle III allows an autonomy
+gate to be bypassed only by a time-limited, dual-approval, audited, automatically expiring
+waiver), and re-checked after the product owner's 2026-12-10 decisions
 (P10-P12: approved chat-message write type confirmed, postmortem attachment FR-043, shadow-to-assist
 accuracy gate FR-044, minimum budgets and refuted-leader re-verification confirmed; P13: Python
 backend; P14: dual-approval assist-gate waiver FR-045; P15: MCP tool calls executed by the worker,
 API without connector credentials; P16: content-audit CronJob with the read-only `roottrail_auditor`
-role; P17: renamed auth endpoints and session cookie).
+role; P17: renamed auth endpoints and session cookie; P18: narrow `roottrail-api` egress to
+Mattermost for the three callback follow-ups; P19: Principle III waiver rule, waiver validity
+bounds and auto-cancellation of half-approved waivers).
 
 | # | Gate | Pre-design | Post-design | How the design satisfies it |
 |---|---|---|---|---|
 | I | Runs inside our boundary; no runtime SaaS; self-hosted models via abstraction; assets in our stores | PASS | PASS | All components in our K8s; models served by the platform team's shared in-boundary vLLM service (RootTrail is a client); Mattermost and Alertmanager self-hosted; `roottrail_llm` is the only model path (R7; Pydantic AI and `openai` imports allowed only there, import-linter R21); egress NetworkPolicy + base-URL CIDR validation; memory/benchmark/audit in Postgres |
 | II | Every claim cites evidence; insufficient evidence first-class; confidence + adversarial verification | PASS | PASS | Citation IDs validated mechanically, uncited hypotheses dropped (R1, agent-structured-outputs); `INSUFFICIENT_EVIDENCE` outcome; VERIFY phase with distinct prompt/model route and a verifier budget reserved before GATHER (R1, R5); a refuted leader triggers one bounded re-verification of the new leader, and rank 1 of a VERIFIED RCA is always `supported`/`weakened`, else `INSUFFICIENT_EVIDENCE` (R1 "Refuted leader"); if VERIFY is still skipped (kill switch, hard deadline) the RCA is labelled "UNVERIFIED - partial", confidence capped, excluded from accuracy KPIs and benchmark accuracy (FR-037, II v1.1.0); calibrated confidence (R19) |
-| III | Read-only unless policy grants; autonomy per action/service; instant revocation; policy as code | PASS | PASS | No write tools exist for investigated systems; the only write action type is the bot's chat messages to a service's configured channels (FR-006), granted per service by onboarding and posting mode, checked by a `safety.policy` Mattermost allow-list guard and audited as `EXTERNAL_CALL` `WRITE` with `approved=true` (any other write counts as an unapproved action; confirmed by the product owner 2026-12-10); exposure of RCAs to the incident channel (assist mode) is a per-service grant **justified by measured accuracy**: SHADOW → ASSIST only through the FR-044 accuracy gate (≥ 50% top-1 over ≥ 20 graded shadow-mode RCAs, from stored grades) plus an operator's audited reason, refused (409, `POSTING_MODE_CHANGE_REFUSED`) otherwise, and revocable instantly (ASSIST → SHADOW always allowed) (R24, P11); the only exception is the **dual-approval assist-gate waiver** (FR-045, P14): the tech-lead and product-lead groups each record an authenticated approval with a reason, i.e. the recorded tech-lead + product-lead waiver that Principle IV defines for a measured shortfall; the measured accuracy is still computed, shown and stored with every approval, activation and switch; the waiver expires (default 90 days) and the service then reverts to SHADOW automatically unless the gate is met or the waiver is renewed, so the grant stays tied to measured accuracy and remains instantly revocable; the `safety.policy` package validates every query intent against service scope; the acknowledgement poller only reads Alertmanager silences (`GET`, allow-listed, R20); scope and budgets are versioned config (Helm values + audited service config); kill switch revokes instantly (R11). No autonomy is granted in this feature |
+| III | Read-only unless policy grants; autonomy per action/service; instant revocation; policy as code | PASS | PASS | No write tools exist for investigated systems; the only write action type is the bot's chat messages to a service's configured channels (FR-006), granted per service by onboarding and posting mode, checked by a `safety.policy` Mattermost allow-list guard and audited as `EXTERNAL_CALL` `WRITE` with `approved=true` (any other write counts as an unapproved action; confirmed by the product owner 2026-12-10); exposure of RCAs to the incident channel (assist mode) is a per-service grant **justified by measured accuracy**: SHADOW → ASSIST only through the FR-044 accuracy gate (≥ 50% top-1 over ≥ 20 graded shadow-mode RCAs, from stored grades) plus an operator's audited reason, refused (409, `POSTING_MODE_CHANGE_REFUSED`) otherwise, and revocable instantly (ASSIST → SHADOW always allowed) (R24, P11); the only exception is the **dual-approval assist-gate waiver** (FR-045, P14, P19), which is exactly the autonomy-gate waiver that Principle III (constitution v1.3.0) explicitly allows: time-limited (default 90 days, configurable 1-365), approved by the tech-lead and product-lead groups (two distinct authenticated approvals, each with a reason), audited, expiring automatically (the service then reverts to SHADOW unless the gate is met or a renewal is active); a waiver left with one approval is `CANCELLED` automatically after 7 days (configurable, audited); the measured accuracy is still computed, shown and stored with every approval, activation and switch, and ASSIST → SHADOW stays instantly available; the `safety.policy` package validates every query intent against service scope; the acknowledgement poller only reads Alertmanager silences (`GET`, allow-listed, R20); scope and budgets are versioned config (Helm values + audited service config); kill switch revokes instantly (R11). No autonomy is granted in this feature |
 | IV | Replay benchmark scores every release; no regression without waiver; KPIs computable from stored data | PASS | PASS | `eval/` harness + synthetic CI suite + in-cluster pilot suite; baseline/waiver recorded in `benchmark_run` (R17), waiver file `eval/baselines/waivers/` for the CI synthetic suite (CODEOWNERS: tech lead and product lead); **release gate**: every release candidate runs the pilot suite (our own past incidents) before promotion to the pilot environment, blocked on regression unless `benchmark_run.waiver` holds authenticated approvals from the configured tech-lead and product-lead groups, and the report is published per release (`/admin/benchmark-runs`, R17); KPI SQL over stored data + monthly snapshots (R20); auto-triage now computable from stored acknowledgement time and source per alert (FR-036) |
 | V | Outcomes, grades, corrections, postmortems captured; provenance; learned artifacts reach production only through the benchmark gate; comparability check | PASS | PASS | Every investigation outcome → `incident_memory_entry` (`INVESTIGATION_OUTCOME`), grades and corrections → `GRADED_INVESTIGATION` entries superseding it (provenance, source_ref) (FR-032); **postmortems**: historical ones through the one-time import (R6), post-launch ones attached by the resolver when grading in the web UI or the Mattermost dialog, redacted, stored on `grade` and carried into a superseding `PENDING` `GRADED_INVESTIGATION` entry (`postmortem_url`/`postmortem_text`; links never fetched) that passes the same promotion gate (FR-043, R23, P10); **batch promotion gate** (FR-042, R22, P9): new entries are `PENDING` and not retrieved; a scheduled `MEMORY_PROMOTION` replay-benchmark run (default daily) promotes the batch to `ACTIVE` only without regression or with a recorded waiver, else `REJECTED` with a report; retrieval reads `ACTIVE` only; memory leads must be supported by current evidence (R8); learned artifacts limited to memory entries in MVP |
 | VI | OTel for own telemetry; MCP for agent tools; A2A for federation; pluggable connectors | PASS (with justified deviation) | PASS (with justified deviation) | OTel Python SDK with FastAPI/SQLAlchemy/httpx instrumentation (R10); connector SPI (`roottrail_connectors.spi`, isolated by import-linter contracts) + chat-delivery SPI + alert-intake normaliser; tools published over MCP (`/mcp` on `roottrail-api`, which authenticates, authorises and validates each call against the tool schemas and enqueues an MCP tool-call job that `roottrail-worker` executes through the same policy → tracing → redaction → connector path, P15, R18) but invoked in-process by the internal pipeline (see Complexity Tracking #1); A2A not applicable (no federation in this feature) |
-| VII | Read-only creds + policy; untrusted input isolation; redaction tested; immutable full audit; kill switch; budgets | PASS | PASS | All in the `safety` module, one tested package each: read-only RBAC/tokens + wire-level allow-list guard (connector-spi C7); credentials only where they are used: connector Secrets, the Mattermost bot token, the vLLM API keys and the read-only Kubernetes ServiceAccount are mounted only in `roottrail-worker`; `roottrail-api` (the HTTP-facing process) holds none of them and its egress is limited to Postgres, the IdP and the OTel Collector (P15); sampled secret/PII audits run in a separate CronJob under the SELECT-only `roottrail_auditor` role (P16, SC-007, SC-012); plan-then-execute isolation + delimited data channel (R2); single redaction choke point with tests (R3); append-only hash-chained `trace_step` + `audit_event`, audit events retained 7 years by default (R10, R16, FR-035); kill switch via LISTEN/NOTIFY < 10 s, failing closed when its state cannot be confirmed (R11, FR-038); reserve-then-settle in-memory budget ledger checkpointed to the investigation row (R5); user-bound single-use Mattermost callbacks (R13, FR-039); per-service access control with a read-all auditor role (R14, FR-040); webhook allow-list, rate limit and per-service hourly cap (R4, FR-041) |
+| VII | Read-only creds + policy; untrusted input isolation; redaction tested; immutable full audit; kill switch; budgets | PASS | PASS | All in the `safety` module, one tested package each: read-only RBAC/tokens + wire-level allow-list guard (connector-spi C7); credentials only where they are used: connector Secrets, the vLLM API keys and the read-only Kubernetes ServiceAccount are mounted only in `roottrail-worker`; `roottrail-api` (the HTTP-facing process) holds none of them (P15); the Mattermost bot token is mounted in the worker and in the API, where it serves only the three callback follow-ups (user lookup, dialog open, ephemeral Confirm), enforced by an allow-listed method + path guard in code (`MattermostCallbackClient`) and a NetworkPolicy egress rule; API egress is Postgres, the IdP, the OTel Collector and Mattermost (P18); sampled secret/PII audits run in a separate CronJob under the SELECT-only `roottrail_auditor` role (P16, SC-007, SC-012); plan-then-execute isolation + delimited data channel (R2); single redaction choke point with tests (R3); append-only hash-chained `trace_step` + `audit_event`, audit events retained 7 years by default (R10, R16, FR-035); kill switch via LISTEN/NOTIFY < 10 s, failing closed when its state cannot be confirmed (R11, FR-038); reserve-then-settle in-memory budget ledger checkpointed to the investigation row (R5); user-bound single-use Mattermost callbacks (R13, FR-039); per-service access control with a read-all auditor role (R14, FR-040); webhook allow-list, rate limit and per-service hourly cap (R4, FR-041) |
 | ES-Stack | Python 3.13 (strict type checking), FastAPI, Pydantic v2, Pydantic AI behind the model abstraction, official MCP Python SDK; TS strict/React/Vite; Postgres+pgvector with versioned migrations; uv workspace + committed `uv.lock`; pnpm workspace + lockfile; Helm with probes, limits, least-privilege RBAC; model per task via config (constitution v1.2.0) | PASS | PASS | As fixed (P13, R25); Alembic (R9) in a Helm pre-install/pre-upgrade Job under a dedicated migration DB role, runtime role without DDL; `ui/` is a pnpm workspace; chart includes probes, limits, the read-only ServiceAccount `roottrail-reader` (used only by `roottrail-worker`; `roottrail-api` has its own ServiceAccount without RBAC and `automountServiceAccountToken: false`), NetworkPolicy for both Deployments (`roottrail-api`, `roottrail-worker`); the image is a slim/distroless Python 3.13 image with a uv-built venv, non-root, read-only root file system; the Jobs (Alembic migrate hook; the sampled content-audit CronJob `roottrail-content-audit` under the SELECT-only `roottrail_auditor` role, P16; eval, release-gate and memory-promotion benchmark Jobs) also carry resource requests/limits, a non-root securityContext and their own least-privilege ServiceAccount (no Kubernetes API rights, `automountServiceAccountToken: false`, only the Secrets they need) |
 | ES-Testing | Connector contract tests; Testcontainers; eval harness for RCA changes; safety tests every change; regression tests | PASS | PASS | Contract suite C1-C9 (`roottrail_connectors.testing`, excluded from the runtime wheel), incl. the Alertmanager silences reader (C5/C6 N/A, connector-spi.md); Chat Delivery SPI contract suite D1-D8 (`roottrail_delivery.testing`); injection corpus over evidence, memory leads, import and postmortem text; testcontainers-python for all infra (Docker-based safety tests run in CI `check`, never skipped by a marker); `eval` in CI; safety suite (per `roottrail_safety` sub-package) and import-linter boundary contracts in the backend `check` (quickstart §3) |
 | ES-Quality | Versioned, documented public interfaces; structured logs w/o secrets; static analysis; justified modules/deps | PASS | PASS | `/api/v1` OpenAPI, Connector SPI v1, Chat Delivery SPI v1, MCP tools v1, import schema v1; JSON logs via structlog with a redaction processor; ruff (lint + format) + pyright strict + import-linter + ESLint/tsc; OpenAPI drift check keeps `/api/v1` contract-first; 8 workspace packages, each justified in the module table below (simplicity first; no longer a deviation) |
@@ -136,7 +141,7 @@ import-linter-enforced package boundaries, run as an API and a worker process; A
 prompt-injection isolation model; ADR-004 Postgres for queue, kill-switch signalling and append-only trace; ADR-005 Alembic migrations; ADR-006
 model routing by task role; ADR-007 Mattermost delivery and callback signing; ADR-008 retention by
 partition drop and tombstones, with separate audit-event retention; ADR-009 acknowledgement sources
-for the auto-triage KPI; plus ADR-010 to ADR-025 for FR-037 to FR-045 and decisions P1 to P17 (see
+for the auto-triage KPI; plus ADR-010 to ADR-025 for FR-037 to FR-045 and decisions P1 to P19 (see
 "ADR coverage of later decisions" below).
 
 ## Project Structure
@@ -208,13 +213,14 @@ backend/packages/                      # 8 workspace member packages, Python 3.1
     │                                  # security (Authlib OIDC BFF at /auth/login, /auth/callback, /auth/logout,
     │                                  # Postgres-backed sessions, cookie roottrail_session, CSRF, roles,
     │                                  # ServiceAccessPolicy implementation), wiring (builds connector implementations and
-    │                                  # wraps them in the safety decorators; used only in the worker), mcp (official MCP
+    │                                  # wraps them in the safety decorators, used only in the worker; in the API it builds
+    │                                  # only MattermostCallbackClient with the CALLBACK_ONLY guard, P18), mcp (official MCP
     │                                  # Python SDK, /mcp in the API: bearer-token auth, schema validation, enqueue of an
-    │                                  # MCP tool-call job and await of its result; P15), workercall (worker_call queue:
-    │                                  # API-side client with LISTEN/NOTIFY + polling await, worker-side executor),
+    │                                  # MCP tool-call job and await of its result; P15), workercall (worker_call queue
+    │                                  # for MCP tool calls: API-side client with LISTEN/NOTIFY + polling await,
+    │                                  # worker-side executor),
     │                                  # worker (asyncio worker: everything from the queue onward - investigations,
-    │                                  # delivery - plus MCP tool calls and Mattermost callback follow-ups from the
-    │                                  # worker_call queue, scheduled retention purge, async import processing, memory-
+    │                                  # delivery - plus MCP tool calls from the worker_call queue, scheduled retention purge, async import processing, memory-
     │                                  # promotion bookkeeping, grade reminders, silences polling, KPI snapshots,
     │                                  # assist-gate waiver expiry),
     │                                  # jobs (one-shot commands: migrate for the Helm Job; content-audit for the
@@ -272,14 +278,15 @@ worker (`roottrail-worker`) run as separate Deployments so investigations never 
 webhook intake latency and the API never runs investigations (research R12, R25). Process split:
 `roottrail-api` serves the UI/API, the `/mcp` endpoint and Mattermost callbacks and runs intake and
 deduplication/correlation (under the per-service advisory lock) in the intake transaction, which
-enqueues the investigation; it holds no connector, Mattermost or model credentials and no
-Kubernetes ServiceAccount token, and its egress is limited to Postgres, the IdP and the OTel
-Collector (P15). Work that needs an outbound credential is handed to the worker as a **worker
-call** (`worker_call` row + `NOTIFY`): an `/mcp` tool call (after bearer-token authentication,
-per-service authorisation and validation against the tool's input schema) and the Mattermost
-follow-ups of a callback (user lookup, dialog open, ephemeral Confirm); the API awaits the result
-with a timeout (LISTEN/NOTIFY, polling fallback; research R18). `roottrail-worker` runs everything
-from the queue onward (plan, gather, hypothesise, verify, report, deliver), executes worker calls
+enqueues the investigation; it holds no connector or model credentials and no Kubernetes
+ServiceAccount token (P15). Its egress is limited to Postgres, the IdP, the OTel Collector and
+Mattermost; the Mattermost bot token is mounted in the API only for the three follow-ups of a
+callback (user lookup, dialog open, ephemeral Confirm), which the API makes directly through
+`MattermostCallbackClient` behind the `CALLBACK_ONLY` allow-list guard (P18, research R13). An
+`/mcp` tool call is handed to the worker as a **worker call** (`worker_call` row + `NOTIFY`) after
+bearer-token authentication, per-service authorisation and validation against the tool's input
+schema; the API awaits the result with a timeout (LISTEN/NOTIFY, polling fallback; research R18). `roottrail-worker` runs everything
+from the queue onward (plan, gather, hypothesise, verify, report, deliver), executes MCP worker calls
 through the same safety decorators (policy → tracing → redaction → connector; `ChatWriteGuard` for
 Mattermost), plus the scheduled retention purge (with a separate `roottrail_retention` connection
 pool used only by `TraceRetentionPurger`), asynchronous processing of uploaded import bundles,
@@ -337,8 +344,8 @@ endpoints of R14.
   acknowledgement time and source), TraceStep, EvidenceItem, Hypothesis, HypothesisCitation,
   SimilarIncidentLink, RcaReport, DeliveryAttempt, Grade, IncidentMemoryEntry (promotion status),
   MemoryPromotionBatch, ImportRun, HistoricalIncident, BenchmarkCase, BenchmarkRun/Result,
-  AuditEvent (own retention), CallbackNonce, KpiSnapshot, AssistGateWaiver (FR-045), WorkerCall
-  (API → worker hand-off for `/mcp` tool calls and Mattermost callback follow-ups, P15).
+  AuditEvent (own retention), CallbackNonce, KpiSnapshot, AssistGateWaiver (FR-045; incl.
+  `CANCELLED`, P19), WorkerCall (API → worker hand-off for `/mcp` tool calls, P15).
 - **Contracts**: [contracts/](./contracts/) - REST `/api/v1` OpenAPI (intake webhooks,
   investigations/trace/evidence, grades/acknowledge, alerts, queue, KPIs, services/posting mode,
   assist gate and assist-gate waiver approvals, kill switch, audit events, admin imports, memory
@@ -380,8 +387,15 @@ product-lead waiver of Principle IV, keeps the measured accuracy visible and rec
 reverts automatically, so row III stays PASS; moving MCP tool execution to the worker removes every
 connector credential and the Kubernetes ServiceAccount from the API (VII stronger, VI unchanged:
 tools are still published over MCP); the content-audit CronJob under a SELECT-only role strengthens
-VII; the auth renames change no behaviour. All gates PASS. Remaining deviations: Complexity
-Tracking #1-#2.
+VII; the auth renames change no behaviour. Re-checked after P18 and P19 (constitution v1.3.0):
+Principle III now names the time-limited, dual-approval, audited, self-expiring waiver as the only
+way to bypass an autonomy gate, which is exactly FR-045 (with bounded validity 1-365 days and
+automatic cancellation of half-approved waivers), so row III is PASS on the principle's own text
+instead of by analogy with IV; the narrow API egress to Mattermost (P18) puts the bot token into
+the HTTP-facing process, but only behind a three-call method + path allow-list enforced in code,
+a NetworkPolicy rule and the usual audit, and the API still holds no connector, model or
+Kubernetes credentials, so VII stays PASS (threat model T-rows updated in the HLD). All gates
+PASS. Remaining deviations: Complexity Tracking #1-#2.
 
 ## Platform, deployment and scope decisions (product owner, 2026-12-09 and 2026-12-10)
 
@@ -394,7 +408,10 @@ requirement; it is recorded here, in research R25 and constitution v1.2.0, with 
 clarification confirming that the spec stays technology-agnostic. P14 (assist-gate waiver, product
 owner 2026-12-10) adds FR-045 and is recorded as a spec clarification; P15-P17 (product owner
 2026-12-10) change no requirement and are recorded here, in research R14, R18 and R26, with one
-spec clarification confirming that.
+spec clarification confirming that. P18 (narrow API egress to Mattermost; closes risk 16) changes
+no requirement and P19 (constitution v1.3.0 Principle III, waiver validity bounds and automatic
+cancellation of half-approved waivers) amends FR-045; both are recorded as spec clarifications
+(session 2026-12-10).
 
 | # | Decision | Consequences in this plan |
 |---|---|---|
@@ -411,10 +428,12 @@ spec clarification confirming that.
 | P11 | **Shadow → assist accuracy gate** (spec FR-044, constitution Principle III; product owner 2026-12-10) | Research R24; `domain` port `ShadowAccuracySource` implemented by `knowledge.kpi`; `investigation.catalog.AssistGate`; config `roottrail.posting-mode.assist-gate.{min-top1-accuracy,min-graded,lookback-days}` (0.50 / 20 / 90 d; pilot floor 0.50 / 20); openapi 409 with `AssistGateStatus` and `GET /services/{key}/assist-gate`; audit actions `POSTING_MODE_CHANGED` (with reason and gate figures) and `POSTING_MODE_CHANGE_REFUSED`; ASSIST → SHADOW always allowed; tasks T149a, T150a, T152a, T144a; quickstart V21 |
 | P12 | **Minimum budgets and refuted-leader re-verification confirmed** (spec FR-013, FR-016; product owner 2026-12-10) | Minimum budget 180 s wall clock and 30,000 tokens with the default reserves (reserves + 45 s, reserves + 10,000 tokens) validated on every service change (T073, T119); one extra verification pass on the new leader when the leader is refuted, bounded by the remaining verifier reserve and the deadline, else `INSUFFICIENT_EVIDENCE` (R1, T064, T087, T088) |
 | P13 | **Backend implemented in Python instead of Java** (product owner 2026-12-10; constitution v1.2.0) | Research R25 and the technology choices in R1-R24; Python 3.13 uv workspace with 8 packages (`backend/packages/<module>`, `roottrail_<module>`) and `eval/` as a separate member; FastAPI + Pydantic v2, own state machine + Pydantic AI (tool execution off) confined to `roottrail_llm`, SQLAlchemy 2 async + psycopg 3 + pgvector-python, Alembic, Authlib BFF, OTel Python SDK; import-linter replaces ArchUnit; two Deployments `roottrail-api` and `roottrail-worker` replace the single app Deployment; Jobs only for migration, the content audit (P16) and eval; tasks rewritten for the Python layout; UI, API contract, data model semantics and behaviour unchanged |
-| P14 | **Dual-approval assist-gate waiver** (spec FR-045; product owner 2026-12-10; closes risk 14) | Research R24; data-model `AssistGateWaiver` (`assist_gate_waiver`: status `PENDING_APPROVAL`/`ACTIVE`/`EXPIRED`/`SUPERSEDED`, approvals `[{subject, group, reason, at}]`, `activated_at`, `expires_at`, gate figures at activation), one approval per approver group by two different users from `roottrail.benchmark.waiver.approver-groups` (the memory-promotion waiver pattern), validity `roottrail.posting-mode.assist-gate.waiver.validity-days` (default 90); openapi `POST /services/{key}/assist-gate/waiver-approvals` and `AssistGateStatus.waiver`; the worker's `AssistWaiverExpiryTask` (every 5 minutes) expires waivers and reverts ASSIST → SHADOW unless the gate is met or a renewal is active; audit actions `ASSIST_GATE_WAIVER_APPROVED`, `ASSIST_GATE_WAIVER_EXPIRED` and `POSTING_MODE_CHANGED` (actor `system`, reason `ASSIST_GATE_WAIVER_EXPIRED`); tasks T017, T149b, T150b, T150c, T152b; quickstart V22 |
-| P15 | **MCP tool execution moves to `roottrail-worker`; `roottrail-api` holds no connector Secrets and no Kubernetes ServiceAccount** (product owner 2026-12-10) | Research R18, R13; `/mcp` in `roottrail-api` only authenticates (OIDC bearer, operator role), authorises per service, validates the arguments against the tool's input schema and enqueues a `worker_call` (`MCP_TOOL_CALL`); `roottrail-worker` claims it (`SKIP LOCKED`, own slots outside the investigation cap), runs it through policy → tracing → redaction → connector and stores the redacted result; the API awaits completion via `LISTEN roottrail_worker_call_done` with a polling fallback and a timeout (`roottrail.worker-call.mcp-timeout`, default 60 s). To keep the API's egress to Postgres, IdP and OTel only, the Mattermost calls a callback needs (user lookup, dialog open, ephemeral Confirm) are worker calls too (`roottrail.worker-call.callback-timeout`, default 2 s; plan risk 16). Secrets: connector credentials, the Mattermost bot token and the vLLM API keys only in the worker; RBAC: `roottrail-reader` bound only to the worker, the API's own ServiceAccount has no RBAC and no mounted token; NetworkPolicy: API egress Postgres, IdP, OTel Collector only; data-model `WorkerCall`; tasks T051, T052a, T052b, T056, T057, T114, T140, T180, T181, T181a; HLD flow F12 and diagrams 02 and 05 |
+| P14 | **Dual-approval assist-gate waiver** (spec FR-045; product owner 2026-12-10; closes risk 14) | Research R24; data-model `AssistGateWaiver` (`assist_gate_waiver`: status `PENDING_APPROVAL`/`ACTIVE`/`EXPIRED`/`SUPERSEDED`/`CANCELLED` (P19), approvals `[{subject, group, reason, at}]`, `activated_at`, `expires_at`, gate figures at activation), one approval per approver group by two different users from `roottrail.benchmark.waiver.approver-groups` (the memory-promotion waiver pattern), validity `roottrail.posting-mode.assist-gate.waiver.validity-days` (default 90, allowed 1-365, P19); openapi `POST /services/{key}/assist-gate/waiver-approvals` and `AssistGateStatus.waiver`; the worker's `AssistWaiverExpiryTask` (every 5 minutes) expires waivers and reverts ASSIST → SHADOW unless the gate is met or a renewal is active, and cancels half-approved waivers after `pending-timeout-days` (P19); audit actions `ASSIST_GATE_WAIVER_APPROVED`, `ASSIST_GATE_WAIVER_EXPIRED`, `ASSIST_GATE_WAIVER_CANCELLED` and `POSTING_MODE_CHANGED` (actor `system`, reason `ASSIST_GATE_WAIVER_EXPIRED`); tasks T017, T149b, T150b, T150c, T152b; quickstart V22 |
+| P15 | **MCP tool execution moves to `roottrail-worker`; `roottrail-api` holds no connector Secrets and no Kubernetes ServiceAccount** (product owner 2026-12-10) | Research R18, R13; `/mcp` in `roottrail-api` only authenticates (OIDC bearer, operator role), authorises per service, validates the arguments against the tool's input schema and enqueues a `worker_call` (`MCP_TOOL_CALL`); `roottrail-worker` claims it (`SKIP LOCKED`, own slots outside the investigation cap), runs it through policy → tracing → redaction → connector and stores the redacted result; the API awaits completion via `LISTEN roottrail_worker_call_done` with a polling fallback and a timeout (`roottrail.worker-call.mcp-timeout`, default 60 s). Secrets: connector credentials and the vLLM API keys only in the worker (the Mattermost bot token: see P18); RBAC: `roottrail-reader` bound only to the worker, the API's own ServiceAccount has no RBAC and no mounted token; NetworkPolicy: API egress Postgres, IdP, OTel Collector (and Mattermost, P18); data-model `WorkerCall` (`MCP_TOOL_CALL` only); tasks T051, T052a, T052b, T056, T057, T114, T140, T180, T181, T181a; HLD flow F12 and diagrams 02 and 05 |
 | P16 | **Sampled content audit as a separate Kubernetes CronJob `roottrail-content-audit`** with its own read-only DB role `roottrail_auditor` (SELECT only on the content tables; CNPG managed), not a worker command (product owner 2026-12-10) | Research R26; backend image running `roottrail-worker job content-audit`, monthly schedule `roottrail.content-audit.schedule` (default `0 4 1 * *`) plus on-demand runs (`kubectl create job --from=cronjob/roottrail-content-audit`) before shadow mode (SC-012); shared Job defaults, own ServiceAccount without Kubernetes API rights, only the `roottrail_auditor` Secret, egress to Postgres only; writes a metadata-only report to its log (no DB writes) and exits non-zero on a finding; tasks T019, T054, T055, T057, T186a, T188 |
 | P17 | **Auth contract names without Spring-era defaults** (product owner 2026-12-10) | Session cookie `roottrail_session` (was `SESSION`); BFF endpoints `/auth/login` (was `/oauth2/authorization/oidc`), `/auth/callback` (OIDC redirect URI) and `/auth/logout`; the public Ingress routes `/auth` (instead of `/oauth2`, `/login`) to `roottrail-api`; research R14, openapi, quickstart; tasks T049, T056 |
+| P18 | **Narrow `roottrail-api` egress to Mattermost for the three callback follow-ups** (product owner 2026-12-10; closes risk 16; amends P15) | `roottrail-api` makes the user lookup (`GET /api/v4/users/{id}`, SSO mapping), the dialog open (`POST /api/v4/actions/dialogs/open`, short-lived `trigger_id`) and the ephemeral Confirm (`POST /api/v4/posts/ephemeral`) itself, through `MattermostCallbackClient`, whose `ChatWriteGuard` runs with the `CALLBACK_ONLY` allow-list of exactly these three method + path pairs (any other request is refused before it is sent and audited as `EXTERNAL_CALL_BLOCKED`); callbacks no longer use the `worker_call` queue (no callback await timeout, no "try again" path; `/mcp` still goes through the worker). Secrets: the Mattermost bot token (`roottrail-mattermost`) is mounted in `roottrail-api` and `roottrail-worker`; the API still holds no connector Secret, vLLM key or Kubernetes ServiceAccount token. NetworkPolicy: API egress Postgres, IdP, OTel Collector and Mattermost (HTTPS to the Mattermost Service/CIDR only). Research R13, R18; chat-delivery-spi "Which process calls Mattermost" and D7; data-model `WorkerCall`; tasks T037a, T052a, T056, T057, T101, T114, T140; HLD §9 (threat model T-rows), NetworkPolicies, Secrets per workload, flows F8/F9, diagrams 02 and 05 |
+| P19 | **Principle III waiver rule and assist-gate waiver limits** (product owner 2026-12-10; constitution v1.3.0; amends P14) | Constitution Principle III now states that an autonomy gate may be bypassed only by a time-limited, dual-approval (tech lead + product lead) waiver, recorded with a reason, audited and expiring automatically; FR-045 is that waiver. Validity `roottrail.posting-mode.assist-gate.waiver.validity-days` default 90, allowed 1-365 (startup validation); a `PENDING_APPROVAL` waiver with one approval is set to `CANCELLED` (terminal) `roottrail.posting-mode.assist-gate.waiver.pending-timeout-days` (default 7, allowed 1-30) after its first approval by the worker's `AssistWaiverExpiryTask`, audited as `ASSIST_GATE_WAIVER_CANCELLED`; spec FR-045 and edge case; research R24; data-model `AssistGateWaiver`; openapi `AssistGateWaiver.status`; tasks T017, T119, T149b, T150b, T150c; quickstart V22 |
 
 ## Open risks and questions for the product owner
 
@@ -467,14 +486,13 @@ spec clarification confirming that.
 15. **Postmortem links are not fetched** (P10): only the link and any pasted text are stored, so
     memory reflects a postmortem only as far as the resolver pastes its text (≤ 3,000 characters
     from Mattermost, ≤ 20,000 from the web UI).
-16. **Mattermost callback follow-ups through the worker** (new with P15): to keep `roottrail-api`
-    egress to Postgres, the IdP and OTel only, the Mattermost calls a callback needs (user lookup,
-    dialog open with the short-lived `trigger_id`, ephemeral Confirm) are worker calls awaited for
-    at most 2 s. Under worker saturation or a worker outage the button answers "try again" and
-    nothing is recorded; worker calls have their own slots so investigations cannot starve them.
-    Open product question: accept this, or allow `roottrail-api` a narrow egress to Mattermost
-    (`GET /api/v4/users/{id}`, `POST /api/v4/actions/dialogs/open`, `POST /api/v4/posts/ephemeral`
-    only) with the bot token mounted in the API.
+16. **Mattermost callback follow-ups** - **DECIDED (product owner, 2026-12-10, P18)**:
+    `roottrail-api` gets a narrow egress to Mattermost for exactly the three callback follow-ups
+    (`GET /api/v4/users/{id}`, `POST /api/v4/actions/dialogs/open`, `POST /api/v4/posts/ephemeral`),
+    with the bot token mounted in the API and the worker, an allow-listed method + path guard in
+    code (`CALLBACK_ONLY`) and a NetworkPolicy egress rule; it still has no connector, model or
+    Kubernetes access. Callbacks no longer depend on the worker. Closed; the residual risk (bot
+    token in the HTTP-facing process, limited to three calls) is in the HLD threat model.
 
 ### Decided defaults (product owner, 2026-12-09 and 2026-12-10; configurable, tuned in shadow mode)
 
@@ -489,8 +507,9 @@ spec clarification confirming that.
 | Minimum service budget (confirmed 2026-12-10) | 180 s wall clock, 30,000 tokens (reserves + 45 s, reserves + 10,000 tokens) | `Service.budget_wall_clock_s`, `Service.budget_max_tokens` floors | FR-016 | R5 |
 | Refuted-leader re-verification (confirmed 2026-12-10) | one extra pass, bounded by the remaining verifier reserve and the deadline | (behaviour, no key) | FR-012, FR-013 | R1 |
 | Shadow → assist accuracy gate (2026-12-10) | top-1 ≥ 0.50 over ≥ 20 graded shadow-mode RCAs in 90 days; pilot floor 0.50 / 20 | `roottrail.posting-mode.assist-gate.{min-top1-accuracy,min-graded,lookback-days}` | FR-044 | R24 |
-| Assist-gate waiver validity (2026-12-10) | 90 days from activation; renewable by a new dual approval | `roottrail.posting-mode.assist-gate.waiver.validity-days` (approver groups: `roottrail.benchmark.waiver.approver-groups`) | FR-045 | R24 |
-| Worker-call await timeouts (2026-12-10) | `/mcp` tool call 60 s; Mattermost callback follow-up 2 s | `roottrail.worker-call.{mcp-timeout,callback-timeout}` | (P15) | R18 |
+| Assist-gate waiver validity (2026-12-10) | 90 days from activation (allowed 1-365); renewable by a new dual approval | `roottrail.posting-mode.assist-gate.waiver.validity-days` (approver groups: `roottrail.benchmark.waiver.approver-groups`) | FR-045 | R24 |
+| Half-approved assist-gate waiver (2026-12-10) | `CANCELLED` 7 days after its only approval (allowed 1-30), audited | `roottrail.posting-mode.assist-gate.waiver.pending-timeout-days` | FR-045 | R24 |
+| `/mcp` worker-call await timeout (2026-12-10) | 60 s | `roottrail.worker-call.mcp-timeout` | (P15) | R18 |
 | Content-audit schedule and sample (2026-12-10) | monthly (cron `0 4 1 * *`), 200 rows per content table | `roottrail.content-audit.{schedule,sample-size}` | SC-007, SC-012 | R26 |
 | Alert-storm definition for SC-009 | ≥ 20 notifications in a 10-minute window | `roottrail.kpi.storm.{window,min-notifications}` | SC-009 | R20 |
 
@@ -502,7 +521,7 @@ spec clarification confirming that.
   shared Postgres-backed limit (R4). Owner: tech lead; trigger: any increase of app replicas beyond
   the pilot values or onboarding beyond the pilot services.
 
-### ADR coverage of later decisions (FR-037 to FR-045, P1 to P17)
+### ADR coverage of later decisions (FR-037 to FR-045, P1 to P19)
 
 In addition to ADR-001 to ADR-009 above, the following ADRs record the 2026-12-09 and 2026-12-10
 decisions:
@@ -522,8 +541,8 @@ decisions:
 | ADR-020 | Post-launch postmortems attached when grading (web UI and Mattermost dialog), redacted, stored on the grade, carried into a superseding pending memory entry through the promotion gate; links stored, never fetched | P10, FR-043, constitution V (extends ADR-019) |
 | ADR-021 | Shadow → assist accuracy gate from stored grades (≥ 50% top-1 over ≥ 20 graded shadow-mode RCAs, configurable upwards) plus an audited operator reason; refusals audited; ASSIST → SHADOW always allowed | P11, FR-044, FR-022, constitution III |
 | ADR-022 | Python backend: Python 3.13 uv workspace (8 packages + eval), FastAPI, Pydantic AI + own state machine, SQLAlchemy/Alembic, import-linter boundaries, API and worker as two processes; alternatives Java/Spring (previous plan), Go, TypeScript/Node rejected | P13, R25, constitution v1.2.0 (supersedes the technology parts of ADR-001, ADR-005, ADR-006) |
-| ADR-023 | Dual-approval assist-gate waiver: tech-lead and product-lead approvals with reasons, audited, 90-day validity, automatic reversion to shadow unless the gate is met or renewed | P14, FR-045, constitution III and IV (extends ADR-021) |
-| ADR-024 | MCP tool calls and Mattermost callback follow-ups executed by the worker through a Postgres `worker_call` queue; the API holds no connector, chat or model credentials and no Kubernetes ServiceAccount, egress Postgres, IdP and OTel only | P15, R18 (extends ADR-012) |
+| ADR-023 | Dual-approval assist-gate waiver: tech-lead and product-lead approvals with reasons, audited, 90-day validity (1-365), automatic reversion to shadow unless the gate is met or renewed, half-approved waivers cancelled after 7 days | P14, P19, FR-045, constitution III v1.3.0 (extends ADR-021) |
+| ADR-024 | MCP tool calls executed by the worker through a Postgres `worker_call` queue; the API holds no connector or model credentials and no Kubernetes ServiceAccount; the Mattermost bot token is in the API only for the three callback follow-ups behind the `CALLBACK_ONLY` guard; API egress Postgres, IdP, OTel and Mattermost | P15, P18, R13, R18 (extends ADR-012) |
 | ADR-025 | Sampled content audit as a separate CronJob with the SELECT-only `roottrail_auditor` role | P16, R26, SC-007, SC-012 |
 | - | Auth endpoint and cookie renames (`/auth/*`, `roottrail_session`) | P17: contract naming recorded in R14 and the OpenAPI contract; no ADR |
 | - | Minimum budgets and refuted-leader re-verification | P12: confirmed defaults recorded in ADR-014 (verifier reserve) and ADR-002 (pipeline); no new ADR |

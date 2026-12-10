@@ -10,7 +10,8 @@ accuracy gate (FR-044) decided by the product owner on 2026-12-10; R25 records t
 language switch from Java to Python (product owner, 2026-12-10), after which every technology
 choice in R1-R24 was rewritten in place. The later product-owner decisions of 2026-12-10 are
 recorded in place: the assist-gate waiver (FR-045) in R24, MCP tool execution in the worker in R18
-(and the Mattermost callback follow-ups in R13), the auth endpoint renames in R14; R26 records the
+(the Mattermost callback follow-ups are made by the API itself through a narrow, guarded egress,
+R13, plan P18), the auth endpoint renames in R14; R26 records the
 sampled content audit as a separate CronJob. Fixed inputs (not re-litigated here): Python 3.13 (uv
 workspace), FastAPI + Uvicorn, Pydantic v2, SQLAlchemy 2 (async) + psycopg 3, Alembic, Pydantic AI,
 React + Vite + TypeScript + pnpm, PostgreSQL + pgvector, Helm, self-hosted open-weight models behind
@@ -588,7 +589,7 @@ investigation runs as its own asyncio task on the worker's event loop (SQLAlchem
 psycopg 3); the lease heartbeat is a sibling task. New work wakes the worker via `NOTIFY` with a
 short poll as fallback. The queue is visible via `GET /api/v1/queue`. A second, short-lived queue,
 `worker_call`, uses the same pattern for work the API hands to the worker because it needs
-credentials the API does not hold (`/mcp` tool calls, Mattermost callback follow-ups; R18, R13); it
+credentials the API does not hold (`/mcp` tool calls, R18; chat callbacks do not use it, R13); it
 has its own slots per worker replica and its own `NOTIFY` channels.
 
 **Rationale**: Ordering by severity then age (FR-018) is a single SQL `ORDER BY`; no new broker.
@@ -644,16 +645,20 @@ implementation, `MattermostChatDelivery` (`roottrail_delivery.mattermost`, over 
   thread (the shadow channel for a SHADOW service, never the incident channel).
 - Mattermost must allow callbacks to the in-cluster RootTrail host
   (`ServiceSettings.AllowedUntrustedInternalConnections`).
-- **Which process calls Mattermost** (product owner, 2026-12-10, plan P15): only `roottrail-worker`
-  holds the bot token and has egress to Mattermost. Callbacks arrive at `roottrail-api`, which
-  verifies the signed context and nonce itself (no egress needed) and hands every Mattermost call
-  the callback needs (user lookup `GET /api/v4/users/{id}`, dialog open with the callback's
-  `trigger_id`, ephemeral **Confirm** post) to the worker as a `worker_call` (R18), awaiting the
-  result for at most `roottrail.worker-call.callback-timeout` (default 2 s, within the short
-  `trigger_id` lifetime). Callback worker calls are claimed before MCP calls and have their own
-  slots, so a busy investigation load cannot starve them; on timeout the API answers with an
-  ephemeral "RootTrail is busy, try again" and records nothing (plan risk 16). The calls go through
-  the same `ChatWriteGuard` and audit as all other Mattermost calls.
+- **Which process calls Mattermost** (product owner, 2026-12-10, plan P15 and P18): `roottrail-worker`
+  makes every Mattermost call of delivery, retries and reminders. Callbacks arrive at
+  `roottrail-api`, which verifies the signed context and nonce itself and then makes the three
+  Mattermost calls a callback needs **directly** (P18, closes plan risk 16): user lookup `GET
+  /api/v4/users/{id}` (SSO mapping), dialog open `POST /api/v4/actions/dialogs/open` with the
+  callback's short-lived `trigger_id`, and the ephemeral **Confirm** `POST /api/v4/posts/ephemeral`.
+  The API therefore mounts the bot token too, but uses it only through `MattermostCallbackClient`,
+  whose `ChatWriteGuard` runs with the narrow `CALLBACK_ONLY` allow-list (exactly those three
+  method + path pairs; any other request is blocked in code before it is sent and audited as
+  `EXTERNAL_CALL_BLOCKED`), and its NetworkPolicy adds an egress rule to Mattermost only. Callbacks
+  do not use the `worker_call` queue, so a busy or unavailable worker never delays a button; the
+  API still holds no connector, model or Kubernetes credentials. The calls are audited as
+  `EXTERNAL_CALL` like all other Mattermost calls (the ephemeral post as `WRITE` with
+  `approved=true`, the lookup as `READ`) and respect the kill switch.
 - **Reminder recipient**: `investigation.resolver` is filled from the acknowledging identity
   (`acknowledged_by`/`human_action_by`) when it is an SSO or Mattermost identity; a free-text
   silence `createdBy` is never used, and without a resolver the reminder is a reply in the RCA's own thread.
@@ -924,11 +929,12 @@ id. The API awaits that notification (`LISTEN`, with a 500 ms polling fallback) 
 worker cancels a running call through connector contract C4) and returns an MCP tool error. Rows
 hold redacted content only and are deleted by the daily retention task once completed more than 24
 hours earlier (R16). As a
-result `roottrail-api` mounts no connector Secret, no Mattermost bot token and no vLLM key, runs under
+result `roottrail-api` mounts no connector Secret and no vLLM key, runs under
 a ServiceAccount without RBAC and without a mounted token, and its NetworkPolicy allows egress only
-to Postgres, the IdP and the OTel Collector; `roottrail-reader` and the connector Secrets belong to
-the worker alone. The same `worker_call` queue carries the Mattermost follow-ups of chat callbacks
-(R13).
+to Postgres, the IdP, the OTel Collector and Mattermost (the last only for the three callback
+follow-ups of R13, with the bot token behind the `CALLBACK_ONLY` guard, plan P18);
+`roottrail-reader` and the connector Secrets belong to the worker alone. The `worker_call` queue
+carries only MCP tool calls; chat callbacks do not use it (R13).
 
 **Rationale and deviation**: see plan Complexity Tracking. In-process invocation keeps the planner →
 policy → executor boundary deterministic and avoids a self-loop network hop inside the 8-minute
@@ -941,7 +947,11 @@ by the product owner on 2026-12-10: it put every connector credential and the Ku
 ServiceAccount into the HTTP-facing process); serving `/mcp` from the worker directly (rejected: the
 worker would need an HTTP listener and Ingress, and the API already owns authentication); a
 separate broker or RPC between API and worker (rejected: new infrastructure; Postgres
-`LISTEN`/`NOTIFY` and `SKIP LOCKED` already carry the investigation queue, R12).
+`LISTEN`/`NOTIFY` and `SKIP LOCKED` already carry the investigation queue, R12). For the
+Mattermost follow-ups of chat callbacks, routing them through the `worker_call` queue with a short
+await (the first P15 design) was rejected by the product owner on 2026-12-10 (P18): a busy or
+unavailable worker would make buttons answer "try again" and the `trigger_id` lifetime left almost
+no margin; the narrow, guard-enforced API egress to Mattermost was accepted instead.
 
 ---
 
@@ -1227,8 +1237,14 @@ waiver approved while one is active is a renewal: when it becomes active the old
 `expires_at` to `EXPIRED` (`ASSIST_GATE_WAIVER_EXPIRED`) and, if the service is in ASSIST, re-evaluates
 the gate: met or another active waiver → it stays (figures recorded); otherwise the service is set
 to SHADOW with actor `system` and reason `ASSIST_GATE_WAIVER_EXPIRED` (`POSTING_MODE_CHANGED`), so
-the next delivery goes to the shadow channel. Pending waivers never expire by themselves; an
-approver can see and complete them in the service settings. Approvals are global actions (like
+the next delivery goes to the shadow channel. **Limits (product owner, 2026-12-10, plan P19)**:
+`validity-days` is configurable between 1 and 365 (startup validation); a `PENDING_APPROVAL`
+waiver that still has only one approval `roottrail.posting-mode.assist-gate.waiver.pending-timeout-days`
+(default 7, allowed 1-30) after its first approval is set to `CANCELLED` (terminal, `end_reason =
+PENDING_TIMEOUT`) by the same task and audited as `ASSIST_GATE_WAIVER_CANCELLED`; a later approval
+starts a new waiver, so an old half-approval can never be completed weeks later against changed
+figures. Until then an approver can see and complete a pending waiver in the service settings.
+Approvals are global actions (like
 memory waivers), not limited to the service's owning groups. `GET /services/{key}/assist-gate`
 always returns the live accuracy and graded count plus the pending or active waiver (approvers,
 reasons, expiry).
@@ -1237,12 +1253,14 @@ reasons, expiry).
 by measured accuracy and revocable instantly. In this feature the only graduated grant is exposing
 RCAs in the incident channel; tying it to the shadow-exit target of SC-003 (50%) on a minimum sample
 makes the decision measured, not claimed (Principle IV), while the operator reason keeps a human
-accountable for the switch.
+accountable for the switch. The waiver is the bypass that Principle III itself now allows
+(constitution v1.3.0): time-limited, approved by the tech lead and the product lead, recorded with
+a reason, audited and expiring automatically, with measured accuracy still recorded.
 
 **Alternatives considered**: operator decision only (rejected: not justified by measured accuracy,
 Principle III); automatic switch once the gate is met (rejected: humans set policy; teams must be
 ready to receive RCAs); a single-approver or operator-only override for low-volume services
-(rejected: Principle IV requires both the tech lead and the product lead for a measured shortfall;
+(rejected: Principles III (v1.3.0) and IV require both the tech lead and the product lead;
 the product owner chose the dual-approval waiver, plan risk 14 closed); a waiver without expiry
 (rejected: the exception would outlive the evidence it was based on); lowering the thresholds per
 service (rejected: the pilot floor of 0.50 / 20 must hold); accuracy over all modes (rejected:
@@ -1275,7 +1293,7 @@ is unchanged. Stack:
   `roottrail-api` (FastAPI: UI API, intake with dedup/correlation, callbacks, MCP; never runs
   investigations) and `roottrail-worker` (asyncio: queue onward, delivery retries, reminders,
   silences polling, KPI snapshots, import processing, retention, memory-promotion bookkeeping and,
-  since 2026-12-10, MCP tool calls and Mattermost callback follow-ups, R18). Kubernetes Jobs are the
+  since 2026-12-10, MCP tool calls, R18). Kubernetes Jobs are the
   Alembic migration hook Job, the content-audit CronJob (R26) and the `roottrail-eval` Jobs.
 - **Quality**: ruff (lint + format), pyright strict, import-linter (R21), pytest + pytest-asyncio,
   Hypothesis, testcontainers-python, respx and pytest-httpserver.

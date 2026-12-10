@@ -23,7 +23,7 @@ vision is in the [Vision PRD](RootTrail%20Vision%20PRD%20Self-Improving%20AI%20R
 
 What exists today:
 
-- The [constitution](.specify/memory/constitution.md) **v1.1.0** (7 principles, engineering
+- The [constitution](.specify/memory/constitution.md) **v1.3.0** (7 principles, engineering
   standards, workflow).
 - The **Investigate MVP** (feature `001-investigate-mvp`): a clarified [spec](specs/001-investigate-mvp/spec.md),
   an [implementation plan](specs/001-investigate-mvp/plan.md), research, a data model,
@@ -66,7 +66,7 @@ From the [constitution](.specify/memory/constitution.md):
 
 1. **Our Cloud, Our Data**: runs entirely inside our boundary; no runtime SaaS; self-hosted models only.
 2. **Evidence Before Answers**: every claim cites evidence; "insufficient evidence" is first-class; every root cause is adversarially verified.
-3. **Humans Set Policy, Agents Do Toil**: read-only unless a human-authored policy grants an action, per service, revocable instantly.
+3. **Humans Set Policy, Agents Do Toil**: read-only unless a human-authored policy grants an action, per service, justified by measured accuracy and revocable instantly; an autonomy gate can be bypassed only by a time-limited, audited waiver from both the tech lead and the product lead.
 4. **Measured, Not Claimed**: a replay benchmark of our own incidents scores every release; KPIs are computed from stored data.
 5. **Learns From Every Incident**: outcomes, grades and postmortems become incident memory with provenance and a comparability check.
 6. **Open and Composable**: OpenTelemetry, MCP and A2A; every external system behind a pluggable connector.
@@ -191,7 +191,7 @@ alert source and the RCA posted as a work note. See [HLD §11](docs/hld/HLD.md#1
 | Document | Link |
 |---|---|
 | Vision PRD | [RootTrail Vision PRD](RootTrail%20Vision%20PRD%20Self-Improving%20AI%20Reliability%20Platform.md) |
-| Constitution (v1.1.0) | [.specify/memory/constitution.md](.specify/memory/constitution.md) |
+| Constitution (v1.3.0) | [.specify/memory/constitution.md](.specify/memory/constitution.md) |
 | Feature spec (001) | [specs/001-investigate-mvp/spec.md](specs/001-investigate-mvp/spec.md) |
 | Implementation plan | [specs/001-investigate-mvp/plan.md](specs/001-investigate-mvp/plan.md) |
 | Research (R1-R26) | [specs/001-investigate-mvp/research.md](specs/001-investigate-mvp/research.md) |

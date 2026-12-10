@@ -38,6 +38,9 @@
 - Q: Does the product owner's decision to build the backend in Python instead of Java change any requirement? → A: No. The implementation technology is a plan-level decision (plan.md, research R25, constitution v1.2.0); this specification stays technology-agnostic, and every requirement, scenario and success criterion applies unchanged.
 - Q: A low-volume service may take months to collect enough graded shadow-mode RCAs for the accuracy gate (FR-044), and FR-044 has no override. Is a waiver allowed? → A: Yes, a dual-approval waiver (FR-045). A member of the tech-lead group and a member of the product-lead group (two different people) each record an authenticated approval with a reason; only with both is the waiver active, and only then may an operator switch the service to assist (still with a reason). Every approval, activation, renewal and expiry is audited. The waiver expires after a configurable period (default 90 days); at expiry the service reverts to shadow mode automatically unless it then meets the accuracy gate or the waiver was renewed by a new dual approval. The current accuracy and graded count are always shown, with or without a waiver.
 - Q: Do the product owner's deployment decisions of 2026-12-10 (MCP tool calls executed by the worker process so the API holds no connector credentials, the sampled content audit as a separate scheduled job with its own read-only database role, and the renamed login, callback, logout and session-cookie names) change any requirement? → A: No. They are plan-level decisions (plan P15 to P17, research R14, R18, R26); every requirement, scenario and success criterion applies unchanged. The sampled audits of SC-007 and SC-012 are now run by that separate read-only job.
+- Q: With MCP tool calls in the worker, the API still needs three Mattermost calls to answer an interactive button (look up the clicking Mattermost user for the SSO mapping, open the grade dialog, post the ephemeral **Confirm**). Should these go through the worker (with a short wait and "try again" when the worker is busy) or directly from the API? → A: Directly from the API, through a narrow exception (product owner, 2026-12-10; closes plan risk 16). The API process may call Mattermost for exactly these three follow-ups and nothing else; it still has no access to telemetry sources, models or the cluster. This is a plan-level decision (plan P18); every requirement, including the user-bound, single-use callbacks of FR-039, applies unchanged.
+- Q: The assist-gate waiver (FR-045) bypasses the accuracy gate that Constitution Principle III requires for autonomy. Should the constitution say so explicitly instead of relying on the release waiver of Principle IV by analogy? → A: Yes. Principle III is amended (constitution v1.3.0): an autonomy gate may be bypassed only by a time-limited waiver approved by both the tech lead and the product lead, recorded with a reason, audited and expiring automatically; measured accuracy is still recorded and the grant stays instantly revocable. FR-045 is that waiver for the shadow-to-assist gate.
+- Q: What are the limits of an assist-gate waiver, and what happens to a waiver that collects only one approval? → A: Validity defaults to 90 days and is configurable between 1 and 365 days. A pending waiver that still has only one approval is cancelled automatically 7 days after its first approval (configurable); the cancellation is audited, and a new waiver needs two new approvals (FR-045).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -197,6 +200,10 @@ shadow when the waiver expires.
    service reverts to shadow mode automatically and the expiry and the reversion are audited;
    **given** the service meets the gate at expiry, or the waiver was renewed by a new dual
    approval, **Then** it stays in assist mode (FR-045).
+7. **Given** a pending waiver with only the tech-lead approval, **When** 7 days (default) pass
+   without the product-lead approval, **Then** the waiver is cancelled automatically, the
+   cancellation is audited, and a later product-lead approval starts a new pending waiver instead
+   of activating the cancelled one (FR-045).
 
 ---
 
@@ -324,6 +331,9 @@ and confirm all are read operations.
   service stays in shadow mode (FR-044) unless an active dual-approval waiver exists (FR-045).
 - The same person (or two people from the same approver group) tries to give both waiver
   approvals: the second approval is refused and the waiver stays pending (FR-045).
+- Only one approver group approves a waiver and the other never does: 7 days (default) after the
+  first approval the pending waiver is cancelled automatically and audited; a later approval
+  starts a new waiver (FR-045).
 - An assist-gate waiver expires while an RCA for the service is being delivered: the reversion to
   shadow applies to the next delivery; deliveries already started keep the channel chosen at
   delivery time (FR-020, FR-045).
@@ -491,7 +501,11 @@ and confirm all are read operations.
   days) from its activation. When it expires, a service in assist mode MUST revert to shadow mode
   automatically (audited as a posting-mode change by the system) unless at that time it meets the
   accuracy gate or another waiver for it is active (a renewal: a new waiver with a new dual
-  approval, which supersedes the old one when it becomes active). The service's current shadow-mode
+  approval, which supersedes the old one when it becomes active). The validity period MUST be
+  configurable between 1 and 365 days. A pending waiver that has only one approval MUST be
+  cancelled automatically when a configurable period (default 7 days) has passed since that
+  approval; the cancellation MUST be audited, and a cancelled waiver can never become active (a
+  new waiver needs two new approvals). The service's current shadow-mode
   accuracy and graded count MUST still be shown against the thresholds while a waiver is pending
   or active, together with the waiver's approvers, reasons and expiry. A waiver never switches a
   service by itself; the operator's switch with a reason (FR-044 b) is still required.
@@ -582,7 +596,7 @@ and confirm all are read operations.
 **Audit**
 
 - **FR-035**: System MUST record an immutable audit event for every posting-mode change and every
-  refused switch to assist (FR-044), assist-gate waiver approval, activation and expiry (FR-045),
+  refused switch to assist (FR-044), assist-gate waiver approval, activation, expiry and cancellation (FR-045),
   kill-switch activation and release, grade recorded or changed (including whether a postmortem
   was attached, FR-043), service onboarding or
   configuration change, historical import run, memory promotion decision (FR-042), retention purge,
@@ -635,13 +649,13 @@ and confirm all are read operations.
   the decision (promoted or rejected), when and the report of metric changes (FR-042).
 - **Assist-Gate Waiver**: a time-limited exception to the accuracy gate for one service (FR-045);
   the two approvals (who, which approver group, reason, when), status (pending, active, expired,
-  superseded), activation time, expiry time and the accuracy figures at activation.
+  superseded, cancelled), activation time, expiry time and the accuracy figures at activation.
 - **Historical Incident Import**: one run of the one-time import; source, records imported, skipped
   (with reason) and redacted, who ran it and when.
 - **Benchmark Case**: a past incident (imported or graded) with its known actual cause, used by the
   replay benchmark to score agent releases.
 - **Audit Event**: a record of a configuration or onboarding change, posting-mode change or
-  refused switch to assist, assist-gate waiver approval or expiry,
+  refused switch to assist, assist-gate waiver approval, expiry or cancellation,
   kill-switch use, grade recorded or changed, historical import, memory promotion decision,
   retention purge, external call or
   rejected webhook/chat callback; who, what, when and
@@ -729,8 +743,9 @@ mode without a spec change.
   shadow-mode RCAs per service (confirmed by the product owner on 2026-12-10, FR-044); the
   thresholds can be raised, never lowered, for a pilot deployment. A service below the gate can
   move to assist only under a dual-approval waiver (tech lead and product lead), valid by default
-  for 90 days (configurable) and renewable by a new dual approval (confirmed by the product owner
-  on 2026-12-10, FR-045).
+  for 90 days (configurable from 1 to 365 days) and renewable by a new dual approval; a waiver
+  left with a single approval is cancelled after 7 days (configurable) (confirmed by the product
+  owner on 2026-12-10, FR-045; constitution v1.3.0 Principle III).
 - Default correlation window: 10 minutes per service; deduplication by alert identity (source
   fingerprint).
 - Default concurrency: up to 10 investigations at once; the rest queue.

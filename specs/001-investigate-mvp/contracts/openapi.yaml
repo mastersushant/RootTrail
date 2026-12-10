@@ -359,7 +359,10 @@ paths:
         roottrail.benchmark.waiver.approver-groups (tech lead, product lead). The first approval
         creates a PENDING_APPROVAL waiver; the approval of the other group, by a different user,
         makes it ACTIVE until activatedAt + roottrail.posting-mode.assist-gate.waiver.validity-days
-        (default 90). An approval while a waiver is ACTIVE starts a renewal (a new waiver that
+        (default 90, allowed 1-365). A PENDING_APPROVAL waiver that still has only one approval at
+        roottrail.posting-mode.assist-gate.waiver.pending-timeout-days (default 7) after the first
+        approval is CANCELLED automatically (audited as ASSIST_GATE_WAIVER_CANCELLED); a later
+        approval then creates a new waiver. An approval while a waiver is ACTIVE starts a renewal (a new waiver that
         supersedes the active one once both groups approved). Each approval is audited as
         ASSIST_GATE_WAIVER_APPROVED with the current gate figures. A waiver never switches the
         service; an OPERATOR still calls PUT /services/{key}/posting-mode with a reason.
@@ -896,7 +899,7 @@ components:
       description: 'The pending or active assist-gate waiver of the service (FR-045, data-model AssistGateWaiver); null when there is none'
       properties:
         id: { type: string, format: uuid }
-        status: { type: string, enum: [PENDING_APPROVAL, ACTIVE, EXPIRED, SUPERSEDED] }
+        status: { type: string, enum: [PENDING_APPROVAL, ACTIVE, EXPIRED, SUPERSEDED, CANCELLED] }
         approvals:
           type: array
           items:
@@ -1014,7 +1017,8 @@ components:
             KILL_SWITCH_ACTIVATED, KILL_SWITCH_RELEASED, IMPORT_RUN, RETENTION_PURGE, EXTERNAL_CALL,
             EXTERNAL_CALL_BLOCKED, GRADE_RECORDED, GRADE_CHANGED, CALLBACK_REJECTED (Mattermost
             callback), WEBHOOK_AUTH_REJECTED (intake token or allow-list failure),
-            MEMORY_PROMOTION_DECIDED, ASSIST_GATE_WAIVER_APPROVED, ASSIST_GATE_WAIVER_EXPIRED
+            MEMORY_PROMOTION_DECIDED, ASSIST_GATE_WAIVER_APPROVED, ASSIST_GATE_WAIVER_EXPIRED,
+            ASSIST_GATE_WAIVER_CANCELLED
             (FR-045), LOGIN.
         targetType: { type: string }
         targetId: { type: string }

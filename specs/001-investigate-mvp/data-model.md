@@ -56,8 +56,8 @@ MemoryPromotionBatch 1─* IncidentMemoryEntry (PENDING → ACTIVE | REJECTED); 
 ImportRun 1─* HistoricalIncident 1─0..1 BenchmarkCase
 BenchmarkRun 1─* BenchmarkResult *─1 BenchmarkCase
 KpiSnapshot (monthly aggregates, kept)
-Service 1─* AssistGateWaiver (PENDING_APPROVAL → ACTIVE → EXPIRED | SUPERSEDED; FR-045)
-WorkerCall (API → worker hand-off: MCP tool calls, Mattermost callback follow-ups; purged 24 h after completion)
+Service 1─* AssistGateWaiver (PENDING_APPROVAL → ACTIVE → EXPIRED | SUPERSEDED; PENDING_APPROVAL → CANCELLED; FR-045)
+WorkerCall (API → worker hand-off of MCP tool calls; purged 24 h after completion)
 ```
 
 ## Configuration entities
@@ -115,25 +115,27 @@ Validation: at least one `METRICS` and one `LOGS` source to set `enabled`; `scop
 ### AssistGateWaiver (mutable status, kept)
 
 A time-limited, dual-approval exception to the shadow-to-assist accuracy gate for one service
-(FR-045, research R24, plan P14).
+(FR-045, research R24, plan P14, P19; constitution v1.3.0 Principle III).
 
 | Field | Type | Rules |
 |---|---|---|
 | id | uuid | PK |
 | service_id | uuid | FK Service |
-| status | enum `PENDING_APPROVAL`,`ACTIVE`,`EXPIRED`,`SUPERSEDED` | created `PENDING_APPROVAL` by the first approval; `ACTIVE` when the second approval (other approver group, different user) is recorded; `EXPIRED` at `expires_at`; `SUPERSEDED` when a renewal waiver for the same service becomes `ACTIVE`; at most one `PENDING_APPROVAL` and one `ACTIVE` waiver per service |
+| status | enum `PENDING_APPROVAL`,`ACTIVE`,`EXPIRED`,`SUPERSEDED`,`CANCELLED` | created `PENDING_APPROVAL` by the first approval; `ACTIVE` when the second approval (other approver group, different user) is recorded; `EXPIRED` at `expires_at`; `SUPERSEDED` when a renewal waiver for the same service becomes `ACTIVE`; `CANCELLED` when still `PENDING_APPROVAL` at `requested_at` + `roottrail.posting-mode.assist-gate.waiver.pending-timeout-days` (default 7 days; terminal, never becomes `ACTIVE`); at most one `PENDING_APPROVAL` and one `ACTIVE` waiver per service |
 | approvals | jsonb | `[{subject, group, reason, at}]`; one entry per configured approver group (`roottrail.benchmark.waiver.approver-groups`), two different `subject`s, each `reason` 3-2,000 characters, redacted; the subject and group come from the caller's SSO session, never from the request |
 | requested_at | timestamptz | time of the first approval |
 | activated_at | timestamptz | null until `ACTIVE` |
 | expires_at | timestamptz | `activated_at` + `roottrail.posting-mode.assist-gate.waiver.validity-days` (default 90 days); null until `ACTIVE` |
 | gate_figures | jsonb | `{top1Accuracy, gradedCount, requiredTop1Accuracy, requiredGraded, lookbackDays}` at activation |
-| ended_at / end_reason | timestamptz / text | set on `EXPIRED` (`EXPIRED`) or `SUPERSEDED` (id of the renewing waiver) |
+| ended_at / end_reason | timestamptz / text | set on `EXPIRED` (`EXPIRED`), `SUPERSEDED` (id of the renewing waiver) or `CANCELLED` (`PENDING_TIMEOUT`) |
 
 An `ACTIVE` waiver satisfies FR-044 (a) for `Service.posting_mode` SHADOW → ASSIST; the operator's
 switch with a reason is still required. The worker's expiry task sets a waiver past `expires_at` to
 `EXPIRED` and, if the service is `ASSIST` and neither meets the gate nor has another `ACTIVE`
-waiver, sets `Service.posting_mode=SHADOW` (actor `system`). Audit: `ASSIST_GATE_WAIVER_APPROVED`
-(each approval), `ASSIST_GATE_WAIVER_EXPIRED`, `POSTING_MODE_CHANGED`.
+waiver, sets `Service.posting_mode=SHADOW` (actor `system`); the same task sets a `PENDING_APPROVAL`
+waiver past `requested_at` + `pending-timeout-days` to `CANCELLED` (end reason `PENDING_TIMEOUT`;
+a later approval starts a new waiver). Audit: `ASSIST_GATE_WAIVER_APPROVED`
+(each approval), `ASSIST_GATE_WAIVER_EXPIRED`, `ASSIST_GATE_WAIVER_CANCELLED`, `POSTING_MODE_CHANGED`.
 
 ### Deployment configuration defaults (Helm values and Service fields)
 
@@ -153,9 +155,10 @@ upper case with `__` as the nesting separator and `_` for `-`, e.g.
 | `roottrail.budget.verifier-reserve.seconds` / `.tokens` | 90 s / 12,000 | > 0; verifier + report reserves must leave the service minimums above free | FR-037 |
 | `roottrail.budget.report-reserve.seconds` / `.tokens` | 45 s / 8,000 | > 0 | FR-016 |
 | `roottrail.benchmark.waiver.approver-groups` | `tech-lead`, `product-lead` SSO groups | two distinct groups; a waiver needs one authenticated approval from each, by two different users; used for memory-promotion, release-gate and assist-gate waivers | FR-042, FR-045, Principle IV |
-| `roottrail.posting-mode.assist-gate.waiver.validity-days` | 90 | 1-365; an `AssistGateWaiver` expires this many days after activation | FR-045 |
-| `roottrail.worker-call.mcp-timeout` / `.callback-timeout` | 60 s / 2 s | 1-300 s / 1-3 s; how long `roottrail-api` awaits a `WorkerCall` before cancelling it | plan P15 |
-| `roottrail.worker-call.slots` | 4 per worker replica | 1-32; concurrent `WorkerCall` executions per replica, outside the investigation concurrency cap; callback calls are claimed first | plan P15 |
+| `roottrail.posting-mode.assist-gate.waiver.validity-days` | 90 | 1-365 (startup validation rejects other values); an `AssistGateWaiver` expires this many days after activation | FR-045 |
+| `roottrail.posting-mode.assist-gate.waiver.pending-timeout-days` | 7 | 1-30; a `PENDING_APPROVAL` waiver with only one approval is `CANCELLED` this many days after its first approval | FR-045 |
+| `roottrail.worker-call.mcp-timeout` | 60 s | 1-300 s; how long `roottrail-api` awaits an MCP `WorkerCall` before cancelling it | plan P15 |
+| `roottrail.worker-call.slots` | 4 per worker replica | 1-32; concurrent `WorkerCall` executions per replica, outside the investigation concurrency cap | plan P15 |
 | `roottrail.worker-call.retention-hours` | 24 | 1-168; completed `WorkerCall` rows older than this are deleted by the retention task | plan P15 |
 | `roottrail.content-audit.schedule` / `.sample-size` | monthly (cron `0 4 1 * *`) / 200 rows per table | valid cron / 10-10,000 | SC-007, SC-012 |
 | `roottrail.retention.audit-days` | 2557 (7 years) | ≥ 365 | FR-035 |
@@ -335,26 +338,27 @@ Single-use nonces for state-changing Mattermost callbacks (FR-039, contracts/cha
 ### WorkerCall (short-lived; deleted 24 h after completion)
 
 Hand-off from `roottrail-api` to `roottrail-worker` for work that needs credentials only the worker
-holds (plan P15, research R18, R13): `/mcp` tool calls and the Mattermost calls of chat callbacks.
+holds (plan P15, research R18): `/mcp` tool calls. The Mattermost calls of chat callbacks are made by
+`roottrail-api` directly behind the `CALLBACK_ONLY` guard and never use this queue (plan P18, R13).
 
 | Field | Type | Rules |
 |---|---|---|
 | id | uuid | PK |
-| kind | enum `MCP_TOOL_CALL`,`MATTERMOST_USER_LOOKUP`,`MATTERMOST_DIALOG_OPEN`,`MATTERMOST_EPHEMERAL_POST` | callback kinds are claimed before `MCP_TOOL_CALL` |
+| kind | enum `MCP_TOOL_CALL` | the only kind in this feature (kept as an enum so later hand-offs need no schema change) |
 | status | enum `PENDING`,`RUNNING`,`SUCCEEDED`,`FAILED`,`CANCELLED`,`TIMED_OUT` | `PENDING` → `RUNNING` (claimed with `FOR UPDATE SKIP LOCKED`, `lease_owner`) → `SUCCEEDED`/`FAILED`; `CANCELLED` by the API when its await times out (a running call is cancelled, connector contract C4); `TIMED_OUT` when `deadline_at` passes unclaimed |
-| requested_by / requested_groups | text / text[] | SSO subject and groups of the MCP caller, or the Mattermost user id of the callback |
+| requested_by / requested_groups | text / text[] | SSO subject and groups of the MCP caller |
 | service_id / investigation_id | uuid / uuid | nullable; the service scope of the call (required for `MCP_TOOL_CALL`) and the investigation it is charged to (null = ad-hoc MCP budget) |
 | tool | text | `MCP_TOOL_CALL` only: a tool name of contracts/mcp-tools.md |
-| request | jsonb | arguments already validated by the API against the tool's input schema (MCP) or the Mattermost request parameters; no credentials |
-| result | jsonb | redacted, capped tool output or Mattermost response fields needed by the API; null until `SUCCEEDED` |
-| error_code | text | `ConnectorError` subclass, `POLICY_DENIED`, `BUDGET_EXHAUSTED`, `KILL_SWITCH_ACTIVE` or the Mattermost error |
+| request | jsonb | arguments already validated by the API against the tool's input schema; no credentials |
+| result | jsonb | redacted, capped tool output; null until `SUCCEEDED` |
+| error_code | text | `ConnectorError` subclass, `POLICY_DENIED`, `BUDGET_EXHAUSTED` or `KILL_SWITCH_ACTIVE` |
 | created_at / deadline_at / started_at / completed_at | timestamptz | `deadline_at` = `created_at` + the API's await timeout |
 | lease_owner | text | worker replica id while `RUNNING` |
 
 The ad-hoc MCP budget (20 tool calls per caller and service in 10 minutes) is counted from
 `MCP_TOOL_CALL` rows with a null `investigation_id`. New rows `NOTIFY roottrail_worker_call`;
 completion `NOTIFY roottrail_worker_call_done` with the id. Every executed call also writes its trace
-steps and `EXTERNAL_CALL` audit events like any other connector or Mattermost call.
+steps and `EXTERNAL_CALL` audit events like any other connector call.
 
 ### DeliveryAttempt (1y)
 
@@ -484,7 +488,7 @@ published). Result: `run_id`, `case_id`, `top1_match`, `top3_match`, `outcome`, 
 (`SERVICE_CREATED`, `SERVICE_UPDATED`, `POSTING_MODE_CHANGED`, `POSTING_MODE_CHANGE_REFUSED`, `KILL_SWITCH_ACTIVATED`,
 `KILL_SWITCH_RELEASED`, `IMPORT_RUN`, `RETENTION_PURGE`, `EXTERNAL_CALL`, `EXTERNAL_CALL_BLOCKED`,
 `GRADE_RECORDED`, `GRADE_CHANGED`, `CALLBACK_REJECTED`, `WEBHOOK_AUTH_REJECTED`,
-`MEMORY_PROMOTION_DECIDED`, `ASSIST_GATE_WAIVER_APPROVED`, `ASSIST_GATE_WAIVER_EXPIRED`, `LOGIN`), `target_type`/`target_id`,
+`MEMORY_PROMOTION_DECIDED`, `ASSIST_GATE_WAIVER_APPROVED`, `ASSIST_GATE_WAIVER_EXPIRED`, `ASSIST_GATE_WAIVER_CANCELLED`, `LOGIN`), `target_type`/`target_id`,
 `before`/`after` (jsonb, redacted), `investigation_id` (nullable; may point to a purged tombstone),
 `classification` (`READ`,`WRITE`,`BLOCKED`) for external calls (US7-3, SC-005), `approved` (bool,
 for `WRITE`: true only for the approved chat-message action type of FR-006: a channel configured
@@ -499,6 +503,7 @@ for the service, or a direct message to the investigation's resolver (grade remi
 | Posting-mode change (FR-022, FR-035, FR-044, FR-045; `PUT /services/{key}/posting-mode`, or the system reverting `ASSIST` → `SHADOW` when a waiver expires); before/after mode, reason and, for `SHADOW` → `ASSIST`, the gate figures (top-1 accuracy, graded count, thresholds, look-back) and the basis (`GATE` or `WAIVER` with the waiver id) | `POSTING_MODE_CHANGED` |
 | Assist-gate waiver approval (FR-045; `POST /services/{key}/assist-gate/waiver-approvals`); waiver id, approver subject and group, reason, whether it activated or renewed the waiver, `expires_at`, gate figures | `ASSIST_GATE_WAIVER_APPROVED` |
 | Assist-gate waiver expired (FR-045; worker expiry task); waiver id, gate figures at expiry, outcome (`REVERTED_TO_SHADOW`, `GATE_MET`, `RENEWED`, `SERVICE_IN_SHADOW`) | `ASSIST_GATE_WAIVER_EXPIRED` |
+| Assist-gate waiver cancelled (FR-045; worker expiry task): a `PENDING_APPROVAL` waiver still holding one approval after `pending-timeout-days`; waiver id, the single approver subject and group, `requested_at`, gate figures | `ASSIST_GATE_WAIVER_CANCELLED` |
 | Switch to `ASSIST` refused because the accuracy gate is not met (FR-044; `409` on `PUT /services/{key}/posting-mode`); requested mode, reason and gate figures | `POSTING_MODE_CHANGE_REFUSED` |
 | Kill-switch activation / release, global or per service (FR-017, FR-035) | `KILL_SWITCH_ACTIVATED` / `KILL_SWITCH_RELEASED` |
 | First grade of an investigation, from web UI or Mattermost (FR-028, FR-035), incl. a `postmortemAttached` flag (FR-043) | `GRADE_RECORDED` |

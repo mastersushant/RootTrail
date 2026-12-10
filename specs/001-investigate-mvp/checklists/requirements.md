@@ -130,4 +130,11 @@
   rewritten for the Python stack (uv workspace `backend/packages/*`, FastAPI, Pydantic AI, SQLAlchemy
   + Alembic, import-linter, `roottrail-api` and `roottrail-worker` processes); requirement coverage
   and acceptance scenarios are unchanged.
+- Validation iteration 10 (2026-12-10, later product-owner decisions; plan P14-P19, constitution
+  v1.3.0): all items pass. FR-045 (dual-approval assist-gate waiver) with US4-5/6 and edge cases;
+  its validity is bounded (1-365 days, default 90) and a half-approved waiver is cancelled after 7
+  days (configurable), audited (FR-035); constitution Principle III now names this kind of
+  time-limited, dual-approval, audited waiver explicitly. The deployment decisions (MCP execution in
+  the worker, content-audit job, auth renames, the API's narrow Mattermost egress for the three
+  callback follow-ups) are plan-level and recorded as clarifications that change no requirement.
 - Spec is ready for `/speckit-implement` once the analysis re-run shows no CRITICAL or HIGH issues.

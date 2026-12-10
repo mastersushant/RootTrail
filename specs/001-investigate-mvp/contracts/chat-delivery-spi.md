@@ -15,18 +15,25 @@ added later without changing the core (FR-020).
 # roottrail_delivery/spi/ (abridged; FrozenModel = pydantic BaseModel, frozen=True, extra="forbid")
 class ChatDelivery(Protocol):
     @property
-    def platform(self) -> str: ...                                           # "mattermost"
+    def platform(self) -> str: ...  # "mattermost"
     async def post(self, channel: ChannelRef, message: RcaMessage) -> DeliveryReceipt: ...
     async def update(self, original: DeliveryReceipt, message: RcaMessage) -> DeliveryReceipt: ...
-    async def reply(self, root: DeliveryReceipt, markdown: str) -> DeliveryReceipt: ...  # late alerts, auto-resolved
-    async def send_direct(self, user: UserRef, markdown: str) -> None: ...             # grade reminder (FR-029)
+    async def reply(
+        self, root: DeliveryReceipt, markdown: str
+    ) -> DeliveryReceipt: ...  # late alerts, auto-resolved
+    async def send_direct(
+        self, user: UserRef, markdown: str
+    ) -> None: ...  # grade reminder (FR-029)
+
     # every method raises DeliveryError subclasses only
+
 
 class DeliveryReceipt(FrozenModel):
     platform: str
     channel: ChannelRef
-    post_id: str                                     # platform post id
-    root_id: str | None = None                       # thread root for replies
+    post_id: str  # platform post id
+    root_id: str | None = None  # thread root for replies
+
 
 class RcaMessage(FrozenModel):
     investigation_id: uuid.UUID
@@ -39,17 +46,27 @@ class RcaMessage(FrozenModel):
     next_steps: tuple[str, ...]
     similar: tuple[SimilarIncidentLine, ...]
     limitations: tuple[str, ...]
-    verification: VerificationStatus                 # VERIFIED | UNVERIFIED_* | NOT_APPLICABLE
+    verification: VerificationStatus  # VERIFIED | UNVERIFIED_* | NOT_APPLICABLE
     investigation_url: AnyUrl
     actions: tuple[InteractiveAction, ...]
 
-class InteractiveAction(StrEnum):
-    ACKNOWLEDGE = "ACKNOWLEDGE"; GRADE_CORRECT = "GRADE_CORRECT"; GRADE_PARTIAL = "GRADE_PARTIAL"
-    GRADE_WRONG = "GRADE_WRONG"; USEFUL = "USEFUL"; NOT_USEFUL = "NOT_USEFUL"
 
-class DeliveryError(Exception): ...                  # base; never carries the bot token (D4)
+class InteractiveAction(StrEnum):
+    ACKNOWLEDGE = "ACKNOWLEDGE"
+    GRADE_CORRECT = "GRADE_CORRECT"
+    GRADE_PARTIAL = "GRADE_PARTIAL"
+    GRADE_WRONG = "GRADE_WRONG"
+    USEFUL = "USEFUL"
+    NOT_USEFUL = "NOT_USEFUL"
+
+
+class DeliveryError(Exception): ...  # base; never carries the bot token (D4)
+
+
 class Retryable(DeliveryError):
-    retry_after: float | None                        # seconds, from 429 Retry-After
+    retry_after: float | None  # seconds, from 429 Retry-After
+
+
 class Permanent(DeliveryError): ...
 ```
 
@@ -77,7 +94,7 @@ request passing through the injected `ChatWriteGuard`.
 
 | Concern | Mattermost API |
 |---|---|
-| Identity | Bot account; personal access token from K8s Secret `roottrail-mattermost` (mounted only in `roottrail-worker`) |
+| Identity | Bot account; personal access token from K8s Secret `roottrail-mattermost`, mounted in `roottrail-worker` (all calls) and in `roottrail-api` (only the three callback follow-ups through the `CALLBACK_ONLY` guard profile, plan P18) |
 | Post RCA | `POST /api/v4/posts` `{channel_id, message, props: {attachments: [...]}}` |
 | Update RCA | `PUT /api/v4/posts/{post_id}/patch` |
 | Thread reply | `POST /api/v4/posts` with `root_id` |
@@ -133,15 +150,24 @@ to the clicking user (dialog opened or ephemeral **Confirm** sent); channel-post
 nonce. (Intake webhook failures are audited separately as `WEBHOOK_AUTH_REJECTED`.) The callback URL must be reachable from Mattermost; Mattermost
 config `ServiceSettings.AllowedUntrustedInternalConnections` must include the RootTrail host.
 
-**Which process calls Mattermost (plan P15, research R13)**: only `roottrail-worker` holds the bot
-token and may reach Mattermost. Callbacks are received by `roottrail-api`, which verifies the signed
-context, nonce and expiry itself and hands the Mattermost calls a callback needs (resolve user, open
-dialog with the callback's `trigger_id`, send the ephemeral **Confirm**) to the worker as
-`WorkerCall`s (`MATTERMOST_USER_LOOKUP`, `MATTERMOST_DIALOG_OPEN`, `MATTERMOST_EPHEMERAL_POST`;
-data-model.md), awaiting each for at most `roottrail.worker-call.callback-timeout` (default 2 s). On a
-timeout the callback answers with an ephemeral "RootTrail is busy, try again", records nothing and
-issues no nonce. The worker executes these calls through the same `ChatWriteGuard` and audit as all
-other Mattermost calls.
+**Which process calls Mattermost (plan P15, P18; research R13)**: `roottrail-worker` makes every
+delivery, retry and reminder call. Callbacks are received by `roottrail-api`, which verifies the
+signed context, nonce and expiry itself and then makes the three Mattermost calls a callback needs
+directly, through `MattermostCallbackClient` (the bot token is mounted in both processes):
+
+| Call | Method + path | Audit |
+|---|---|---|
+| Resolve the clicking user (SSO mapping) | `GET /api/v4/users/{id}` | `EXTERNAL_CALL` `READ` |
+| Open the grade dialog with the callback's `trigger_id` | `POST /api/v4/actions/dialogs/open` | `EXTERNAL_CALL` `WRITE`, `approved=true` |
+| Send the ephemeral **Confirm** to the clicking user | `POST /api/v4/posts/ephemeral` | `EXTERNAL_CALL` `WRITE`, `approved=true` |
+
+`MattermostCallbackClient` passes every request through the `ChatWriteGuard` in its `CALLBACK_ONLY`
+profile, whose allow-list is exactly these three method + path pairs: any other request (for
+example `POST /api/v4/posts`) is refused before it is sent (`ReadOnlyViolation`) and audited as
+`EXTERNAL_CALL_BLOCKED`. The API's NetworkPolicy allows egress to Mattermost for these calls; the
+API still has no connector, model or Kubernetes access. Callbacks never use the `worker_call` queue.
+If Mattermost fails or times out, the callback records nothing and issues no nonce (the user can
+press the button again).
 
 ## Contract tests (reusable SPI suite)
 
@@ -160,5 +186,5 @@ covers:
 | D4 | Error mapping: 5xx, timeouts and 429 → `Retryable` (429 honours `Retry-After`); 403/404 → `Permanent`; no secret (bot token) in exception messages |
 | D5 | Rendering: `[SHADOW]` tag in shadow mode; the "UNVERIFIED - partial" label for `UNVERIFIED_*`; insufficient-evidence and partial-budget layouts |
 | D6 | Interactive actions: every action button carries an opener context only (no nonce); the state-changing step is user-bound and single-use (FR-039) |
-| D7 | Every outbound call goes through the injected write guard (`ChatWriteGuard`); a call it refuses (`ReadOnlyViolation`) performs no request and surfaces as `Permanent` |
+| D7 | Every outbound call goes through the injected write guard (`ChatWriteGuard`); a call it refuses (`ReadOnlyViolation`) performs no request and surfaces as `Permanent`; with the `CALLBACK_ONLY` profile (the API's `MattermostCallbackClient`, P18) only `GET /api/v4/users/{id}`, `POST /api/v4/actions/dialogs/open` and `POST /api/v4/posts/ephemeral` pass |
 | D8 | Cancellation: a cancelled task (`asyncio` cancellation or `asyncio.timeout` expiry) raises promptly and leaves no partial post recorded as delivered |
