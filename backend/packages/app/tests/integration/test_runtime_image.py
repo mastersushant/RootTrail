@@ -3,6 +3,8 @@ as a non-root UID and starts with a read-only root filesystem.
 
 Marker `image`: deselected by default; CI runs `uv run pytest -m image` right after building the
 image. The image under test is `ROOTTRAIL_BACKEND_IMAGE` (default `roottrail-backend:local`).
+The api and worker start against a migrated PostgreSQL Testcontainer (both refuse to start without
+a database at schema head), read-only, with all capabilities dropped, as the image's non-root user.
 """
 
 import json
@@ -12,11 +14,18 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
+from http import HTTPStatus
 
 import pytest
+from sqlalchemy.engine import URL
+
+from roottrail_app.testing.postgres import DATABASE, DbRole, RoottrailPostgres
 
 IMAGE = os.environ.get("ROOTTRAIL_BACKEND_IMAGE", "roottrail-backend:local")
 VENV_PYTHON = "/app/.venv/bin/python"
+DOCKER_HOST_ALIAS = "host.docker.internal"
+HMAC_KEY_PATH = "/var/run/secrets/roottrail/redaction-hmac/key"
+HARDENING = ("--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges")
 
 ABSENT_MODULES = (
     "roottrail_connectors.testing",
@@ -101,13 +110,36 @@ def test_image_user_is_non_root(image: str) -> None:
     assert user.split(":")[0] not in {"0", "root"}
 
 
-def _container(image: str, *command: str, publish: bool = False) -> Iterator[str]:
-    ports = ["--publish", "127.0.0.1::8080"] if publish else []
-    container_id = _docker(
-        "run", "--detach", "--read-only", "--cap-drop", "ALL",
-        "--env", "ROOTTRAIL_PROFILE=test", "--env", "ROOTTRAIL__API__HOST=0.0.0.0",
-        *ports, image, *command,
-    ).stdout.strip()  # fmt: skip
+@pytest.fixture(scope="module")
+def runtime_options(
+    postgres: RoottrailPostgres, tmp_path_factory: pytest.TempPathFactory
+) -> list[str]:
+    """`docker run` options the api and worker need (research R14a): database and HMAC key file.
+
+    The containers reach the Testcontainers database through its published port on the Docker
+    host: `host.docker.internal`, mapped to the host gateway so it also resolves on Linux.
+    """
+    db_url = URL.create(
+        "postgresql+psycopg",
+        username=DbRole.APP.value,
+        password=DbRole.APP.password,
+        host=DOCKER_HOST_ALIAS,
+        port=postgres.endpoint.port,
+        database=DATABASE,
+    ).render_as_string(hide_password=False)
+    key_file = tmp_path_factory.mktemp("redaction-hmac") / "key"
+    key_file.write_text(os.urandom(32).hex(), encoding="ascii")
+    key_file.chmod(0o644)  # readable by the image's non-root UID
+    return [
+        "--add-host", f"{DOCKER_HOST_ALIAS}:host-gateway",
+        "--env", "ROOTTRAIL_PROFILE=test",
+        "--env", f"ROOTTRAIL__DB__URL={db_url}",
+        "--volume", f"{key_file}:{HMAC_KEY_PATH}:ro",
+    ]  # fmt: skip
+
+
+def _container(image: str, options: list[str], command: str) -> Iterator[str]:
+    container_id = _docker("run", "--detach", *HARDENING, *options, image, command).stdout.strip()
     try:
         yield container_id
     finally:
@@ -115,13 +147,22 @@ def _container(image: str, *command: str, publish: bool = False) -> Iterator[str
 
 
 @pytest.fixture
-def api_container(image: str) -> Iterator[str]:
-    yield from _container(image, "roottrail-api", publish=True)
+def api_container(image: str, runtime_options: list[str]) -> Iterator[str]:
+    yield from _container(
+        image,
+        [*runtime_options, "--env", "ROOTTRAIL__API__HOST=0.0.0.0", "--publish", "127.0.0.1::8080"],
+        "roottrail-api",
+    )
 
 
 @pytest.fixture
-def worker_container(image: str) -> Iterator[str]:
-    yield from _container(image, "roottrail-worker")
+def worker_container(image: str, runtime_options: list[str]) -> Iterator[str]:
+    options = [
+        *runtime_options,
+        "--env", "ROOTTRAIL__OBSERVABILITY__WORKER_HTTP_HOST=0.0.0.0",
+        "--publish", "127.0.0.1::9464",
+    ]  # fmt: skip
+    yield from _container(image, options, "roottrail-worker")
 
 
 def _running(container_id: str) -> bool:
@@ -129,26 +170,50 @@ def _running(container_id: str) -> bool:
     return state == "true"
 
 
-@pytest.mark.image
-def test_api_starts_with_read_only_root_filesystem(api_container: str) -> None:
-    port = _docker("port", api_container, "8080/tcp").stdout.strip().splitlines()[0]
-    url = f"http://{port}/"
-    deadline = time.monotonic() + 30
+def _logs(container_id: str) -> str:
+    logs = _docker("logs", container_id, check=False)
+    return logs.stdout + logs.stderr
+
+
+def _assert_ready_and_running(container_id: str, container_port: str) -> None:
+    """`/health/ready` answers 200 within 60 s, and the container is still running after."""
+    port = _docker("port", container_id, container_port).stdout.strip().splitlines()[0]
+    url = f"http://{port}/health/ready"
+    deadline = time.monotonic() + 60
     status: int | None = None
-    while time.monotonic() < deadline and status is None:
-        assert _running(api_container), _docker("logs", api_container).stderr
+    while time.monotonic() < deadline and status != HTTPStatus.OK:
+        assert _running(container_id), _logs(container_id)
         try:
             with urllib.request.urlopen(url, timeout=2) as response:
                 status = response.status
         except urllib.error.HTTPError as error:
-            status = error.code  # any HTTP answer proves the server started
+            status = error.code
+            time.sleep(0.5)
         except (urllib.error.URLError, ConnectionError, TimeoutError):
             time.sleep(0.5)
-    assert status is not None, _docker("logs", api_container).stderr
+    assert status == HTTPStatus.OK, f"/health/ready answered {status}\n{_logs(container_id)}"
+    time.sleep(2)
+    assert _running(container_id), _logs(container_id)
+
+
+@pytest.mark.image
+def test_api_starts_with_read_only_root_filesystem(api_container: str) -> None:
+    _assert_ready_and_running(api_container, "8080/tcp")
 
 
 @pytest.mark.image
 def test_worker_starts_with_read_only_root_filesystem(worker_container: str) -> None:
-    time.sleep(5)
-    logs = _docker("logs", worker_container)
-    assert _running(worker_container), logs.stdout + logs.stderr
+    _assert_ready_and_running(worker_container, "9464/tcp")
+
+
+@pytest.mark.image
+def test_api_refuses_to_start_without_database_url(image: str) -> None:
+    result = _docker(
+        "run", "--rm", *HARDENING,
+        "--env", "ROOTTRAIL_PROFILE=test", "--env", "ROOTTRAIL__API__HOST=0.0.0.0",
+        image, "roottrail-api",
+        check=False,
+    )  # fmt: skip
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "ROOTTRAIL__DB__URL is not set" in output
