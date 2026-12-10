@@ -1,0 +1,286 @@
+# RootTrail local development stack (LOCAL ONLY).
+# Start:  pwsh deploy/local/scripts/up.ps1      (or: docker compose -f deploy/local/compose.yaml up -d --wait)
+# Stop:   pwsh deploy/local/scripts/down.ps1
+# Every published port is bound to 127.0.0.1. Credentials come from deploy/local/.env
+# (copy of .env.example; local-only values). Memory limits keep the stack under ~6 GB.
+name: roottrail-local
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # ---------------------------------------------------------------- PostgreSQL + pgvector
+  # Databases: "roottrail" (roles roottrail_migrator / roottrail_app / roottrail_retention,
+  # extension vector) and "mattermost" (owner mmuser) - one server for both to save memory.
+  postgres:
+    image: pgvector/pgvector:0.8.0-pg16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?copy .env.example to .env}
+      POSTGRES_DB: roottrail
+      ROOTTRAIL_MIGRATOR_PASSWORD: ${ROOTTRAIL_MIGRATOR_PASSWORD}
+      ROOTTRAIL_APP_PASSWORD: ${ROOTTRAIL_APP_PASSWORD}
+      ROOTTRAIL_RETENTION_PASSWORD: ${ROOTTRAIL_RETENTION_PASSWORD}
+      MATTERMOST_DB_PASSWORD: ${MATTERMOST_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d roottrail && psql -U postgres -d roottrail -tAc 'select 1' >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    mem_limit: 512m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # ---------------------------------------------------------------- demo workload
+  podinfo:
+    image: ghcr.io/stefanprodan/podinfo:6.7.1
+    command: ["./podinfo", "--port=9898", "--level=debug"]
+    ports:
+      - "127.0.0.1:9898:9898"
+    labels:
+      logship: podinfo
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9898/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 128m
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+        labels: logship          # copied into each log line's "attrs"; Fluent Bit filters on it
+
+  loadgen:
+    image: curlimages/curl:8.11.1
+    entrypoint: ["/bin/sh", "/scripts/loadgen.sh"]
+    environment:
+      TARGET: http://podinfo:9898
+    volumes:
+      - ./loadgen:/scripts:ro
+    depends_on:
+      podinfo:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "find /tmp/heartbeat -mmin -1 | grep -q heartbeat"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    mem_limit: 64m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # Started on demand by scripts/trigger-fault.ps1 (docker compose run).
+  faultgen:
+    image: curlimages/curl:8.11.1
+    profiles: ["fault"]
+    entrypoint: ["/bin/sh", "/scripts/fault.sh"]
+    environment:
+      TARGET: http://podinfo:9898
+      FAULT_MODE: ${FAULT_MODE:-errors}
+      FAULT_MINUTES: ${FAULT_MINUTES:-3}
+      FAULT_CONCURRENCY: ${FAULT_CONCURRENCY:-4}
+    volumes:
+      - ./loadgen:/scripts:ro
+    mem_limit: 64m
+    logging: *default-logging
+
+  # ---------------------------------------------------------------- metrics + alerting
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=3d
+      - --web.enable-lifecycle
+      - --web.external-url=http://localhost:9090
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prom-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 512m
+    restart: unless-stopped
+    logging: *default-logging
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.0
+    entrypoint: ["/bin/sh", "-c"]
+    # Writes the intake bearer token from .env to a file (Alertmanager does not expand env vars).
+    command:
+      - >-
+        umask 077 && printf '%s' "$$ALERTMANAGER_INTAKE_TOKEN" > /tmp/intake-token &&
+        exec /bin/alertmanager --config.file=/etc/alertmanager/alertmanager.yml
+        --storage.path=/alertmanager --web.external-url=http://localhost:9093
+    environment:
+      ALERTMANAGER_INTAKE_TOKEN: ${ALERTMANAGER_INTAKE_TOKEN}
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - am-data:/alertmanager
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9093/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # ---------------------------------------------------------------- logs
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      xpack.ml.enabled: "false"
+      xpack.watcher.enabled: "false"
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+      ES_JAVA_OPTS: "-Xms1g -Xmx1g"
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s' >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    mem_limit: 2g
+    restart: unless-stopped
+    logging: *default-logging
+
+  # One-shot: index template (0 replicas) for podinfo-logs-*.
+  es-setup:
+    image: curlimages/curl:8.11.1
+    entrypoint: ["/bin/sh", "/setup/setup.sh"]
+    volumes:
+      - ./elasticsearch/setup.sh:/setup/setup.sh:ro
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    restart: "no"
+    logging: *default-logging
+
+  fluent-bit:
+    image: fluent/fluent-bit:3.2.4-debug   # -debug variant has a shell + curl, needed for the healthcheck
+    volumes:
+      - ./fluent-bit/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
+      # Docker Desktop: resolves inside the docker-desktop VM, where json-file logs live.
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - fluentbit-state:/fluent-bit/state
+    depends_on:
+      es-setup:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:2020/api/v1/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # ---------------------------------------------------------------- dashboards
+  grafana:
+    image: grafana/grafana:11.4.0
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_SERVER_ROOT_URL: http://localhost:3000
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/podinfo.json
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # ---------------------------------------------------------------- chat
+  mattermost:
+    image: mattermost/mattermost-team-edition:10.5.1
+    environment:
+      MM_SQLSETTINGS_DRIVERNAME: postgres
+      MM_SQLSETTINGS_DATASOURCE: postgres://mmuser:${MATTERMOST_DB_PASSWORD}@postgres:5432/mattermost?sslmode=disable&connect_timeout=10
+      MM_SERVICESETTINGS_SITEURL: http://localhost:8065
+      MM_SERVICESETTINGS_ENABLEBOTACCOUNTCREATION: "true"
+      MM_SERVICESETTINGS_ENABLEUSERACCESSTOKENS: "true"
+      MM_SERVICESETTINGS_ENABLELOCALMODE: "true"        # mmctl --local inside the container
+      MM_SERVICESETTINGS_ENABLEPOSTUSERNAMEOVERRIDE: "true"
+      MM_SERVICESETTINGS_ENABLEPOSTICONOVERRIDE: "true"
+      # RootTrail (on the host) receives interactive-message callbacks; allow internal targets.
+      MM_SERVICESETTINGS_ALLOWEDUNTRUSTEDINTERNALCONNECTIONS: "host.docker.internal localhost 127.0.0.1"
+      MM_SERVICESETTINGS_ENABLESECURITYFIXALERT: "false"
+      MM_LOGSETTINGS_ENABLEDIAGNOSTICS: "false"
+      MM_TEAMSETTINGS_ENABLEOPENSERVER: "false"
+      MM_EMAILSETTINGS_SENDEMAILNOTIFICATIONS: "false"
+      MM_EMAILSETTINGS_REQUIREEMAILVERIFICATION: "false"
+    ports:
+      - "127.0.0.1:8065:8065"
+    volumes:
+      - mm-data:/mattermost/data
+      - mm-plugins:/mattermost/plugins
+      - mm-config:/mattermost/config
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8065/api/v4/system/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    mem_limit: 1536m
+    restart: unless-stopped
+    logging: *default-logging
+
+volumes:
+  pg-data:
+  prom-data:
+  am-data:
+  es-data:
+  fluentbit-state:
+  grafana-data:
+  mm-data:
+  mm-plugins:
+  mm-config:

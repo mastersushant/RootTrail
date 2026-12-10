@@ -1,0 +1,31 @@
+# RootTrail local dev stack - Prometheus
+global:
+  scrape_interval: 10s
+  evaluation_interval: 10s
+  external_labels:
+    environment: local
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+
+  # Demo workload RootTrail investigates.
+  - job_name: podinfo
+    static_configs:
+      - targets: ["podinfo:9898"]
+        labels:
+          service: podinfo
+          namespace: demo

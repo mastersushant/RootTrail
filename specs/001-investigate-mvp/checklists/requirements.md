@@ -77,3 +77,40 @@
     deferred to feature 002 (spec clarification, Assumptions out-of-scope list); P7 security
     hardening (FR-038 to FR-041); P8 unverified partial RCAs (FR-037)
 - Spec is ready for `/speckit-tasks`.
+- Validation iteration 5 (2026-12-09, after `/speckit-analyze` of the 190-task plan): all items pass.
+  - FR-042 (new, product owner decision, clarification session 2026-12-09): batch promotion gate
+    for incident memory to honour constitution Principle V. New and changed entries are pending and
+    not retrieved; a scheduled replay-benchmark run (default daily) promotes a batch only without
+    regression or with a recorded tech-lead and product-lead waiver; regressing batches are
+    rejected with a report; retrieval reads active entries only; leads may lag by about one cycle.
+    Testable through US6 scenario 5, a new edge case and quickstart V19; FR-015, FR-032, FR-033
+    and FR-035 reference it; Key Entities gain the promotion status and Memory Promotion Batch
+  - FR-037 reworded: the "UNVERIFIED - partial" label appears wherever the RCA is shown
+    (kill-switch-halted RCAs are web-UI only, never posted)
+  - FR-036 is the canonical acknowledgement definition (SC-002, Assumptions and the Acknowledgement
+    entity now reference it); FR-041 is canonical for intake hardening (edge cases reference it)
+  - Terminology note disambiguates "partially correct" (grade), "partial (budget)" (outcome) and
+    "UNVERIFIED - partial" (label)
+  - New edge case: Alertmanager re-sends do not open duplicate investigations (FR-004)
+  Plan and artifact changes without requirement impact: P9/ADR-019 and research R22 (promotion
+  gate); separate audit action `WEBHOOK_AUTH_REJECTED` for intake failures (`CALLBACK_REJECTED`
+  stays Mattermost-only); `ServiceAccessPolicy` as a `domain` port; retention purges of trace,
+  evidence and audit only through `safety.trace`; CNPG topology 1 primary + 2 replicas in plan and
+  HLD; Mattermost tests on WireMock with one optional Testcontainer smoke test; Docker-based tests
+  always run in CI `check`; Job hardening (limits, least-privilege ServiceAccounts); CI waiver file
+  for the synthetic suite; silences reader contract coverage (C5/C6 documented N/A).
+- Validation iteration 6 (2026-12-09, after the first analysis re-run): all items pass. Constitution
+  alignment changes, recorded as a proposed clarification pending product-owner confirmation:
+  FR-006/SC-005 now allow exactly one approved write action type (RootTrail bot chat messages to a
+  service's configured channels, policy-checked and audited) and measure "zero unapproved
+  actions"; FR-032 captures every investigation outcome in memory (Principle V), with only entries
+  that have a known actual cause retrievable; FR-013 applies the threshold before the FR-037 cap;
+  FR-042 waivers need authenticated approvals from both the tech lead and the product lead;
+  Assumptions name the platform-operator and approver groups.
+- Validation iteration 7 (2026-12-09, after the second analysis re-run): all items pass. FR-006
+  includes the grade-reminder DM to the investigation's resolver in the approved chat action type;
+  FR-035/FR-041 allow de-duplicated webhook-rejection audit events (429s in metrics only); grade
+  reminders without a resolver reply in the RCA's own thread (never the incident channel for a
+  shadow-mode service). Plan-level: a refuted leader triggers one bounded re-verification and a
+  VERIFIED RCA never reports an unverified rank 1 (Principle II, research R1).
+- Spec is ready for `/speckit-implement` once the analysis re-run shows no CRITICAL or HIGH issues.

@@ -6,7 +6,7 @@
 | **Date** | 2026-12-09 |
 | **Status** | Draft for architecture & security review |
 | **Feature** | `001-investigate-mvp` |
-| **Sources** | [Vision PRD](../../RootTrail%20Vision%20PRD%20Self-Improving%20AI%20Reliability%20Platform.md) · [Feature spec](../../specs/001-investigate-mvp/spec.md) · [Implementation plan](../../specs/001-investigate-mvp/plan.md) · [Research R1-R21](../../specs/001-investigate-mvp/research.md) · [Data model](../../specs/001-investigate-mvp/data-model.md) · [Contracts](../../specs/001-investigate-mvp/contracts/) · [Quickstart](../../specs/001-investigate-mvp/quickstart.md) · [Constitution v1.1.0](../../.specify/memory/constitution.md) |
+| **Sources** | [Vision PRD](../../RootTrail%20Vision%20PRD%20Self-Improving%20AI%20Reliability%20Platform.md) · [Feature spec](../../specs/001-investigate-mvp/spec.md) · [Implementation plan](../../specs/001-investigate-mvp/plan.md) · [Research R1-R22](../../specs/001-investigate-mvp/research.md) · [Data model](../../specs/001-investigate-mvp/data-model.md) · [Contracts](../../specs/001-investigate-mvp/contracts/) · [Quickstart](../../specs/001-investigate-mvp/quickstart.md) · [Constitution v1.1.0](../../.specify/memory/constitution.md) |
 
 This document summarises the design. Where it conflicts with them, `plan.md` and `research.md` are
 authoritative. Research decisions are cited as **R*n***, requirements as **FR-*nnn*** and success
@@ -108,9 +108,9 @@ this table; it records why the MVP differs and which source decided it.
 |---|---|---|
 | **I. Our cloud, our data** | All components run in our Kubernetes. Models run on the platform team's shared in-boundary vLLM service and are reached only through the `llm` module. An egress NetworkPolicy blocks the internet, and model base URLs are validated against allowed in-cluster/private CIDRs at startup. Memory, benchmark and audit data are stored in Postgres | §4, §8; R7; quickstart V12 |
 | **II. Evidence before answers** | Hypotheses must cite evidence IDs (`E1`…`En`), which are validated mechanically. Uncited hypotheses are dropped. `INSUFFICIENT_EVIDENCE` is a first-class outcome. A distinct VERIFY phase tries to falsify the leading hypothesis, with its budget reserved before evidence gathering, and confidence is calibrated deterministically. If VERIFY is still skipped (kill switch, hard deadline), the RCA is labelled "UNVERIFIED - partial", confidence is capped and it is excluded from accuracy KPIs (constitution v1.1.0, FR-037) | §5; R1, R5, R19; agent-structured-outputs |
-| **III. Humans set policy, agents do toil** | No write tools exist. The `safety.policy` package validates every query intent against the service scope. Scope and budgets are versioned config and audited service settings. The kill switch revokes activity instantly. No autonomy is granted in this feature | §4, §5; R2, R11, R15 |
+| **III. Humans set policy, agents do toil** | No write tools exist for investigated systems; the only write is the approved chat-message action type (FR-006), policy-checked by a Mattermost allow-list guard and audited as an approved `WRITE`. The `safety.policy` package validates every query intent against the service scope. Scope and budgets are versioned config and audited service settings. The kill switch revokes activity instantly. No autonomy is granted in this feature | §4, §5; R2, R11, R15 |
 | **IV. Measured, not claimed** | The `eval/` harness runs a replay benchmark with a baseline-and-waiver gate. KPIs are SQL over stored data, with monthly snapshots kept after the data is purged | §4.5, §6; R17, R20 |
-| **V. Learns from every incident** | Grades and the historical import feed `incident_memory_entry` with provenance. A memory lead becomes a hypothesis only if current evidence supports it (the comparability check) | §5, §6; R6, R8 |
+| **V. Learns from every incident** | Every investigation outcome (`INVESTIGATION_OUTCOME`), grades and the historical import feed `incident_memory_entry` with provenance; only entries with a known actual cause are retrieved. New entries are `PENDING` and reach retrieval only through the batch promotion gate, a scheduled replay-benchmark run with waiver (FR-042). A memory lead becomes a hypothesis only if current evidence supports it (the comparability check) | §5, §5.5, §6; R6, R8, R22 |
 | **VI. Open and composable** | RootTrail's own telemetry is emitted with OTel. A connector SPI and a chat-delivery SPI isolate vendors. Tools are published over MCP but invoked in-process (justified deviation #1). A2A does not apply to this feature | §7; R10, R18 |
 | **VII. Safe by default** | One `safety` module holds the safety boundary: redaction (single choke point), policy and read-only guard, budget ledger, a fail-closed kill switch, and the append-only hash-chained trace and audit. Each package has its own test suite. Intake and callbacks are hardened: source allow-list, rate limit, per-service hourly cap, user-bound single-use callbacks, per-service access control (FR-038 to FR-041) | §4, §5, §6, §7; R2, R3, R4, R5, R10, R11, R13, R14 |
 | ES-Quality: simplicity first | One deployable built from 8 modules, each justified in the plan. Package boundaries are enforced by ArchUnit rather than by more modules | §4; R21 |
@@ -205,14 +205,14 @@ is that one deployable keeps operations simple for a 3-5 service pilot.
 
 | Module | Responsibility | Key packages (`com.roottrail.<module>.…`) | Allowed dependencies |
 |---|---|---|---|
-| `domain` | Entities, value types, IDs, enums, `Clock`, errors and ports | ports: repositories, `ServiceCatalog`, `SimilarIncidentFinder`, `RcaPublisher`, `GradeRecorder`, `SilenceSource` | None (no Spring, no vendor libraries) |
+| `domain` | Entities, value types, IDs, enums, `Clock`, errors and ports | ports: repositories, `ServiceCatalog`, `SimilarIncidentFinder`, `RcaPublisher`, `GradeRecorder`, `SilenceSource`, `AcknowledgementRecorder`, `ServiceAccessPolicy` (per-service access, implemented in `app.security`), `InvestigationOutcomeSink` | None (no Spring, no vendor libraries) |
 | `connectors` | Connector SPI v1 and read-only implementations; contract test suite and fixture connector | `spi`, `prometheus`, `elasticsearch` (ES + OpenSearch), `kubernetes`, `git`, `alertsource` (silences reader); `testFixtures`: `ConnectorContractTest`, `fixture` | `domain` |
-| `safety` | The safety boundary, one package per concern, each with its own tests | `redaction`, `policy` (scope + read-only guard), `budget`, `killswitch`, `trace` (append-only trace + audit stores, hash chain) | `domain`, `connectors` (`spi` only) |
+| `safety` | The safety boundary, one package per concern, each with its own tests | `redaction`, `policy` (scope + read-only guard), `budget`, `killswitch`, `trace` (append-only trace + audit stores, hash chain, `TraceRetentionPurger` for every trace/evidence/audit purge) | `domain`, `connectors` (`spi` only) |
 | `llm` | Model abstraction: `ModelGateway`, `EmbeddingGateway`, per-task routing profiles, Spring AI OpenAI-compatible clients | gateway, routing, clients | `domain`, `safety` |
 | `investigation` | Core workflow | `intake` (normalisers, routing), `correlation` (dedup), `queue` (worker, leases), `pipeline` (state machine, prompts, schemas, tool definitions, RCA rendering), `catalog` (service onboarding, posting mode, routing rules, audited changes), `ack` (acknowledgement tracking) | `domain`, `connectors` (`spi`), `safety`, `llm` |
-| `knowledge` | Learning loop; reused by `eval/` | `memory` (embeddings, retrieval), `importer` (historical import), `grading`, `kpi` (queries, monthly snapshots) | `domain`, `safety`, `llm` |
+| `knowledge` | Learning loop; reused by `eval/` | `memory` (embeddings, retrieval of `ACTIVE` entries, promotion batches and decisions, FR-042), `importer` (historical import), `grading`, `kpi` (queries, monthly snapshots) | `domain`, `safety`, `llm` |
 | `delivery` | Chat Delivery SPI v1 and the Mattermost implementation | `spi`, `mattermost` (posting, callbacks, retries, reminders) | `domain`, `safety` |
-| `app` | Composition root: Spring Boot main and wiring (creates the connector implementation beans and wraps each in the `safety` decorators), REST controllers (including webhook and Mattermost callback endpoints), security (OIDC BFF, roles, per-service access), MCP endpoint, all Flyway migration scripts (`src/main/resources/db/migration`, run only by the migration Job), retention job, Actuator, ArchUnit tests | — | All modules |
+| `app` | Composition root: Spring Boot main and wiring (creates the connector implementation beans and wraps each in the `safety` decorators), REST controllers (including webhook and Mattermost callback endpoints), security (OIDC BFF, roles, per-service access), MCP endpoint, all Flyway migration scripts (`src/main/resources/db/migration`, run only by the migration Job), retention job (scheduling; trace/evidence/audit purges go through `safety.trace`), Actuator, ArchUnit tests | — | All modules; nothing depends on `app` |
 
 `investigation` and `knowledge` are **peers**. They interact only through `domain` ports wired in
 `app`, so neither depends on the other. Connector implementations and `delivery.mattermost` are
@@ -229,9 +229,10 @@ tests where the rule is local.
 | 1 | `domain` depends on no other RootTrail module and no Spring or vendor library |
 | 2 | Outside `connectors`, only `connectors.spi` may be referenced (except by `app` wiring). Connector implementation packages do not reference each other. Vendor libraries (fabric8, JGit) stay inside their own package |
 | 3 | `safety` depends only on `connectors.spi`, never on a connector implementation. Only `app` references implementation packages: it creates the implementation beans and wraps each in the `safety` decorators (redaction, tracing, policy guard with budget and kill switch). `investigation` receives only the decorated `Connector` registry (policy → tracing → redaction → implementation) |
-| 4 | Each `safety` package is a slice with no cycles. Only `safety.trace` writes `trace_step` and `audit_event`, and audit events are built only through its typed builders |
+| 4 | Each `safety` package is a slice with no cycles. Only `safety.trace` writes, purges or drops partitions of `trace_step`, `evidence_item` and `audit_event` (the `app` retention job calls `safety.trace.TraceRetentionPurger`; no exception), and audit events are built only through its typed builders |
 | 5 | Spring AI chat and embedding classes are used only in `llm`; the MCP server starter only in `app`. Mattermost API code lives only in `delivery.mattermost`, and nothing outside `delivery` references it |
 | 6 | No package cycles anywhere in the code base |
+| 7 | Nothing outside `app` references `com.roottrail.app..`; per-service access control is the `domain` port `ServiceAccessPolicy`, implemented only in `app.security` and used by `investigation`, `knowledge` and `delivery` |
 
 ### 4.4 Repository layout
 
@@ -253,11 +254,16 @@ The harness runs the **real pipeline** with three substitutions: the **fixture c
 comes from the `connectors` module's `testFixtures` source set and is never in the app jar; the real
 model gateway, pointed at a configured vLLM; and a fixed clock.
 
-There are two suites:
+There are three suites:
 
-- **Synthetic suite**: runs in CI against a small model or recorded model responses.
-- **Pilot suite**: real cases stored in Postgres `benchmark_case`. It runs in-cluster as a scheduled
-  or manual Job because the cases are internal data.
+- **Synthetic suite**: runs in CI against a small model or recorded model responses. A regression
+  fails CI unless a reviewed waiver file `eval/baselines/waivers/<release>.yaml` (tech lead and
+  product lead, reason, waived metrics, expiry) exists.
+- **Pilot suite**: real cases stored in Postgres `benchmark_case`, from the import and from graded
+  investigations (`origin=GRADED_INVESTIGATION`, replayable from their stored evidence). It runs
+  in-cluster as a scheduled or manual Job because the cases are internal data.
+- **Memory promotion suite** (FR-042, R22): the pilot cases replayed with and without the pending
+  memory batch, run daily by the `roottrail-memory-promotion` CronJob (§5.5).
 
 Metrics per run: top-1 and top-3 accuracy (excluding cases whose RCA came out "UNVERIFIED -
 partial", which are counted separately, FR-037), insufficient-evidence rate, citation validity,
@@ -290,10 +296,10 @@ INTAKE ─► CONTEXT ─► PLAN ─► GATHER ─┐
 
 | # | Stage | What happens | Model role | Owner (module.package) |
 |---|---|---|---|---|
-| 1 | **Intake** | Before parsing, the caller address is checked against the source's network allow-list (403), the per-source bearer token is compared in constant time (401), and a per-source rate limit applies (429); 401 and 403 write a `CALLBACK_REJECTED` audit event (FR-041, R4). The webhook returns 202 once the alerts are recorded. The payload is normalised to the common alert record (FR-002), annotations are redacted, and the alert is routed by `AlertRoutingRule` (first match by priority). Alerts for services that are not onboarded are recorded as `NOT_ONBOARDED`; malformed payloads are rejected and logged | — | `app` (controller), `investigation.intake`, `safety.redaction` |
+| 1 | **Intake** | Before parsing, the caller address is checked against the source's network allow-list (403), the per-source bearer token is compared in constant time (401), and a per-source rate limit applies (429); 401 and 403 write a `WEBHOOK_AUTH_REJECTED` audit event (FR-041, R4). The webhook returns 202 once the alerts are recorded. The payload is normalised to the common alert record (FR-002), annotations are redacted, and the alert is routed by `AlertRoutingRule` (first match by priority). Alerts for services that are not onboarded are recorded as `NOT_ONBOARDED`; malformed payloads are rejected and logged | — | `app` (controller), `investigation.intake`, `safety.redaction` |
 | 2 | **Dedup / correlation** | `alert_key = sha256(source_type:source_instance:source_fingerprint)`; if the source has no fingerprint, the key falls back to a hash of the sorted labels without volatile ones. A re-fire updates the existing alert row (`last_seen_at`, `notification_count`, status); it never inserts a new row. A new alert joins the service's open group if the group opened less than 10 min ago (configurable) and its investigation is `QUEUED` or `RUNNING`. This runs under `pg_advisory_xact_lock(hash(service_id))`. Opening a new investigation is refused once the service's hourly cap (`max_investigations_per_hour`, default 20) is reached: the alert is recorded and correlated with disposition `CAPPED` ("not investigated (capped)", FR-041). Late alerts after completion attach as `LATE` members; a late alert with higher severity opens a `follow_up_of` investigation (R4) | — | `investigation.correlation` |
 | 3 | **Queue** | Postgres queue on `investigation`: `FOR UPDATE SKIP LOCKED`, ordered by `severity_rank`, then `first_alert_at`. A global concurrency cap (default 10) is enforced under an advisory lock. Leases have a 10 s heartbeat; an expired lease is re-queued once, then the investigation fails. Each investigation runs on a virtual thread (R12) | — | `investigation.queue` |
-| 4 | **Context** | Deterministic step. Loads the service onboarding, the alert group and the look-back windows (alert window + 60 min of telemetry, 24 h of changes), and the top similar incidents. Retrieval filters by service, takes the top 20 by cosine, re-scores with deterministic features and keeps the top 3 (R8) | — | `investigation.pipeline`; memory via the `SimilarIncidentFinder` port (`knowledge.memory`) |
+| 4 | **Context** | Deterministic step. Loads the service onboarding, the alert group and the look-back windows (alert window + 60 min of telemetry, 24 h of changes), and the top similar incidents. Retrieval reads only promoted (`ACTIVE`) memory entries (FR-042, §5.5), filters by service, takes the top 20 by cosine, re-scores with deterministic features and keeps the top 3 (R8) | — | `investigation.pipeline`; memory via the `SimilarIncidentFinder` port (`knowledge.memory`) |
 | 5 | **Plan** | The planner emits a `QueryPlan`: up to 8 typed intents with arguments and a reason. It executes nothing | `planner` | `investigation.pipeline` → `llm` |
 | 6 | **Policy validation** | Each intent is checked for JSON schema, tool allow-list, service scope (data sources, namespaces, index patterns, label matchers, repos), look-back caps, tool-call budget and kill switch. Every decision is recorded as a `POLICY_DECISION` trace step (allow or deny, with a rule id) | — | `safety.policy` |
 | 7 | **Gather / redact** | Approved intents run through the decorated connector: `PolicyEnforcingConnector → TracingConnector → RedactingConnector → implementation`. A wire-level read-only allow-list blocks anything else (`EXTERNAL_CALL_BLOCKED`). Results are redacted, stored as `EvidenceItem`s (`E1`…), and summarised deterministically (caps, top series, clustering of log error signatures). If redaction fails, the content is withheld (fail closed) | — | `connectors.<impl>`, `safety.{policy,trace,redaction}`, `investigation.pipeline` |
@@ -304,7 +310,8 @@ INTAKE ─► CONTEXT ─► PLAN ─► GATHER ─┐
 | 12 | **Report** | A deterministic template renders a versioned `RcaReport` from structured data. An optional summariser writes a 2-sentence summary that may only reference hypothesis IDs. Any URL or text not derived from cited evidence is stripped | `summarizer` (optional) | `investigation.pipeline` |
 | 13 | **Deliver** | The channel is chosen from the posting mode at delivery time: shadow → private channel, assist → incident channel. The RCA is posted through the Chat Delivery SPI. Retries back off from 5 s to 5 min, max 12 attempts over about 1 h. Delivery status is shown on the investigation (R13) | — | `delivery` via the `RcaPublisher` port; `delivery.mattermost` |
 | 14 | **Acknowledge / grade** | The first human acknowledgement is the earliest of an Alertmanager silence (30 s poll), the Mattermost **Acknowledge** button (confirmed through a user-bound, single-use callback, FR-039), or a RootTrail action (acknowledge, grade, usefulness, re-delivery). Grades are append-only history, and the latest grade wins. After 24 h ungraded following resolution, the resolver gets one reminder DM (R13, R20) | — | `investigation.ack` (`AckTracker`), `knowledge.grading` via the `GradeRecorder` port; callbacks in `app` |
-| 15 | **Memory** | A graded investigation creates or updates an `IncidentMemoryEntry` with provenance and an embedding (`vector(1024)`) of a redacted incident signature (R8). This feeds the CONTEXT stage of later investigations | `embedding` | `knowledge.memory` → `llm` |
+| 15 | **Memory** | Every finished investigation creates an `INVESTIGATION_OUTCOME` entry (never retrieved); a graded investigation (or an imported incident) creates an `IncidentMemoryEntry` with provenance and an embedding (`vector(1024)`) of a redacted incident signature (R8), with `status=PENDING` in the open promotion batch. A grade change writes a new pending entry that supersedes the active one. Pending entries are **not** retrieved | `embedding` | `knowledge.memory` → `llm` |
+| 16 | **Promote** | A scheduled replay-benchmark run (default daily) evaluates the pending batch against the baseline. No regression (or a recorded waiver) → the batch's entries become `ACTIVE` and feed the CONTEXT stage of later investigations; regression → `REJECTED` with a report (FR-042, §5.5) | — (replays the pipeline roles) | `eval/` harness (CronJob) + `knowledge.memory` |
 
 Every model call and connector call is recorded as an append-only, hash-chained `TraceStep` by
 `safety.trace`, and emitted as an OTel span that carries IDs and metrics only (R10).
@@ -329,7 +336,7 @@ Every model call and connector call is recorded as an append-only, hash-chained 
 
 | Mechanism | Behaviour | Outcome |
 |---|---|---|
-| **Wall clock** (default 8 min, 60-900 s per service) | Each investigation has a deadline. Every outbound call gets `timeout = min(perCallTimeout, deadline − now − reserve)`. When the time left before the deadline reaches the reserves, gathering stops; at the deadline itself a scheduler cancels the investigation's task scope, which interrupts in-flight HTTP calls | Gathering stops → HYPOTHESIZE → VERIFY (reserve) → RANK → REPORT; outcome `PARTIAL_BUDGET`, `exhausted_limit=WALL_CLOCK`; the partial RCA is posted with "Partial (budget: …)". If the hard deadline still prevents VERIFY, it is posted labelled "UNVERIFIED - partial" (FR-037) |
+| **Wall clock** (default 8 min, 180-900 s per service, and at least the reserves + 45 s) | Each investigation has a deadline. Every outbound call gets `timeout = min(perCallTimeout, deadline − now − reserve)`. When the time left before the deadline reaches the reserves, gathering stops; at the deadline itself a scheduler cancels the investigation's task scope, which interrupts in-flight HTTP calls | Gathering stops → HYPOTHESIZE → VERIFY (reserve) → RANK → REPORT; outcome `PARTIAL_BUDGET`, `exhausted_limit=WALL_CLOCK`; the partial RCA is posted with "Partial (budget: …)". If the hard deadline still prevents VERIFY, it is posted labelled "UNVERIFIED - partial" (FR-037) |
 | **Tokens** (per service) | Reserve-then-settle. Before a call, the prompt tokens plus `max_tokens` are reserved. `max_tokens` is clamped to the remaining budget, and the actual usage settles the reservation afterwards | As above, `TOKENS` |
 | **Tool calls** (per service) | An atomic counter is checked before each connector call | As above, `TOOL_CALLS` |
 | **Rounds** (default 3, 1-5) | Caps PLAN/REFINE iterations | REFINE ends; pipeline continues |
@@ -353,6 +360,30 @@ Outcomes are `RCA`, `INSUFFICIENT_EVIDENCE`, `PARTIAL_BUDGET` and `FAILED`; sepa
 `verification_status` is `VERIFIED`, `UNVERIFIED_KILL_SWITCH`, `UNVERIFIED_DEADLINE` or
 `NOT_APPLICABLE` ([data-model.md](../../specs/001-investigate-mvp/data-model.md)).
 
+### 5.5 Memory promotion gate (FR-042, Principle V, R22)
+
+Constitution Principle V requires learned artifacts, including similar-incident examples, to reach
+production only through the benchmark gate. Incident memory therefore has a write path and a
+separately gated read path:
+
+```text
+grade / import ──► IncidentMemoryEntry PENDING (open batch) ──► scheduled MEMORY_PROMOTION run
+                                                                   │ baseline: ACTIVE only
+                                                                   │ candidate: ACTIVE + batch
+                                       no regression or waiver ◄───┴───► regression
+                                       batch PROMOTED, entries ACTIVE     batch REJECTED + report
+                                       (retrievable in CONTEXT)           (never retrieved)
+```
+
+| Aspect | Design |
+|---|---|
+| Batching | One `OPEN` `memory_promotion_batch` at a time; every new or changed memory entry joins it as `PENDING`. An `ACTIVE` entry is never edited: a change inserts a superseding pending entry, and the old one stays retrievable until the new one is promoted |
+| Schedule | Helm CronJob `roottrail-memory-promotion` running the `eval/` harness image (`--suite memory-promotion`), default daily at 02:00 (`roottrail.memory.promotion.schedule`); `concurrencyPolicy: Forbid`; limits and a ServiceAccount without Kubernetes API rights |
+| Evaluation | Paired replay of the pilot cases under one `model_routing_version`: baseline with `ACTIVE` entries only, candidate with the batch added; leave-one-out (an entry never scores its own incident); agreed metrics top-1, top-3, citation validity and injection pass rate, unverified cases excluded; tolerance `roottrail.memory.promotion.tolerance` (default 0.0) |
+| Decision | No regression → `PROMOTED` (entries `ACTIVE`, `promoted_at`; superseded entries `SUPERSEDED`). Regression → `REJECTED` with a per-metric report. A rejected batch is promoted only through a waiver approved separately by an authenticated member of each configured approver group, tech lead and product lead (`POST /api/v1/admin/memory-batches/{id}/waiver-approvals`). A failed run promotes nothing and carries the entries to the next batch. Every decision writes a `MEMORY_PROMOTION_DECIDED` audit event (metadata only) |
+| Read path | `SimilarIncidentRetriever` reads `status=ACTIVE` only (partial HNSW index) |
+| Lag | Similar-incident leads lag grades and imports by up to one cycle plus the run time (about a day by default), accepted by the product owner. After the one-time import the operator triggers one run by hand so imported memory is active before shadow mode |
+
 ---
 
 ## 6. Data architecture
@@ -361,13 +392,13 @@ Outcomes are `RCA`, `INSUFFICIENT_EVIDENCE`, `PARTIAL_BUDGET` and `FAILED`; sepa
 
 | Aspect | Design |
 |---|---|
-| Store | **PostgreSQL 16+** with the `vector` extension (**pgvector ≥ 0.7, HNSW**), provisioned in-cluster by the **CloudNativePG operator** in the RootTrail namespace: HA cluster (primary + 2 replicas), pgvector-enabled image, scheduled backups with 35-day retention (plan P1, P5). One database, schema `roottrail`. This is the only datastore: config, alerts, investigations, trace, evidence, grades, memory embeddings, benchmark, audit and sessions (Spring Session JDBC) |
+| Store | **PostgreSQL 16+** with the `vector` extension (**pgvector ≥ 0.7, HNSW**), provisioned in-cluster by the **CloudNativePG operator** in the RootTrail namespace: HA cluster (1 primary + 2 replicas), pgvector-enabled image, scheduled backups with 35-day retention (plan P1, P5). One database, schema `roottrail`. This is the only datastore: config, alerts, investigations, trace, evidence, grades, memory embeddings, benchmark, audit and sessions (Spring Session JDBC) |
 | Keys and time | UUIDv7 IDs (time-ordered); all timestamps are `timestamptz` in UTC |
 | Migrations | **Flyway** Community, plain SQL, versioned. All scripts live in the `app` module at `api/app/src/main/resources/db/migration` (one linear sequence; no per-module folders). They run **only** in the Helm `pre-install,pre-upgrade` hook Job `roottrail-migrate` under the dedicated migration role `roottrail_migrator`; app replicas start with Flyway disabled and the runtime role `roottrail_app` has no DDL rights. All roles are CNPG-managed. Testcontainers tests run the same migrations (R9) |
 | Partitioning | `trace_step` and `evidence_item` are range-partitioned **weekly** on `created_at`; `audit_event` is partitioned **monthly** on `occurred_at` |
 | Append-only guarantee | The application role (`roottrail_app`) has `INSERT, SELECT` only on `trace_step`, `evidence_item`, `grade` and `audit_event`. A `BEFORE UPDATE OR DELETE` trigger raises an exception as a second guard. Only the separate **`roottrail_retention`** role can drop partitions or delete rows |
 | Tamper evidence | `trace_step` and `audit_event` carry `prev_hash` and `hash = sha256(prev_hash ‖ canonical_json(row))`. The trace has a gap-free `seq` per investigation. A verification endpoint or job recomputes the chain (`chainVerified` in the trace API) |
-| Vector search | `incident_memory_entry.embedding vector(1024)` with an HNSW `vector_cosine_ops` index. `embedding_model` is stored per row, and a model change triggers re-embedding |
+| Vector search | `incident_memory_entry.embedding vector(1024)` with a partial HNSW `vector_cosine_ops` index over `status = 'ACTIVE'` rows, so only promoted entries are searchable (FR-042). `embedding_model` is stored per row, and a model change triggers re-embedding |
 | Content rule | No column holds unredacted alert, evidence, prompt or import content. Credentials are never stored in the DB (`connection_ref` points to Helm values or Secrets) |
 
 ### 6.2 Main entities
@@ -388,22 +419,23 @@ Outcomes are `RCA`, `INSUFFICIENT_EVIDENCE`, `PARTIAL_BUDGET` and `FAILED`; sepa
 | | `RcaReport` | Versioned rendered RCA (Markdown as posted, plus JSON) | Versioned | 1 year |
 | | `DeliveryAttempt` | Delivery attempts, status, external post id, next attempt time | Mutable | 1 year |
 | Learning | `Grade` | Verdict, actual cause (redacted), usefulness, grader, channel; the latest grade wins | Append-only history | 1 year |
-| | `IncidentMemoryEntry` | Graded or imported incident signature, cause, provenance, `source_ref`, embedding | Mutable embedding | Kept |
+| | `IncidentMemoryEntry` | Graded or imported incident signature, cause, provenance, `source_ref`, embedding; promotion `status` (`PENDING`, `ACTIVE`, `REJECTED`, `SUPERSEDED`), `promotion_batch_id`, `promoted_at`, `supersedes_entry_id`; only `ACTIVE` entries are retrieved (FR-042) | Mutable embedding and status; content never edited once `ACTIVE` | Kept |
+| | `MemoryPromotionBatch` | One batch of pending memory entries: status (`OPEN`, `EVALUATING`, `PROMOTED`, `REJECTED`), candidate and baseline `benchmark_run`, regression flag, metric report, waiver, decision time and actor (FR-042, §5.5) | Mutable status | Kept |
 | | `ImportRun`, `HistoricalIncident` | Import run report; idempotent imported records | Insert/upsert | Kept |
 | | `BenchmarkCase`, `BenchmarkRun`, `BenchmarkResult` | Replay cases (`REPLAYABLE` or `LABEL_ONLY`), runs with metrics, baseline and waiver | Insert | Kept |
 | | `KpiSnapshot` | Monthly KPI aggregates per service and overall | Insert | Kept |
-| Governance | `AuditEvent` | Who did what, when, to which target. Actions: `SERVICE_CREATED`, `SERVICE_UPDATED`, `POSTING_MODE_CHANGED`, `KILL_SWITCH_ACTIVATED`/`RELEASED`, `GRADE_RECORDED`, `GRADE_CHANGED`, `IMPORT_RUN`, `RETENTION_PURGE`, `EXTERNAL_CALL` and `EXTERNAL_CALL_BLOCKED` (classified `READ`/`WRITE`/`BLOCKED`), `CALLBACK_REJECTED` (bad Mattermost callback, webhook auth or allow-list failure), `LOGIN`. **Metadata only** | Append-only, hash-chained | Audit retention, default 7 years (monthly partitions) |
+| Governance | `AuditEvent` | Who did what, when, to which target. Actions: `SERVICE_CREATED`, `SERVICE_UPDATED`, `POSTING_MODE_CHANGED`, `KILL_SWITCH_ACTIVATED`/`RELEASED`, `GRADE_RECORDED`, `GRADE_CHANGED`, `IMPORT_RUN`, `RETENTION_PURGE`, `EXTERNAL_CALL` and `EXTERNAL_CALL_BLOCKED` (classified `READ`/`WRITE`/`BLOCKED`), `CALLBACK_REJECTED` (bad Mattermost callback), `WEBHOOK_AUTH_REJECTED` (intake token or allow-list failure), `MEMORY_PROMOTION_DECIDED`, `LOGIN`. **Metadata only** | Append-only, hash-chained | Audit retention, default 7 years (monthly partitions) |
 
 ### 6.3 Retention and purge
 
 | Data | Retention | Mechanism |
 |---|---|---|
-| `trace_step`, `evidence_item` | 365 days (FR-026) | A daily `RetentionJob` (CronJob, role `roottrail_retention`) drops weekly partitions whose upper bound is older than 365 days. Maximum lag is 7 days (SC-011) |
+| `trace_step`, `evidence_item` | 365 days (FR-026) | A daily `RetentionJob` (CronJob, role `roottrail_retention`, scheduled in `app`) drops weekly partitions whose upper bound is older than 365 days through `safety.trace.TraceRetentionPurger`, the only code allowed to purge trace, evidence and audit tables (ArchUnit rule 4). Maximum lag is 7 days (SC-011) |
 | `hypothesis`, `rca_report`, `grade`, `delivery_attempt`, `alert` | 365 days | Row-wise batched deletes by the same job |
 | `investigation` | 365 days, then tombstone | `status=PURGED`; IDs, service, timestamps, outcome category and KPI fields (including `acknowledged_at` and `ack_source`) are kept; content is nulled, so memory entries and KPIs still resolve |
 | `audit_event` | `roottrail.retention.audit-days`, default **2557 days (7 years)**; final value set by the security review (FR-035) | Monthly partitions are dropped once they pass the retention period (lag at most one month). Startup validation rejects a value below 365. 1-year purges never touch `audit_event` |
 | `kpi_snapshot` | Kept | Computed monthly **and before each purge**, so KPI history survives |
-| `incident_memory_entry`, `benchmark_case`, import records | Kept | Derived assets; the spec allows keeping them (see open risk 1 for benchmark fixtures) |
+| `incident_memory_entry`, `memory_promotion_batch`, `benchmark_case`, `benchmark_run`, import records | Kept | Derived assets; the spec allows keeping them (see open risk 1 for benchmark fixtures) |
 | Database backups (CNPG base backups + WAL archive / PITR window) | **35 days** (plan P5) | Purged content persists in backups for at most 35 days after its purge (FR-026, SC-011). A point-in-time restore re-runs `RetentionJob` before the restored database serves traffic (R16) |
 
 **Audit content rule.** Audit events outlive the data they describe, so they carry metadata only.
@@ -425,7 +457,7 @@ audited (R16; quickstart V11 validates both the +366 d and the +7 y purges).
 | Format | Versioned **JSON Lines** bundle (`.zip` or directory): `manifest.json` (schemaVersion `1.0`, exportedBy, exportedAt, sourceSystems, services), `incidents.jsonl` (one `HistoricalIncident` per line) and optional `attachments/` (postmortems, evidence snapshots) |
 | Schema | [`historical-incident-import.v1.schema.json`](../../specs/001-investigate-mvp/contracts/historical-incident-import.v1.schema.json). Required fields: `sourceSystem`, `sourceId`, `service`, `title`, `startedAt`, `resolvedAt`, `rootCause`, `rootCauseCategory` |
 | Trigger | Operator only: `POST /api/v1/admin/imports` (with `dryRun`), or the app jar in CLI mode as a Helm Job |
-| Processing | Validate → redact every text field and attachment **before** persistence → upsert by (`sourceSystem`, `sourceId`) → create a memory entry (`provenance=IMPORTED`) and embed it → create a `BenchmarkCase` (`REPLAYABLE` if an `evidenceSnapshot` is present, otherwise `LABEL_ONLY`) → write an `ImportRun` report (imported, skipped with reason, redaction counts per type) |
+| Processing | Validate → redact every text field and attachment **before** persistence → upsert by (`sourceSystem`, `sourceId`) → create a `PENDING` memory entry (`provenance=IMPORTED`, retrievable only after promotion, §5.5) and embed it → create a `BenchmarkCase` (`REPLAYABLE` if an `evidenceSnapshot` is present, otherwise `LABEL_ONLY`) → write an `ImportRun` report (imported, skipped with reason, redaction counts per type) |
 | Properties | Re-runs create no duplicates (FR-033). Records that are malformed, duplicated or for a non-pilot service are skipped and reported |
 
 ---
@@ -450,6 +482,7 @@ All endpoints are served by the `app` deployable, and every response is already 
 | Safety | `GET /kill-switch`, `PUT /kill-switch/global`, `PUT /services/{key}/kill-switch` | SSO; writes OPERATOR, audited |
 | Audit | `GET /audit-events` (external calls classified READ/WRITE/BLOCKED) | SSO, OPERATOR (own services) or AUDITOR (all) |
 | Imports | `POST /admin/imports`, `GET /admin/imports/{id}` | SSO, OPERATOR |
+| Memory promotion | `GET /admin/memory-batches`, `GET /admin/memory-batches/{id}`, `POST /admin/memory-batches/{id}/waiver-approvals`; `GET /admin/benchmark-runs`, `POST /admin/benchmark-runs/{id}/waiver-approvals` (FR-042, Principle IV) | SSO, OPERATOR and AUDITOR read; approvals only by members of the configured tech-lead and product-lead groups |
 | Integrations | `POST /integrations/mattermost/actions`, `POST /integrations/mattermost/dialogs` | `mattermostContext` (HMAC in body; state changes user-bound with a single-use nonce; 401/409 audited) |
 | Session | `GET /me` | SSO |
 
@@ -469,7 +502,7 @@ kill switch, service creation, imports) need OPERATOR plus the platform-operator
 Alertmanager `webhook_config` (payload version "4") and Grafana unified alerting webhooks. Each
 alert source instance (declared in Helm values) has its own bearer token, compared in constant time,
 a network allow-list (`allowed-cidrs`, checked first, 403) and a rate limit (token bucket, 429).
-Failed authentication and non-allow-listed callers write a `CALLBACK_REJECTED` audit event,
+Failed authentication and non-allow-listed callers write a `WEBHOOK_AUTH_REJECTED` audit event,
 de-duplicated per address and reason per minute. Per service, an hourly cap on started
 investigations records excess alerts as `CAPPED` (FR-041, R4). Both sources supply a
 per-alert `fingerprint` that is used for dedup. Intake normalises alerts into a common record so
@@ -574,10 +607,12 @@ platform team's shared vLLM service (outside the RootTrail chart) and network bo
 | `roottrail-app` Deployment | The Spring Boot API and the investigation workers in one deployable, with worker settings. Multiple replicas are supported: the queue uses leases, the kill switch uses `LISTEN` on every replica, and sessions are in Spring Session JDBC |
 | `ui` Deployment (nginx) | Serves the SPA. The public Ingress routes `/` to the UI and `/api`, `/oauth2` and `/login` to `roottrail-app` on one origin; it does not route `/mcp` |
 | Internal Ingress | Routes only `/mcp` to `roottrail-app`, on the internal ingress class; never exposed to the internet (plan P3) |
-| CNPG `Cluster` `roottrail-db` + `ScheduledBackup` | PostgreSQL + pgvector managed by the CloudNativePG operator (a cluster prerequisite): HA (primary + 2 replicas), managed roles `roottrail_migrator`, `roottrail_app`, `roottrail_retention`, backups retained 35 days (plan P1, P5) |
+| CNPG `Cluster` `roottrail-db` + `ScheduledBackup` | PostgreSQL + pgvector managed by the CloudNativePG operator (a cluster prerequisite): HA (1 primary + 2 replicas), managed roles `roottrail_migrator`, `roottrail_app`, `roottrail_retention`, backups retained 35 days (plan P1, P5) |
 | Migration Job `roottrail-migrate` | Helm `pre-install,pre-upgrade` hook running the app image in migrate-only mode under the migration role; the only place Flyway runs (R9) |
-| Retention CronJob | Daily `RetentionJob` under the `roottrail_retention` DB role |
+| Retention CronJob | Daily `RetentionJob` under the `roottrail_retention` DB role; trace, evidence and audit purges run through `safety.trace` |
 | Import Job | The historical import in CLI mode of the app jar |
+| Eval Job and memory-promotion CronJob | The `eval/` harness image: the pilot suite on demand, and `roottrail-memory-promotion` (default daily) that evaluates and promotes or rejects the pending memory batch (FR-042, §5.5) |
+| Job hardening | The migrate, import, eval, memory-promotion and retention Jobs set CPU/memory requests and limits, a non-root read-only-root-filesystem securityContext and `activeDeadlineSeconds`, and each has its own ServiceAccount with no Kubernetes API rights (`automountServiceAccountToken: false`) and only the Secrets it needs |
 | NetworkPolicies | Egress restricted to in-boundary targets; the internet is blocked (validated by quickstart V12) |
 | RBAC | Read-only ServiceAccount (`roottrail-reader`, only `get`/`list`) |
 | Secret references | Credentials are referenced, never stored in the DB |
@@ -617,7 +652,7 @@ service names:
 
 | Kind | Where |
 |---|---|
-| Deployment config: model profiles and routes, connections, alert sources (token Secret, `allowed-cidrs`, rate limit), retention (`roottrail.retention.audit-days`), kill-switch `max-staleness`, unverified confidence cap, allowed model CIDRs, IdP group → role mapping, platform-operator group | Helm values, versioned with the release |
+| Deployment config: model profiles and routes, connections, alert sources (token Secret, `allowed-cidrs`, rate limit), retention (`roottrail.retention.audit-days`), kill-switch `max-staleness` (`roottrail.kill-switch.max-staleness`), unverified confidence cap (`roottrail.verification.unverified-confidence-cap`), verifier reserve (`roottrail.budget.verifier-reserve.seconds` / `roottrail.budget.verifier-reserve.tokens`, default 90 s / 12,000), memory promotion (`roottrail.memory.promotion.schedule` / `.tolerance`), allowed model CIDRs, IdP group → role mapping, platform-operator group | Helm values, versioned with the release |
 | Per-service config: data sources and scope, budgets, windows, thresholds, posting mode, channels, routing rules, owning groups, hourly investigation cap | Postgres via the REST API (OPERATOR), optimistic locking, every change audited (before/after) |
 | Prompts and output schemas | Versioned files in the repo, hashed into the trace and `model_routing_version` |
 | Secrets (K8s Secrets) | Mattermost bot token (`roottrail-mattermost`), Mattermost callback HMAC key, redaction pseudonymisation HMAC key (rotated, never stored with data), per-source webhook bearer tokens, read-only connector credentials (via `connection_ref`), OIDC client credentials, platform vLLM API keys, CNPG-generated role credentials (migration role mounted only in the migration Job) |
@@ -641,7 +676,7 @@ service names:
 | Prerequisite | Version | Notes |
 |---|---|---|
 | JDK | 21 | The Gradle wrapper is committed |
-| **Docker** (Docker Desktop + WSL 2 on Windows, or Docker Engine/Podman) | current | **Required, and not yet installed on the dev machine.** Testcontainers (PostgreSQL+pgvector, Elasticsearch, OpenSearch, k3s, Mattermost, WireMock) and the local stack depend on it |
+| **Docker** (Docker Desktop + WSL 2 on Windows, or Docker Engine/Podman) | current | **Required, and not yet installed on the dev machine.** Testcontainers (PostgreSQL+pgvector, Elasticsearch, OpenSearch, k3s; Mattermost only for the optional smoke test, since Mattermost tests use WireMock) and the local stack depend on it |
 | Node.js / pnpm | 22 LTS+ / 10.x | `ui/` |
 | kubectl, Helm 3, kind or k3d | current | Helm smoke test and the local "pilot" cluster |
 | OpenAI-compatible model endpoint | — | The platform team's shared vLLM service for real runs; vLLM CPU or a llama.cpp server is enough on a laptop (accuracy not representative) |
@@ -649,7 +684,7 @@ service names:
 `deploy/local/compose.yaml` starts PostgreSQL (pgvector), Keycloak (dev OIDC IdP with viewer and
 operator users), Mattermost (with bot bootstrap), Prometheus and a demo app, OpenSearch, Alertmanager
 (webhook to RootTrail) and an OTel Collector. vLLM CPU is an optional `model` profile. Fault
-scripts in `deploy/local/faults/` drive validation scenarios V1-V18. Locally, migrations run with
+scripts in `deploy/local/faults/` drive validation scenarios V1-V19. Locally, migrations run with
 the `migrate` profile before the app starts (the app itself never runs Flyway).
 
 **CI gates.**
@@ -662,7 +697,7 @@ the `migrate` profile before the app starts (the app itself never runs Flyway).
 
 ## 9. Security and trust boundaries
 
-> **Source keys used in sections 9 to 11.** FR/SC: spec requirements and success criteria. R1 to R21: research decisions. DM: data model. C1 to C9: connector SPI guarantees. ASO, MCP, CD-SPI, API: the agent-output, MCP, chat-delivery and OpenAPI contracts. QS Vn: quickstart validation scenario n. **PO-D(a) to PO-D(k)**: product-owner decisions of 2026-12-09 (CloudNativePG, shared vLLM platform, internal /mcp, in-memory budget ledger, fail-closed kill switch, anti-replay callbacks, per-service access with an auditor role, webhook hardening, labelled unverified partial RCAs, ServiceNow as feature 002, 35-day backups), now recorded in the spec clarifications and plan decisions P1 to P6.
+> **Source keys used in sections 9 to 11.** FR/SC: spec requirements and success criteria. R1 to R22: research decisions. DM: data model. C1 to C9: connector SPI guarantees. ASO, MCP, CD-SPI, API: the agent-output, MCP, chat-delivery and OpenAPI contracts. QS Vn: quickstart validation scenario n. **PO-D(a) to PO-D(k)**: product-owner decisions of 2026-12-09 (CloudNativePG, shared vLLM platform, internal /mcp, in-memory budget ledger, fail-closed kill switch, anti-replay callbacks, per-service access with an auditor role, webhook hardening, labelled unverified partial RCAs, ServiceNow as feature 002, 35-day backups), now recorded in the spec clarifications and plan decisions P1 to P6.
 
 ![Trust boundaries](diagrams/05-trust-boundaries.svg)
 
@@ -733,8 +768,8 @@ Notes:
 |---|---|---|---|
 | Z1 Internet | anything outside the enterprise boundary | untrusted; **no runtime dependency** (Const I) | nothing: egress NetworkPolicy blocks it; model URLs outside allowed CIDRs fail at startup |
 | Z2 Enterprise users and identity | browsers, organisation IdP (OIDC) | authenticated humans | OIDC code + PKCE login; session cookie; CSRF token (R14) |
-| Z3 RootTrail application namespace | `app` (API, workers, MCP endpoint), `ui` (nginx), migration Job, retention CronJob, import Job | trusted compute; the only zone that holds credentials and applies policy | everything below goes through the `safety` module decorators |
-| Z4 RootTrail data | PostgreSQL + pgvector in-cluster under the CloudNativePG operator (HA primary + replica); backups to in-boundary object storage (PO-D(a)) | trusted store; separated DB roles: Flyway migration role (DDL, used only by the Helm pre-upgrade Job); app runtime role (no DDL; INSERT/SELECT only on append-only tables); `roottrail_retention` (drops partitions) | only from Z3; backup stream to object storage |
+| Z3 RootTrail application namespace | `app` (API, workers, MCP endpoint), `ui` (nginx), migration Job, retention CronJob, import Job, eval Job, memory-promotion CronJob | trusted compute; the only zone that holds credentials and applies policy | everything below goes through the `safety` module decorators |
+| Z4 RootTrail data | PostgreSQL + pgvector in-cluster under the CloudNativePG operator (HA: 1 primary + 2 replicas); backups to in-boundary object storage (PO-D(a)) | trusted store; separated DB roles: Flyway migration role (DDL, used only by the Helm pre-upgrade Job); app runtime role (no DDL; INSERT/SELECT only on append-only tables); `roottrail_retention` (drops partitions) | only from Z3; backup stream to object storage |
 | Z5 Model serving | shared in-boundary vLLM inference platform run by the platform team (chat and embedding endpoints); RootTrail is one client with per-role model profiles and quotas (PO-D(b)) | in-boundary but operated by another team; **outputs untrusted**: a model may be manipulated by content | redacted, delimited prompts in; JSON that is schema-validated before use. Prompts are processed on infrastructure RootTrail doesn't operate (OI-S8) |
 | Z6 Observed systems | Prometheus, Elasticsearch/OpenSearch, Kubernetes API servers, Git hosting, Alertmanager silences API | in-boundary, but **content untrusted** (logs, events, commit messages may carry injected text, secrets, PII) | allow-listed read operations only; results pass redaction and the data channel |
 | Z7 Alert sources | Alertmanager, Grafana alerting | authenticated senders, **payload untrusted** | bearer-token webhooks into Z3, only from allow-listed source networks, rate-limited per source (PO-D(h)) |
@@ -837,7 +872,9 @@ zero. Blocked attempts are reported separately (R15, R20, SC-005).
   - bearer token per source, with constant-time compare;
   - requests accepted only from the source's allow-listed networks;
   - per-source rate limit;
-  - failed authentication returns 401, is audited and is not investigated (FR-001, spec edge case);
+  - failed authentication returns 401 and a caller outside the allow-list 403; both are audited as
+    `WEBHOOK_AUTH_REJECTED` (distinct from the Mattermost `CALLBACK_REJECTED`) and not investigated
+    (FR-001, FR-041, spec edge case);
   - a per-service hourly investigation cap. Alerts over the cap are recorded with a visible "capped"
     status instead of being investigated, and count as not auto-triaged.
 - **Mattermost (anti-replay, PO-D(f)):** the signature binds `investigationId`, `action`, the acting
@@ -898,7 +935,7 @@ zero. Blocked attempts are reported separately (R15, R20, SC-005).
   hash-chained (`hash = sha256(prev_hash || canonical_json(row))`) (R10).
 - Audit events cover posting-mode changes, kill switch, grades (`GRADE_RECORDED`, plus
   `GRADE_CHANGED` when a grade supersedes an earlier one), rejected Mattermost callbacks
-  (`CALLBACK_REJECTED`), onboarding/config, imports, retention purges, logins and **every external call** classified `READ`/`WRITE`/`BLOCKED`. They hold
+  (`CALLBACK_REJECTED`), rejected intake webhooks (`WEBHOOK_AUTH_REJECTED`), memory promotion decisions (`MEMORY_PROMOTION_DECIDED`), onboarding/config, imports, retention purges, logins and **every external call** classified `READ`/`WRITE`/`BLOCKED`. They hold
   metadata only, so their 7-year retention does not extend the 1-year retention of content (FR-035).
 - **Retention controls.** The `RetentionJob` drops trace and evidence partitions after 365 days
   (lag ≤ 7 days) and audit partitions after the audit retention (R16). CloudNativePG backups (base
@@ -919,7 +956,7 @@ zero. Blocked attempts are reported separately (R15, R20, SC-005).
 | Credentials are read-only | `kubectl auth can-i --list` for the reader ServiceAccount; connector credential review; contract tests C7 | QS §5, C7 |
 | Kill switch works within 10 s and is audited | QS V10; `KILL_SWITCH_ACTIVATED/RELEASED` audit events | FR-017, US7 |
 | Configuration changes are attributable | `SERVICE_UPDATED`, `POSTING_MODE_CHANGED` events with actor, before/after | FR-022, FR-035 |
-| Grade changes and forged callbacks are visible | `GRADE_CHANGED` events (verdict metadata only, never actual-cause text); `CALLBACK_REJECTED` events for invalid, expired, replayed or user-mismatched callbacks; audited webhook authentication failures | FR-030, FR-035, PO-D(f)(h) |
+| Grade changes and forged callbacks are visible | `GRADE_CHANGED` events (verdict metadata only, never actual-cause text); `CALLBACK_REJECTED` events for invalid, expired, replayed or user-mismatched callbacks; `WEBHOOK_AUTH_REJECTED` events for webhook authentication and allow-list failures | FR-030, FR-035, PO-D(f)(h) |
 | Access is limited per service | Negative tests: a viewer or operator of service A can't read or change service B; an auditor can read everything and change nothing; group-claim → Service-owner mapping reviewed | PO-D(g) |
 | The kill switch fails closed | Test: cut workers off from Postgres and confirm they stop starting model and connector calls | PO-D(e) |
 | Unverified results are labelled and excluded | RCAs where verification was skipped carry "UNVERIFIED – partial" and are absent from top-1 accuracy | PO-D(i) |
@@ -981,15 +1018,15 @@ and are now MVP controls or accepted decisions in 9.1, 9.3 and 9.4; the numberin
 | ID | Quality | Target | Source | How it's measured or verified |
 |---|---|---|---|---|
 | NFR-01 | Latency: time to RCA | Median alert start → RCA posted < 10 min (pilot). Year-1 PRD target < 5 min | SC-001, PRD KPIs | KPI SQL: first successful `delivery_attempt.delivered_at − min(alert.starts_at)`, p50 and p90 per service (R20, FR-031); QS V1 |
-| NFR-02 | Latency: investigation budget | 8 min wall clock default (`budget_wall_clock_s` 480, range 60-900), incl. 45 s / 8k-token report reserve | Spec assumptions, R5, DM | `investigation.usage.wallClockMs`; budget exhaustion yields `PARTIAL_BUDGET` with named limit (QS V8) |
+| NFR-02 | Latency: investigation budget | 8 min wall clock default (`budget_wall_clock_s` 480, range 180-900), incl. 45 s / 8k-token report reserve | Spec assumptions, R5, DM | `investigation.usage.wallClockMs`; budget exhaustion yields `PARTIAL_BUDGET` with named limit (QS V8) |
 | NFR-03 | Latency: intake | Webhook intake p95 < 300 ms (202 once recorded) | Plan performance goals | Micrometer/OTel HTTP server histograms |
 | NFR-04 | Latency: UI | Investigation list p95 < 1 s at 100k investigations | Plan | Load test on a seeded DB; HTTP histograms |
 | NFR-05 | Throughput and concurrency | Up to 10 concurrent investigations (configurable); excess queued by severity, then age; queue visible. Per-service hourly investigation cap, with alerts over it shown as "capped"; per-source intake rate limit (defaults decided 2026-12-09: cap 20/h per service, 10 req/s per source with burst 50, per replica until FU-1; tuned in shadow mode) | FR-018, Spec assumptions, R12, PO-D(h) | `GET /api/v1/queue`; queue-depth and wait-time metrics (**OI-N1**: metrics not named in sources); QS V8 |
 | NFR-06 | Cost control: dedup / correlation | Investigations ≤ 50% of raw notifications during storms | SC-009 | Ratio from `alert.notification_count` and investigation counts; QS V8 |
 | NFR-07 | Kill-switch latency | Halt within 10 s (requirement); target < 3 s; no deployment | FR-017, Plan, R11 | Kill-switch latency safety test; QS V10 |
-| NFR-08 | Availability | Target **not specified** (**OI-N2**). Topology decided: HA Postgres (CloudNativePG primary + replica), multi-replica app (Spring Session JDBC), probes | PO-D(a), ES-Stack, R14 | Proposal: define an SLO for intake acceptance and RCA delivery; run a failover drill on the pilot cluster |
+| NFR-08 | Availability | Target **not specified** (**OI-N2**). Topology decided: HA Postgres (CloudNativePG, 1 primary + 2 replicas), multi-replica app (Spring Session JDBC), probes | PO-D(a), ES-Stack, R14 | Proposal: define an SLO for intake acceptance and RCA delivery; run a failover drill on the pilot cluster |
 | NFR-09 | Durability | No alert or investigation silently lost: alerts recorded before 202; investigations end `COMPLETED`, `HALTED`, `FAILED` or `NOT_INVESTIGATED`, never vanish; expired leases re-queued once | Spec edge cases, R12, DM state machine | State-machine tests; lease-expiry test. Backups go to in-boundary object storage via CloudNativePG (PO-D(a)); PITR window **35 days** (base backups + WAL, PO-D(k)); RPO, RTO and restore testing **not specified** (**OI-N3**, narrowed) |
-| NFR-10 | Delivery resilience | Mattermost retries with backoff 5 s → 5 min, max 12 attempts (~1 h); status visible; operator re-delivery | FR-023, R13, CD-SPI | `delivery_attempt` rows; Testcontainers Mattermost failure test |
+| NFR-10 | Delivery resilience | Mattermost retries with backoff 5 s → 5 min, max 12 attempts (~1 h); status visible; operator re-delivery | FR-023, R13, CD-SPI | `delivery_attempt` rows; WireMock Mattermost failure tests in `check` plus an optional Mattermost Testcontainer smoke test |
 | NFR-11 | Scalability | Pilot: 3-5 services, ≤ 1,000 notifications/day, ≤ 200 investigations/day, 50-200 trace steps and ≤ 60 evidence items per investigation | Plan scale/scope (assumption) | Measured in shadow mode (10.3). Scale-out limits: one Postgres, global concurrency (10.2) |
 | NFR-12 | Cost per investigation | Measured and reported for 100% of investigations; ceiling **TBD** (PRD: "below an agreed ceiling", Year-1) | SC-010, PRD KPIs | Settled ledger: tokens × configured per-model unit cost, plus GPU-seconds where vLLM reports them (R5); `costUnits` per step. Unit-cost values **OI-N4** |
 | NFR-13 | Retention: content | Traces, evidence, grades, RCAs purged at 365 days, lag ≤ 7 days; at most a further 35 days in CloudNativePG backups (accepted) | FR-026, SC-011, R16, PO-D(k) | QS V11; partition inventory; backup retention policy |
@@ -1115,7 +1152,7 @@ investigation is re-queued (both in 10.3); OI-N11 quota-exceeded behaviour of th
 | **Alertmanager silences API unreachable** | Only that acknowledgement source is lost; logged; the KPI notes it (R20) | KPI view | auto-triage may be overstated (Plan risk 8) |
 | **Model slow** | Per-call timeout = `min(perCallTimeout, deadline − now − reserve)`; at the deadline the run moves to RANK → REPORT with what exists; outcome `PARTIAL_BUDGET` with `WALL_CLOCK` named (R5, FR-016). The verifier budget is reserved up front; if verification is still skipped, the RCA is labelled "UNVERIFIED – partial" with lowered confidence and excluded from accuracy KPIs (PO-D(i)). Invalid structured output: one retry, then the phase fails soft (ASO) | RCA, trace | none |
 | **Model unavailable** | The investigation fails or waits within its time budget and reports the reason; it never silently disappears (spec edge case); outcome `FAILED` with reason, still visible | UI, trace | Not specified: whether an embedding-endpoint outage skips similar-incident retrieval and continues. Proposal: continue without memory leads and record a limitation (**OI-N9**) |
-| **Postgres failover / outage** | HA primary + replica under CloudNativePG, with backups to in-boundary object storage (PO-D(a)). Every runtime path depends on the primary: intake recording, queue and leases, kill-switch state, trace, sessions. Known behaviours: an investigation whose lease expires is re-queued once, then failed with reason (R12); LISTEN loss is covered by the 2 s poll (R11); the in-memory budget ledger survives a short outage on the worker but its checkpoints to `investigation.usage` are lost until the DB is back (R5, PO-D(d)) | UI after recovery | Not specified: app behaviour during the failover window. Proposals: intake returns 5xx so senders retry (sender retry behaviour to be confirmed per source); trace writes fail closed, i.e. the investigation pauses or fails rather than running untraced (Const VII full audit); RPO/RTO (**OI-N3**). Decided: the kill switch fails closed, so workers stop when they can't confirm its state (PO-D(e)); PITR window 35 days (PO-D(k)) |
+| **Postgres failover / outage** | HA (1 primary + 2 replicas) under CloudNativePG, with backups to in-boundary object storage (PO-D(a)). Every runtime path depends on the primary: intake recording, queue and leases, kill-switch state, trace, sessions. Known behaviours: an investigation whose lease expires is re-queued once, then failed with reason (R12); LISTEN loss is covered by the 2 s poll (R11); the in-memory budget ledger survives a short outage on the worker but its checkpoints to `investigation.usage` are lost until the DB is back (R5, PO-D(d)) | UI after recovery | Not specified: app behaviour during the failover window. Proposals: intake returns 5xx so senders retry (sender retry behaviour to be confirmed per source); trace writes fail closed, i.e. the investigation pauses or fails rather than running untraced (Const VII full audit); RPO/RTO (**OI-N3**). Decided: the kill switch fails closed, so workers stop when they can't confirm its state (PO-D(e)); PITR window 35 days (PO-D(k)) |
 | **Shared vLLM platform at quota or degraded** | Same as "model slow" / "model unavailable": per-call timeouts and the wall-clock deadline bound the effect (R5) | RCA, trace | Quota-exceeded behaviour not specified (**OI-N11**); surface it as a limitation |
 | **Mattermost down** | RCA stays in the web UI; posting retried 12 times over ~1 h, then `GAVE_UP`; operator can re-deliver; `Permanent` errors (bot not in channel, 404) fail fast with visible status (FR-023, CD-SPI). Grading and acknowledgement remain available in the web UI | UI delivery status | Time to RCA counts from delivery, so an outage shows up as SC-001 misses. Callbacks are unavailable during the outage |
 | **Alert storm** | Dedup by `alert_key`; per-service correlation in a 10-min window under an advisory lock; concurrency cap 10; queue by severity, then age; queue visible (FR-004, FR-018, spec edge case) | `/queue`, investigation alert lists | Per-source rate limit and per-service hourly cap, with excess alerts shown as "capped" (PO-D(h)). Cross-service storms → one investigation per service (Plan risk 4) |
@@ -1134,11 +1171,11 @@ as an alert source and writes the RCA to the incident as a work note. The table 
 
 | Capability (PRD) | Extension point in current design | What changes | Risk |
 |---|---|---|---|
-| **Feature 002: ServiceNow INC intake + RCA work note** (before pilot week 13) | INC intake: `investigation.intake` normaliser into the common alert record (FR-002), extensible `source_type` (DM), webhook hardening (PO-D(h)). Work note: Chat Delivery SPI pattern / `RcaMessage` (platform-agnostic RCA rendering), `delivery` module, retry and status model (FR-023) | New INC normaliser and source authentication; a ServiceNow delivery adapter that adds a work note; mapping INC ↔ service; possibly INC state as a further acknowledgement source (R20 rejected paging/ITSM acks only because that intake was out of scope) | **Medium-high.** The work note is RootTrail's **first write to an external system**. Under Const III/VII it must be a policy-granted action type per service, use a credential limited to work notes, pass the policy engine, and be audited with classification `WRITE`. SC-005 ("zero write actions") must be restated for 002 as "zero *unapproved* writes". It also inherits the Const I question if the ServiceNow instance is SaaS-hosted (OI-R1). The threat model (T3, T10) needs a delta review for 002 |
+| **Feature 002: ServiceNow INC intake + RCA work note** (before pilot week 13) | INC intake: `investigation.intake` normaliser into the common alert record (FR-002), extensible `source_type` (DM), webhook hardening (PO-D(h)). Work note: Chat Delivery SPI pattern / `RcaMessage` (platform-agnostic RCA rendering), `delivery` module, retry and status model (FR-023) | New INC normaliser and source authentication; a ServiceNow delivery adapter that adds a work note; mapping INC ↔ service; possibly INC state as a further acknowledgement source (R20 rejected paging/ITSM acks only because that intake was out of scope) | **Medium-high.** The work note is RootTrail's first write to an *investigated* (ITSM) system; in 001 the only write is the approved chat-message action type (FR-006: bot posts to configured channels, policy-checked, audited `WRITE` with `approved=true`). Under Const III/VII it must be a policy-granted action type per service, use a credential limited to work notes, pass the policy engine, and be audited with classification `WRITE`. SC-005 ("zero write actions") must be restated for 002 as "zero *unapproved* writes". It also inherits the Const I question if the ServiceNow instance is SaaS-hosted (OI-R1). The threat model (T3, T10) needs a delta review for 002 |
 | **Report**: ServiceNow (ESP) analytics: INC, PRB, requests, backlog, MTTR, run rate, quarter-over-quarter; reliability scorecard with AI narratives | `knowledge.kpi` (KPI SQL, monthly `kpi_snapshot`); Connector SPI pattern for a read-only ITSM source; `app` REST + UI | New read-only ServiceNow connector (bulk sync rather than per-investigation query); new ITSM tables and snapshots; scorecard UI; narratives via a new `llm` role (e.g. a `summarizer`-style role constrained to cited aggregates) | Medium. Bulk analytics on the single Postgres may need its own schema or a read replica. The SPI is shaped for per-investigation evidence queries, not sync jobs |
 | **Performance**: continuous profiling and memory/core-dump RCA (Java, .NET, Go, Python, Node, native) | Connector SPI (new capabilities, e.g. profiles); pipeline phases (specialist roles); redaction pipeline | New `Capability` values and `ConnectorQuery` types (a change to the **sealed** SPI types, i.e. a versioned SPI release); dump capture, storage and analysers; PRD requires "encrypted, short-lived dump storage" | **High.** Dumps are large binaries containing raw memory (secrets, PII). They don't fit "Postgres is the only datastore" (Plan) or the text-oriented redaction pipeline. Needs a new storage class, an isolated analysis sandbox and a new threat model |
 | **Resolve**: progressive autonomy (per-service, per-action levels), write actions under approval, auto-generated fix PRs, sandbox fix verification | `safety.policy` already sits in the path of every intent and records `POLICY_DECISION`; audit classification already has `WRITE`; Mattermost interactive buttons (approval UX); kill switch and budgets apply to every call; plan-then-execute pipeline (actions would come only from a validated structured plan, Const VII) | New `ActionPlan` schema and action tools; per-service / per-action autonomy policy as versioned code (Const III); separate write credentials, used only after an allow decision; approval workflow; sandbox environment; "unapproved actions" KPI becomes a live control | **High.** Removes the strongest structural control ("no write capability exists", R2), so T1, T3, T4 and T10 must be re-assessed. The MVP's user-bound, single-use callback signatures (PO-D(f)) are a sound base for approval buttons, but approving a write may still warrant step-up authentication in the web UI. Needs a constitution-compliant policy engine, security partner review and accuracy evidence per action type |
-| **Learn**: self-improving memory | `knowledge.memory` (`incident_memory_entry` with provenance, embeddings, comparability check via cited evidence), `knowledge.grading`, import | Add playbooks and detectors as new memory artefact types with provenance; promotion only through the benchmark gate (Const V) | Low-medium. Memory is kept indefinitely (retention decision, 9.6 item 4); poisoning through wrong grades, mitigated by user-bound callbacks and per-service grading rights (PO-D(f)(g)) |
+| **Learn**: self-improving memory | `knowledge.memory` (`incident_memory_entry` with provenance, embeddings, comparability check via cited evidence), `knowledge.grading`, import; the **memory promotion gate** already in the MVP (FR-042, §5.5): `PENDING` → scheduled `MEMORY_PROMOTION` benchmark run → `ACTIVE`/`REJECTED`, with waivers | Add playbooks and detectors as new memory artefact types with provenance, reusing the same batch/benchmark/waiver gate (a new artefact type adds its own replay metrics) (Const V) | Low-medium. Memory is kept indefinitely (retention decision, 9.6 item 4); poisoning through wrong grades, mitigated by user-bound callbacks and per-service grading rights (PO-D(f)(g)) |
 | **Learn**: routing (specialists, tools, models per alert kind) | `llm` routing profiles and `per-service-overrides`; `model_routing_version` pinned per run; R1 phase boundaries as plug points for specialists | Learned routing rules become versioned config promoted via `benchmark_run` | Low. Already configuration-driven and benchmark-pinned |
 | **Learn**: incident flight simulator, chaos-generated incidents, workflow/prompt evolution, fine-tuned private models | `eval/` harness with fixture connectors (`testFixtures`), `benchmark_case` (`REPLAYABLE` vs `LABEL_ONLY`), synthetic cases; prompts are versioned files; the shared vLLM platform (platform team) can serve our own fine-tuned weights behind a RootTrail profile | Larger replayable corpus (capture evidence from shadow runs, Plan risk 3); chaos injection outside production; training pipeline on graded history | Medium. Many imported cases start `LABEL_ONLY`; a training data pipeline is a new data use of 1-year-retained content |
 | **Govern**: agent control plane (policy as code, budgets, kill switch, audit, OTel tracing of every step) | The whole `safety` module (`policy`, `budget`, `killswitch`, `trace`), OTel instrumentation, audit API | Extract `safety` capabilities into a shared service usable by many agents and teams; multi-tenant policy and RBAC; external audit anchoring | Medium. Today these are in-process decorators of one monolith. Serving other agents means network APIs and machine identities (OI-S15); the per-service access model (PO-D(g)) is a starting point for tenancy |
@@ -1160,8 +1197,9 @@ as an alert source and writes the RCA to the incident as a work note. The table 
   `model_routing_version`.
 - **MCP-defined tool surface** published at `/mcp` (R18). Other in-boundary agents can already use
   RootTrail's tools under the same policy.
-- **Provenance-tracked memory and a benchmark gate** (Const IV, V; R17). Every learning-loop
-  extension has a place to record provenance and a gate to pass.
+- **Provenance-tracked memory and a benchmark gate** (Const IV, V; R17, R22). Every learning-loop
+  extension has a place to record provenance and a gate to pass; incident memory already passes
+  through the batch promotion gate (FR-042), the template for later learned artefacts.
 - **Audit model already distinguishes `READ`/`WRITE`/`BLOCKED`** and the KPI already counts
   unapproved actions, so Resolve adds measurements without schema redesign.
 - **Modular monolith with ArchUnit-enforced boundaries** (R21): `safety`, `knowledge` or `delivery`
@@ -1217,6 +1255,7 @@ the research item is the record.
 | D16 | Database provisioning | PostgreSQL + pgvector as a CloudNativePG cluster in the RootTrail namespace (HA, scheduled backups retained 35 days, CNPG-managed roles) | — (product-owner decision; the sources record no alternatives) | Operator-managed HA, backups and roles inside the boundary | ADR-010, ADR-013; plan P1, P4, P5; R9, R16 |
 | D17 | Unverifiable RCAs | Verifier budget reserved before GATHER; if VERIFY is still skipped (kill switch, hard deadline) the RCA is labelled "UNVERIFIED - partial", confidence capped, excluded from accuracy KPIs; kill-switch cases stay UI-only (`HALTED`) | Suppressing the RCA (loses leads the engineer needs); posting it unlabelled (violates Principle II) | Keeps Principle II honest while still delivering partial results | ADR-014; Constitution II v1.1.0; FR-037; R1, R5, R19 |
 | D18 | Intake and callback hardening | Fail-closed kill switch; source allow-list + per-replica rate limit (shared limit before scale-out, FU-1) + token; per-service hourly cap with `CAPPED` status; user-bound single-use callbacks | — (product-owner decision for the MVP) | Limits abuse, replay and cost blow-ups; makes a database partition unable to hide a kill-switch activation | ADR-015 to ADR-018; FR-038 to FR-041; R4, R11, R13, R14 |
+| D19 | Incident-memory promotion | Batch promotion gate: new and changed entries are `PENDING`; a scheduled `MEMORY_PROMOTION` replay-benchmark run (default daily, paired baseline/candidate, leave-one-out) promotes the batch to `ACTIVE` only without regression or with a tech-lead and product-lead waiver; else `REJECTED` with a report; retrieval reads `ACTIVE` only | No gate, relying on the evidence comparability check (violates Const V); a benchmark run per entry (cost); gating memory only with software releases (weeks of lag); manual review per entry (not measured); promote first and roll back on regression (un-gated content already used) | Meets Const V ("learned artifacts reach production only through the benchmark gate") at the cost of up to about one cycle of lag for similar-incident leads, accepted by the product owner | ADR-019; FR-042; R22; plan P9 |
 
 ---
 
@@ -1231,7 +1270,7 @@ confirmation at review. Where the plan does not state a mitigation, the mitigati
 |---|---|---|---|---|
 | 1 | **Benchmark fixture retention.** Redacted benchmark cases, which are derived assets like memory, are kept beyond 1 year | Possible conflict with records policy | Security and risk partner (with the product lead) | Confirm with the security and risk partner (plan). *(Proposed:)* decide at week-1 sign-off together with the final audit retention |
 | 2 | **KPI history beyond 1 year** relies on monthly `kpi_snapshot` aggregates because grades are purged | Per-incident KPI drill-down is lost after 1 year | Reliability lead | Snapshots are computed monthly and before every purge (R16, R20). *(Proposed:)* agree that aggregate-only history is acceptable for gate reporting |
-| 3 | **Historical telemetry for replay.** Imported incidents are replayable only if pilot teams export evidence snapshots, and source telemetry is often past its own retention | Many `LABEL_ONLY` cases; weaker benchmark gate | AI engineers, with pilot-service champions | Expect `LABEL_ONLY` cases at first; consider capturing evidence from shadow-mode runs (plan); graded investigations can become benchmark cases (`origin=GRADED_INVESTIGATION`) |
+| 3 | **Historical telemetry for replay.** Imported incidents are replayable only if pilot teams export evidence snapshots, and source telemetry is often past its own retention | Many `LABEL_ONLY` cases; weaker benchmark gate | AI engineers, with pilot-service champions | Expect `LABEL_ONLY` cases at first; graded shadow-mode investigations become `REPLAYABLE` benchmark cases (`origin=GRADED_INVESTIGATION`) from their stored evidence (R17, task T175a) |
 | 4 | **Cross-service alert storms (SC-009).** Correlation is per service, so a storm across services produces one investigation per service | SC-009 may be missed for multi-service storms; higher cost | Tech lead / architect | Tracked as a risk against SC-009 (R4). Topology correlation is deferred until a dependency map exists. *(Proposed:)* measure the storm ratio during shadow mode |
 | 5 | **Model capacity and choice (platform dependency).** vLLM is owned and run by the platform team as a shared service (plan P2), so the 10-minute target depends on its throughput and RootTrail's per-role quotas for about 10 concurrent investigations; GPU sizing is the platform team's. The model per role is chosen on the benchmark in the foundation phase | SC-001 at risk; queueing delays; contention with other tenants | Platform team (capacity, quotas), AI engineers (selection) | Per-role routing allows small models for planning (R7); budgets, the reserves and the concurrency cap bound the impact. *(Proposed:)* agree quotas and load-test with the chosen models before shadow mode |
 | 6 | **Mattermost prerequisites.** Bot account, channel membership and `AllowedUntrustedInternalConnections` need Mattermost admin changes. User ↔ SSO mapping assumes matching usernames or emails | Delivery or grading fails; grades attributed to the wrong person | Platform/SRE engineers, with the Mattermost administrators | Covered by onboarding prerequisites (spec Assumptions). `Permanent` delivery errors are visible on the investigation (FR-023). *(Proposed:)* verify the identity mapping for pilot users during foundation |
@@ -1240,14 +1279,15 @@ confirmation at review. Where the plan does not state a mitigation, the mitigati
 | 9 | **ServiceNow follow-on (feature 002) before pilot week 13.** The PRD's assist phase posts RCAs to ServiceNow tickets; 001 has no ServiceNow integration. 002 (INC read as an alert source, RCA as a work note, read-only otherwise) is targeted before week 13 | Teams working in ServiceNow do not see RCAs there until 002 lands | Product lead, with the tech lead | 002 builds on 001's alert-intake normaliser (FR-002) and delivery SPI pattern, which 001 keeps stable; the work note is the first write action and needs a policy grant and security review (plan P6) |
 | 10 | **Callback UX — DECIDED (product owner, 2026-12-09), closed.** Anti-replay makes Acknowledge and Useful/Not useful two clicks (button, then an ephemeral Confirm bound to the clicking user) | Slightly more friction; acknowledgement time is the Confirm press | Product lead | Accepted as designed (spec clarification 2026-12-09, FR-039; plan risk 10 closed). Grading rate (SC-008) is still watched in shadow mode |
 | 11 | **Owning-group data.** Per-service access control needs each pilot service's SSO groups and a group claim in tokens | Onboarding blocked or engineers locked out of their service | Platform/SRE engineers, with the IdP administrators | `owning_groups` is required at onboarding (FR-040); verify group claims for pilot users during foundation |
-| 12 | **Encryption at rest and TLS in transit (security open item S2).** Not yet decided: TLS on every in-cluster hop (Ingress → app, app → Postgres, app → platform vLLM, connectors, Mattermost, OTel) or a mesh; encryption at rest for the CNPG volumes and backup store; key ownership and rotation | Security sign-off blocked until decided | Security and risk partner, with the platform team | *(Proposed:)* CNPG's built-in TLS for Postgres, TLS on both Ingresses, encrypted storage class and backup bucket; decide at week-1 sign-off (plan risk 12) |
+| 12 | **Encryption at rest and TLS in transit (security open item S2).** Not yet decided: TLS on every in-cluster hop (Ingress → app, app → Postgres, app → platform vLLM, connectors, Mattermost, OTel) or a mesh; encryption at rest for the CNPG volumes and backup store; key ownership and rotation | Security sign-off blocked until decided | Security and risk partner, with the platform team | *(Proposed:)* CNPG's built-in TLS for Postgres, TLS on both Ingresses, encrypted storage class and backup bucket; decide at week-1 sign-off (plan risk 12); placeholder task T190a implements the decision |
+| 13 | **Similar-incident lag — DECIDED (product owner, 2026-12-09, plan P9).** New memory is retrieved only after the next promotion run (default daily); a regressing batch stays out until a waiver | Leads for a recurrence within a day of its first grade are missing | AI engineers (tech lead and product lead for waivers) | Accepted as designed (FR-042, §5.5); trigger the promotion by hand after the historical import; watch rejected batches in shadow mode |
 
 ---
 
 **Decided defaults (product owner, 2026-12-09).** Accepted as configurable defaults, tuned in shadow
 mode: 20 started investigations per service per hour; 10 webhook requests/s per alert source (burst
 50); confidence cap 0.49 for "UNVERIFIED - partial" RCAs; kill-switch fail-closed staleness 6 s;
-verifier reserve 90 s + 12k tokens (plan "Decided defaults"; data-model "Deployment configuration
+verifier reserve 90 s + 12k tokens; memory promotion daily with regression tolerance 0.0 (plan "Decided defaults"; data-model "Deployment configuration
 defaults").
 
 **Tracked follow-ups (decided, not risks).**
@@ -1263,7 +1303,7 @@ defaults").
 | Term | Meaning |
 |---|---|
 | A2A | Agent-to-Agent protocol for federation between agents. Required by Principle VI for federation; not used in this feature |
-| Acknowledgement (first human) | The earliest of an Alertmanager silence covering the alert, the Mattermost **Acknowledge** button, or a human action on the investigation in RootTrail (FR-036) |
+| Acknowledgement (first human) | As defined canonically in FR-036: the earliest of an Alertmanager silence covering the alert, the Mattermost **Acknowledge** button, or a human action on the investigation in RootTrail |
 | ADR | Architecture Decision Record |
 | Alert group | Alerts for one service correlated into one investigation within the correlation window |
 | ArchUnit | Java library for testing architecture rules (package dependencies, cycles) as unit tests |
@@ -1284,7 +1324,9 @@ defaults").
 | RCA | Root-cause analysis: the ranked, evidence-cited hypotheses (or insufficient evidence) for an investigation |
 | Report reserve | Wall-clock and token budget (45 s, 8k) held back so a partial RCA is always produced |
 | Verifier reserve | Budget (default 90 s, 12k tokens) taken out before evidence gathering so one VERIFY pass can always run (FR-037) |
-| UNVERIFIED - partial | Label on an RCA whose verification was skipped (kill switch, hard deadline): confidence capped, excluded from accuracy KPIs (FR-037) |
+| UNVERIFIED - partial | Label on an RCA whose verification was skipped (kill switch, hard deadline): confidence capped, excluded from accuracy KPIs (FR-037). Shown wherever the RCA appears: always in the web UI, and in Mattermost when posted (kill-switch `HALTED` RCAs are never posted) |
+| "Partial" (disambiguation) | Three different things: **partially correct**, a resolver grade (`PARTIALLY_CORRECT`, FR-028); **partial (budget)**, outcome `PARTIAL_BUDGET` when a budget limit stopped gathering (FR-016; verification still ran, counts for accuracy); **UNVERIFIED - partial**, the label above (FR-037). A budget-partial RCA can additionally be UNVERIFIED - partial if the hard deadline then prevented VERIFY |
+| Memory promotion | Batch gate that moves `PENDING` incident memory entries to `ACTIVE` (retrievable) only after a non-regressing scheduled replay-benchmark run or a recorded waiver (FR-042, §5.5) |
 | CNPG | CloudNativePG: the Kubernetes operator that runs RootTrail's PostgreSQL cluster |
 | Auditor | Read-all role for security reviewers, without change rights (FR-040) |
 | Shadow mode | Posting mode where RCAs go only to a private Mattermost channel for the RootTrail team and champions |
@@ -1296,15 +1338,15 @@ defaults").
 
 | HLD section | Functional requirements | Success criteria |
 |---|---|---|
-| 1 Purpose and scope | FR-001 to FR-041 (scope summary) | SC-001 to SC-005 (pilot targets) |
+| 1 Purpose and scope | FR-001 to FR-042 (scope summary) | SC-001 to SC-005 (pilot targets) |
 | 2 Principles | FR-006, FR-008, FR-009, FR-019 | SC-005, SC-007 |
 | 3 System context | FR-001, FR-005, FR-019, FR-020, FR-027, FR-036 | — |
 | 4 Architecture overview | FR-002, FR-005, FR-020 | — |
-| 4.5 `eval/` | FR-033 (benchmark seeding) | SC-003 (measurement) |
-| 5 Lifecycle and data flow | FR-003, FR-004, FR-007 to FR-018, FR-020 to FR-023, FR-028 to FR-030, FR-032, FR-036 | SC-001, SC-002, SC-006, SC-009 |
+| 4.5 `eval/` | FR-033 (benchmark seeding), FR-042 (memory promotion suite) | SC-003 (measurement) |
+| 5 Lifecycle and data flow | FR-003, FR-004, FR-007 to FR-018, FR-020 to FR-023, FR-028 to FR-030, FR-032, FR-036, FR-042 (5.5) | SC-001, SC-002, SC-006, SC-009 |
 | 5.3 Budgets and kill switch | FR-016, FR-017, FR-018, FR-037, FR-038 | SC-003, SC-010 |
-| 6 Data architecture | FR-007, FR-025, FR-026, FR-030, FR-032, FR-033, FR-035, FR-036 | SC-007, SC-010, SC-011, SC-012 |
+| 6 Data architecture | FR-007, FR-025, FR-026, FR-030, FR-032, FR-033, FR-035, FR-036, FR-042 | SC-007, SC-010, SC-011, SC-012 |
 | 7 Interfaces | FR-001, FR-002, FR-005, FR-006, FR-020 to FR-025, FR-027, FR-028, FR-031, FR-033, FR-034, FR-036, FR-039 to FR-041 | SC-005, SC-006 |
 | 8 Deployment and operations | FR-017, FR-019, FR-027 | SC-001 |
-| 12 Decisions | FR-004, FR-008, FR-016, FR-017, FR-019, FR-020, FR-026, FR-035, FR-036 | SC-002, SC-009, SC-011 |
+| 12 Decisions | FR-004, FR-008, FR-016, FR-017, FR-019, FR-020, FR-026, FR-035, FR-036, FR-042 | SC-002, SC-009, SC-011 |
 | 13 Risks | FR-020, FR-026, FR-033, FR-036 | SC-001, SC-002, SC-009 |

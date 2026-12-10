@@ -1,0 +1,24 @@
+# RootTrail local dev stack - Alertmanager
+# Every alert goes to the (future) RootTrail intake on the host. Until RootTrail runs on
+# http://localhost:8080 the deliveries fail ("connection refused") - that is expected.
+# The bearer token is written from ALERTMANAGER_INTAKE_TOKEN (.env) to /tmp/intake-token
+# by the container entrypoint in compose.yaml.
+route:
+  receiver: roottrail-intake
+  group_by: ["alertname", "service"]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 1h
+
+receivers:
+  - name: roottrail-intake
+    webhook_configs:
+      # Path from specs/001-investigate-mvp/contracts/openapi.yaml; ?source= is required
+      # (selects roottrail.alert-sources.<name>).
+      - url: "http://host.docker.internal:8080/api/v1/intake/alertmanager?source=local-alertmanager"
+        send_resolved: true
+        max_alerts: 0
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /tmp/intake-token

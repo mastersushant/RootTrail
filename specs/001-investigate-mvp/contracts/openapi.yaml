@@ -11,7 +11,8 @@ info:
       State-changing calls also need the `X-XSRF-TOKEN` header.
     - `webhookToken`: per alert source bearer token (intake only), plus a per-source network
       allow-list (403) and rate limit (429) (FR-041, research R4). Failed authentication and
-      non-allow-listed callers are audited as CALLBACK_REJECTED.
+      non-allow-listed callers are audited as WEBHOOK_AUTH_REJECTED (Mattermost callback failures
+      are CALLBACK_REJECTED).
     - `mattermostContext`: HMAC-signed `context` inside Mattermost callbacks; state-changing
       callbacks are bound to the Mattermost user and carry a single-use nonce (FR-039, research R13).
     - `/mcp` (not part of this document, contracts/mcp-tools.md): OIDC bearer access token with the
@@ -47,7 +48,7 @@ paths:
     post:
       tags: [intake]
       summary: Receive an Alertmanager webhook (FR-001)
-      description: Alertmanager webhook_config payload, version "4". Returns 202 once alerts are recorded; investigation starts asynchronously. A re-fire with a known alert key updates the existing alert (notificationCount, last-seen time, status) instead of creating a new one (research R4). Authentication failures return 401 and are audited as CALLBACK_REJECTED.
+      description: Alertmanager webhook_config payload, version "4". Returns 202 once alerts are recorded; investigation starts asynchronously. A re-fire with a known alert key updates the existing alert (notificationCount, last-seen time, status) instead of creating a new one and never opens a second investigation (research R4). Authentication failures (401) and callers outside the allow-list (403) are audited as WEBHOOK_AUTH_REJECTED.
       security: [{ webhookToken: [] }]
       parameters:
         - $ref: '#/components/parameters/SourceInstance'
@@ -67,7 +68,7 @@ paths:
     post:
       tags: [intake]
       summary: Receive a Grafana unified alerting webhook (FR-001)
-      description: Same deduplication and authentication-failure auditing (CALLBACK_REJECTED) as the Alertmanager intake.
+      description: Same deduplication and authentication-failure auditing (WEBHOOK_AUTH_REJECTED) as the Alertmanager intake.
       security: [{ webhookToken: [] }]
       parameters:
         - $ref: '#/components/parameters/SourceInstance'
@@ -190,6 +191,7 @@ paths:
     post:
       tags: [investigations]
       summary: Operator-triggered re-delivery of the RCA (FR-023)
+      description: Counts as a ROOTTRAIL_ACTION human acknowledgement of the investigation (FR-036).
       parameters: [ { $ref: '#/components/parameters/Id' } ]
       responses:
         '202': { description: Queued }
@@ -391,6 +393,94 @@ paths:
         '200':
           content: { application/json: { schema: { $ref: '#/components/schemas/ImportRun' } } }
           description: OK
+
+  /api/v1/admin/memory-batches:
+    get:
+      tags: [imports]
+      summary: Incident memory promotion batches and their benchmark results (FR-042, research R22) - OPERATOR, AUDITOR
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [OPEN, EVALUATING, PROMOTED, REJECTED] } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/MemoryPromotionBatch' } }
+                  nextCursor: { type: [string, 'null'] }
+          description: OK
+  /api/v1/admin/memory-batches/{id}:
+    get:
+      tags: [imports]
+      parameters: [ { $ref: '#/components/parameters/Id' } ]
+      responses:
+        '200':
+          content: { application/json: { schema: { $ref: '#/components/schemas/MemoryPromotionBatch' } } }
+          description: OK
+  /api/v1/admin/memory-batches/{id}/waiver-approvals:
+    post:
+      tags: [imports]
+      summary: Approve a waiver for a REJECTED batch (FR-042, Principle IV) - member of a configured approver group
+      description: The caller's own SSO identity is recorded as the approval (no approver names are accepted from the request). The caller must belong to one of roottrail.benchmark.waiver.approver-groups (tech lead, product lead). The batch is PROMOTED once both groups have approved, by two different users; the decision, with every approval, is audited as MEMORY_PROMOTION_DECIDED.
+      parameters: [ { $ref: '#/components/parameters/Id' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 2000 }
+      responses:
+        '200':
+          content: { application/json: { schema: { $ref: '#/components/schemas/MemoryPromotionBatch' } } }
+          description: Approval recorded; batch PROMOTED when both approver groups have approved
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+
+  /api/v1/admin/benchmark-runs:
+    get:
+      tags: [imports]
+      summary: Replay-benchmark runs and reports per release (Principle IV, research R17) - OPERATOR, AUDITOR
+      parameters:
+        - { name: suite, in: query, schema: { type: string, enum: [SYNTHETIC, PILOT, MEMORY_PROMOTION] } }
+        - { name: releaseVersion, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/BenchmarkRun' } }
+                  nextCursor: { type: [string, 'null'] }
+          description: OK
+  /api/v1/admin/benchmark-runs/{id}/waiver-approvals:
+    post:
+      tags: [imports]
+      summary: Approve a waiver for a regressing release-gate run (Principle IV) - member of a configured approver group
+      description: Same approval rules as memory-batch waivers; gateStatus becomes WAIVED once both approver groups have approved, by two different users.
+      parameters: [ { $ref: '#/components/parameters/Id' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 2000 }
+      responses:
+        '200':
+          content: { application/json: { schema: { $ref: '#/components/schemas/BenchmarkRun' } } }
+          description: Approval recorded
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
 
   /api/v1/integrations/mattermost/actions:
     post:
@@ -672,15 +762,18 @@ components:
         actualCategory: { type: string, enum: [DEPLOY, CONFIG, CAPACITY, DEPENDENCY, INFRASTRUCTURE, DATA, CODE, OTHER] }
         usefulness: { type: string, enum: [USEFUL, NOT_USEFUL] }
     Grade:
-      allOf:
-        - $ref: '#/components/schemas/GradeRequest'
-        - type: object
-          properties:
-            id: { type: string, format: uuid }
-            grader: { type: string }
-            channel: { type: string, enum: [MATTERMOST, WEB] }
-            createdAt: { type: string, format: date-time }
-            supersedes: { type: [string, 'null'], format: uuid }
+      description: A grade history row. Usefulness-only rows (Mattermost Useful/Not useful) have a null verdict (data-model Grade).
+      type: object
+      properties:
+        verdict: { type: [string, 'null'], enum: [CORRECT, PARTIALLY_CORRECT, WRONG, null] }
+        actualRootCause: { type: [string, 'null'], maxLength: 4000 }
+        actualCategory: { type: [string, 'null'], enum: [DEPLOY, CONFIG, CAPACITY, DEPENDENCY, INFRASTRUCTURE, DATA, CODE, OTHER, null] }
+        usefulness: { type: [string, 'null'], enum: [USEFUL, NOT_USEFUL, null] }
+        id: { type: string, format: uuid }
+        grader: { type: string }
+        channel: { type: string, enum: [MATTERMOST, WEB] }
+        createdAt: { type: string, format: date-time }
+        supersedes: { type: [string, 'null'], format: uuid }
     KpiSet:
       type: object
       properties:
@@ -747,8 +840,8 @@ components:
           type: object
           required: [maxTokens, maxToolCalls]
           properties:
-            wallClockSeconds: { type: integer, default: 480, minimum: 60, maximum: 900 }
-            maxTokens: { type: integer, minimum: 1 }
+            wallClockSeconds: { type: integer, default: 480, minimum: 180, maximum: 900, description: 'Also at least the verifier + report reserve seconds + 45 (data-model Service.budget_wall_clock_s)' }
+            maxTokens: { type: integer, minimum: 30000, description: 'At least the verifier + report reserve tokens + 10,000 (30,000 with default reserves; validated against the configured reserves, data-model Service.budget_max_tokens)' }
             maxToolCalls: { type: integer, minimum: 1 }
             maxRounds: { type: integer, default: 3, minimum: 1, maximum: 5 }
         correlationWindowSeconds: { type: integer, default: 600 }
@@ -778,19 +871,61 @@ components:
             Open string (new values may be added without a version bump). Values defined in
             data-model.md (AuditEvent): SERVICE_CREATED, SERVICE_UPDATED, POSTING_MODE_CHANGED,
             KILL_SWITCH_ACTIVATED, KILL_SWITCH_RELEASED, IMPORT_RUN, RETENTION_PURGE, EXTERNAL_CALL,
-            EXTERNAL_CALL_BLOCKED, GRADE_RECORDED, GRADE_CHANGED, CALLBACK_REJECTED, LOGIN.
+            EXTERNAL_CALL_BLOCKED, GRADE_RECORDED, GRADE_CHANGED, CALLBACK_REJECTED (Mattermost
+            callback), WEBHOOK_AUTH_REJECTED (intake token or allow-list failure),
+            MEMORY_PROMOTION_DECIDED, LOGIN.
         targetType: { type: string }
         targetId: { type: string }
         investigationId: { type: [string, 'null'], format: uuid }
         classification: { type: [string, 'null'], enum: [READ, WRITE, BLOCKED, null] }
+        approved: { type: [boolean, 'null'], description: 'For WRITE only: true for the approved chat-message action type (FR-006); false counts as an unapproved action' }
         before: { type: [object, 'null'] }
         after: { type: [object, 'null'] }
+    Waiver:
+      type: [object, 'null']
+      properties:
+        reason: { type: string }
+        approvals: { type: array, items: { type: object, properties: { subject: { type: string }, group: { type: string }, at: { type: string, format: date-time } } } }
+    BenchmarkRun:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        suite: { type: string, enum: [SYNTHETIC, PILOT, MEMORY_PROMOTION] }
+        releaseVersion: { type: string }
+        modelRoutingVersion: { type: string }
+        startedAt: { type: string, format: date-time }
+        metrics: { type: object, additionalProperties: { type: number } }
+        baselineRunId: { type: [string, 'null'], format: uuid }
+        regression: { type: boolean }
+        gateStatus: { type: string, enum: [PENDING, PASSED, FAILED, WAIVED] }
+        waiver: { $ref: '#/components/schemas/Waiver' }
+        publishedAt: { type: [string, 'null'], format: date-time }
+    MemoryPromotionBatch:
+      type: object
+      description: Batch promotion gate for incident memory (FR-042, data-model MemoryPromotionBatch). Metadata only, no memory content.
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [OPEN, EVALUATING, PROMOTED, REJECTED] }
+        openedAt: { type: string, format: date-time }
+        closedAt: { type: [string, 'null'], format: date-time }
+        entryCount: { type: integer }
+        benchmarkRunId: { type: [string, 'null'], format: uuid }
+        baselineRunId: { type: [string, 'null'], format: uuid }
+        regression: { type: [boolean, 'null'] }
+        report:
+          type: [object, 'null']
+          description: Per-metric baseline, candidate and delta (top1, top3, citationValidity, injectionPassRate)
+          additionalProperties: { type: object, properties: { baseline: { type: number }, candidate: { type: number }, delta: { type: number } } }
+        waiver: { $ref: '#/components/schemas/Waiver' }
+        decidedAt: { type: [string, 'null'], format: date-time }
+        decidedBy: { type: [string, 'null'] }
     ImportRun:
       type: object
       properties:
         id: { type: string, format: uuid }
         dryRun: { type: boolean }
         status: { type: string, enum: [VALIDATING, IMPORTING, COMPLETED, FAILED] }
+        promotionBatchId: { type: [string, 'null'], format: uuid, description: 'Batch holding the PENDING memory entries created by this run (FR-042)' }
         startedBy: { type: string }
         startedAt: { type: string, format: date-time }
         finishedAt: { type: [string, 'null'], format: date-time }

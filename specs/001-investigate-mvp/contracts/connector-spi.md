@@ -76,5 +76,20 @@ package `policy`) enforces scope, budget and kill switch around it; `TracingConn
 Packages of the `connectors` module: `prometheus`, `elasticsearch` (serves both `elasticsearch` and
 `opensearch` types), `kubernetes`, `git`, plus `fixture` in the `testFixtures` source set (test/eval
 only: serves recorded results for replay, R17; never on the production classpath). The
-`alertsource` package (read-only silences reader for acknowledgements) is not a `Connector` but uses
-the same read-only guard and is covered by contract cases C3, C4, C7 and C9.
+`alertsource` package (read-only silences reader for acknowledgements) is not an evidence `Connector`
+(it implements the `domain` port `SilenceSource`), but it calls an external system, so it is a
+connector for the constitution's contract-test rule and uses the same read-only guard. Its contract
+test (`SilencesReaderContractTest`, WireMock as Alertmanager and as Grafana's built-in Alertmanager)
+covers:
+
+| # | Applies | Silences reader case |
+|---|---|---|
+| C1 | yes | active and expired silences parsed into typed records with matchers, `startsAt`, `createdBy`, and the exact request as executed |
+| C2 | yes | `[]` → empty result, not an exception |
+| C3 | yes | 5xx / connection refused → `SourceUnavailable`; 4xx → `QueryInvalid` |
+| C4 | yes | timeout and cancellation (kill switch) → `SourceTimeout` within timeout + 1 s |
+| C5 | **N/A** | the Alertmanager v2 `GET /api/v2/silences` API (and Grafana's) has no paging parameters and returns the full list; the reader instead caps the list (C8) and the poller narrows by `filter` matchers |
+| C6 | **N/A** | no per-service scope: the reader only reads the configured alert-source instances (`roottrail.alert-sources.<name>`) |
+| C7 | yes | only the two `GET` paths above reach the wire; any other method/path → `ReadOnlyViolation` + `EXTERNAL_CALL_BLOCKED` |
+| C8 | yes | at most `maxResults` silences (default 1,000) per read, flagged `truncated` |
+| C9 | yes | no credentials, tokens or raw bodies in exceptions or logs |

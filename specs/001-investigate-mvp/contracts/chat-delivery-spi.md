@@ -94,5 +94,7 @@ unused, and the resolved SSO identity may grade this service (FR-040). Any failu
 expiry, user mismatch) or 409 (nonce already used), nothing is recorded, and a `CALLBACK_REJECTED`
 audit event (reason `SIGNATURE_INVALID`, `SIGNATURE_EXPIRED`, `USER_MISMATCH` or `NONCE_REUSED`;
 metadata only; data-model AuditEvent) is written. An opener with an invalid or expired signature is
-rejected and audited the same way. The callback URL must be reachable from Mattermost; Mattermost
+rejected and audited the same way. The nonce is created only when the state-changing step is issued
+to the clicking user (dialog opened or ephemeral **Confirm** sent); channel-post openers carry no
+nonce. (Intake webhook failures are audited separately as `WEBHOOK_AUTH_REJECTED`.) The callback URL must be reachable from Mattermost; Mattermost
 config `ServiceSettings.AllowedUntrustedInternalConnections` must include the RootTrail host.

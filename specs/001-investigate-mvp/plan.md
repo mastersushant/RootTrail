@@ -43,10 +43,12 @@ sessions), provisioned in-cluster by the CloudNativePG operator in the RootTrail
 cluster, scheduled backups, pgvector-enabled image; see Platform decisions). Weekly partitions for `trace_step`/`evidence_item` (1-year retention) and monthly partitions
 for `audit_event` (separate audit retention, default 7 years) (R16). No other datastore.
 
-**Testing**: JUnit 5, AssertJ, Testcontainers (PostgreSQL+pgvector, Elasticsearch, OpenSearch, k3s,
-Mattermost), WireMock, fabric8 mock server, ArchUnit (module and package boundaries, R21), jqwik
+**Testing**: JUnit 5, AssertJ, Testcontainers (PostgreSQL+pgvector, Elasticsearch, OpenSearch, k3s),
+WireMock (Prometheus, vLLM, Alertmanager silences and **Mattermost**: fast, no Docker; plus one
+optional Mattermost Testcontainer smoke test outside `check`), fabric8 mock server, ArchUnit (module and package boundaries, R21), jqwik
 (redaction property tests); connector contract test suite (contracts/connector-spi.md); safety
-test suite; Vitest + Testing Library and Playwright for UI; RCA evaluation harness in `eval/` (R17).
+test suite (Docker-based safety and integration tests run in `api` `check` in CI; no tag excludes
+them); Vitest + Testing Library and Playwright for UI; RCA evaluation harness in `eval/` (R17).
 
 **Target Platform**: Linux containers on our Kubernetes (cloud or on-prem, air-gap capable),
 deployed by Helm; dev on Windows 11 (pwsh, Docker Desktop + WSL 2 - Docker still to be installed).
@@ -70,7 +72,7 @@ per year worst case); ~10 UI screens; viewer population = engineers on pilot ser
 
 No `NEEDS CLARIFICATION` items remain: the spec clarifications (sessions 2026-12-08 and 2026-12-09)
 are resolved in the spec, and all technical unknowns are resolved in [research.md](./research.md)
-(R1-R21).
+(R1-R22).
 
 ## Constitution Check
 
@@ -83,28 +85,28 @@ verifier budget).
 | # | Gate | Pre-design | Post-design | How the design satisfies it |
 |---|---|---|---|---|
 | I | Runs inside our boundary; no runtime SaaS; self-hosted models via abstraction; assets in our stores | PASS | PASS | All components in our K8s; models served by the platform team's shared in-boundary vLLM service (RootTrail is a client); Mattermost and Alertmanager self-hosted; `llm` module is the only model path (R7, ArchUnit R21); egress NetworkPolicy + base-URL CIDR validation; memory/benchmark/audit in Postgres |
-| II | Every claim cites evidence; insufficient evidence first-class; confidence + adversarial verification | PASS | PASS | Citation IDs validated mechanically, uncited hypotheses dropped (R1, agent-structured-outputs); `INSUFFICIENT_EVIDENCE` outcome; VERIFY phase with distinct prompt/model route and a verifier budget reserved before GATHER (R1, R5); if VERIFY is still skipped (kill switch, hard deadline) the RCA is labelled "UNVERIFIED - partial", confidence capped, excluded from accuracy KPIs and benchmark accuracy (FR-037, II v1.1.0); calibrated confidence (R19) |
-| III | Read-only unless policy grants; autonomy per action/service; instant revocation; policy as code | PASS | PASS | No write tools exist; the `safety.policy` package validates every query intent against service scope; the acknowledgement poller only reads Alertmanager silences (`GET`, allow-listed, R20); scope and budgets are versioned config (Helm values + audited service config); kill switch revokes instantly (R11). No autonomy is granted in this feature |
-| IV | Replay benchmark scores every release; no regression without waiver; KPIs computable from stored data | PASS | PASS | `eval/` harness + synthetic CI suite + in-cluster pilot suite; baseline/waiver recorded in `benchmark_run` (R17); KPI SQL over stored data + monthly snapshots (R20); auto-triage now computable from stored acknowledgement time and source per alert (FR-036) |
-| V | Outcomes, grades, corrections, postmortems captured; provenance; comparability check | PASS | PASS | Grades → `incident_memory_entry` (provenance, source_ref); one-time import (R6); memory leads must be supported by current evidence (R8); learned artifacts limited to memory entries in MVP |
+| II | Every claim cites evidence; insufficient evidence first-class; confidence + adversarial verification | PASS | PASS | Citation IDs validated mechanically, uncited hypotheses dropped (R1, agent-structured-outputs); `INSUFFICIENT_EVIDENCE` outcome; VERIFY phase with distinct prompt/model route and a verifier budget reserved before GATHER (R1, R5); a refuted leader triggers one bounded re-verification of the new leader, and rank 1 of a VERIFIED RCA is always `supported`/`weakened`, else `INSUFFICIENT_EVIDENCE` (R1 "Refuted leader"); if VERIFY is still skipped (kill switch, hard deadline) the RCA is labelled "UNVERIFIED - partial", confidence capped, excluded from accuracy KPIs and benchmark accuracy (FR-037, II v1.1.0); calibrated confidence (R19) |
+| III | Read-only unless policy grants; autonomy per action/service; instant revocation; policy as code | PASS | PASS | No write tools exist for investigated systems; the only write action type is the bot's chat messages to a service's configured channels (FR-006), granted per service by onboarding and posting mode, checked by a `safety.policy` Mattermost allow-list guard and audited as `EXTERNAL_CALL` `WRITE` with `approved=true` (any other write counts as an unapproved action); the `safety.policy` package validates every query intent against service scope; the acknowledgement poller only reads Alertmanager silences (`GET`, allow-listed, R20); scope and budgets are versioned config (Helm values + audited service config); kill switch revokes instantly (R11). No autonomy is granted in this feature |
+| IV | Replay benchmark scores every release; no regression without waiver; KPIs computable from stored data | PASS | PASS | `eval/` harness + synthetic CI suite + in-cluster pilot suite; baseline/waiver recorded in `benchmark_run` (R17), waiver file `eval/baselines/waivers/` for the CI synthetic suite (CODEOWNERS: tech lead and product lead); **release gate**: every release candidate runs the pilot suite (our own past incidents) before promotion to the pilot environment, blocked on regression unless `benchmark_run.waiver` holds authenticated approvals from the configured tech-lead and product-lead groups, and the report is published per release (`/admin/benchmark-runs`, R17); KPI SQL over stored data + monthly snapshots (R20); auto-triage now computable from stored acknowledgement time and source per alert (FR-036) |
+| V | Outcomes, grades, corrections, postmortems captured; provenance; learned artifacts reach production only through the benchmark gate; comparability check | PASS | PASS | Every investigation outcome → `incident_memory_entry` (`INVESTIGATION_OUTCOME`), grades and corrections → `GRADED_INVESTIGATION` entries superseding it (provenance, source_ref) (FR-032); one-time import (R6); **batch promotion gate** (FR-042, R22, P9): new entries are `PENDING` and not retrieved; a scheduled `MEMORY_PROMOTION` replay-benchmark run (default daily) promotes the batch to `ACTIVE` only without regression or with a recorded waiver, else `REJECTED` with a report; retrieval reads `ACTIVE` only; memory leads must be supported by current evidence (R8); learned artifacts limited to memory entries in MVP |
 | VI | OTel for own telemetry; MCP for agent tools; A2A for federation; pluggable connectors | PASS (with justified deviation) | PASS (with justified deviation) | OTel via Micrometer bridge (R10); connector SPI (`connectors.spi`, isolated by ArchUnit) + chat-delivery SPI + alert-intake normaliser; tools published over MCP but invoked in-process internally (see Complexity Tracking #1); A2A not applicable (no federation in this feature) |
 | VII | Read-only creds + policy; untrusted input isolation; redaction tested; immutable full audit; kill switch; budgets | PASS | PASS | All in the `safety` module, one tested package each: read-only RBAC/tokens + wire-level allow-list guard (connector-spi C7); plan-then-execute isolation + delimited data channel (R2); single redaction choke point with tests (R3); append-only hash-chained `trace_step` + `audit_event`, audit events retained 7 years by default (R10, R16, FR-035); kill switch via LISTEN/NOTIFY < 10 s, failing closed when its state cannot be confirmed (R11, FR-038); reserve-then-settle in-memory budget ledger checkpointed to the investigation row (R5); user-bound single-use Mattermost callbacks (R13, FR-039); per-service access control with a read-all auditor role (R14, FR-040); webhook allow-list, rate limit and per-service hourly cap (R4, FR-041) |
-| ES-Stack | Java 21, Spring Boot 3, Spring AI; TS strict/React/Vite; Postgres+pgvector with versioned migrations; Gradle KTS wrapper + version catalog; pnpm workspace + lockfile; Helm with probes, limits, least-privilege RBAC; model per task via config | PASS | PASS | As fixed; Flyway (R9) in a Helm pre-install/pre-upgrade Job under a dedicated migration DB role, runtime role without DDL; `ui/` is a pnpm workspace; chart includes probes, limits, read-only ServiceAccount, NetworkPolicy |
-| ES-Testing | Connector contract tests; Testcontainers; eval harness for RCA changes; safety tests every change; regression tests | PASS | PASS | Contract suite C1-C9 (`connectors` test fixtures); Testcontainers for all infra; `eval` in CI; safety suite (per `safety` package) and ArchUnit boundary rules in the `api` `check` task (quickstart §3) |
+| ES-Stack | Java 21, Spring Boot 3, Spring AI; TS strict/React/Vite; Postgres+pgvector with versioned migrations; Gradle KTS wrapper + version catalog; pnpm workspace + lockfile; Helm with probes, limits, least-privilege RBAC; model per task via config | PASS | PASS | As fixed; Flyway (R9) in a Helm pre-install/pre-upgrade Job under a dedicated migration DB role, runtime role without DDL; `ui/` is a pnpm workspace; chart includes probes, limits, read-only ServiceAccount, NetworkPolicy; the migrate, import, eval, release-gate, memory-promotion, retention and sampled-audit Jobs also carry resource requests/limits, a non-root securityContext and their own least-privilege ServiceAccount (no Kubernetes API rights, `automountServiceAccountToken: false`, only the Secrets they need) |
+| ES-Testing | Connector contract tests; Testcontainers; eval harness for RCA changes; safety tests every change; regression tests | PASS | PASS | Contract suite C1-C9 (`connectors` test fixtures), incl. the Alertmanager silences reader (C5/C6 N/A, connector-spi.md); Testcontainers for all infra (Docker-based safety tests run in CI `check`, never skipped by a tag); `eval` in CI; safety suite (per `safety` package) and ArchUnit boundary rules in the `api` `check` task (quickstart §3) |
 | ES-Quality | Versioned, documented public interfaces; structured logs w/o secrets; static analysis; justified modules/deps | PASS | PASS | `/api/v1` OpenAPI, Connector SPI v1, Chat Delivery SPI v1, MCP tools v1, import schema v1; JSON logs via logstash encoder with redaction filter; Spotless + Error Prone + ESLint/tsc; 8 modules, each justified in the module table below (simplicity first; no longer a deviation) |
-| Workflow | Spec Kit flow; ADRs for significant decisions; security review for credentials/policy/redaction/kill switch | PASS | PASS | ADRs to record (see below); the whole `safety` module (redaction, policy, budget, kill switch, trace/audit incl. audit retention) and connector credential handling flagged for security & risk partner review; the security review also sets the final audit retention |
+| Workflow | Spec Kit flow; ADRs for significant decisions; security review for credentials/policy/redaction/kill switch | PASS | PASS | ADRs for the decisions already made are written in Phase 1 (tasks T185), before implementation (see below); the whole `safety` module (redaction, policy, budget, kill switch, trace/audit incl. audit retention) and connector credential handling flagged for security & risk partner review; the security review also sets the final audit retention |
 
 **Result**: Gates pass. One justified deviation (MCP in-process invocation) and the separate `eval/`
 build are recorded in Complexity Tracking; the module count (8) is justified in the module table and
 is no longer a deviation. No unjustified violations; no ERROR.
 
-ADRs to write during implementation: ADR-001 modular monolith, 8 modules and ArchUnit-enforced
+ADRs to write in Phase 1 (the decisions are already made): ADR-001 modular monolith, 8 modules and ArchUnit-enforced
 package boundaries; ADR-002 fixed agent pipeline (plan-then-execute) vs. ReAct; ADR-003
 prompt-injection isolation model; ADR-004 Postgres for queue, kill-switch signalling and append-only trace; ADR-005 Flyway; ADR-006
 model routing by task role; ADR-007 Mattermost delivery and callback signing; ADR-008 retention by
 partition drop and tombstones, with separate audit-event retention; ADR-009 acknowledgement sources
-for the auto-triage KPI; plus ADR-010 to ADR-018 for FR-037 to FR-041 and platform decisions P1 to
-P8 (see "ADR coverage of later decisions" below).
+for the auto-triage KPI; plus ADR-010 to ADR-019 for FR-037 to FR-042 and platform decisions P1 to
+P9 (see "ADR coverage of later decisions" below).
 
 ## Project Structure
 
@@ -137,7 +139,8 @@ api/                                   # Gradle Kotlin-DSL multi-module build (8
 ├── gradlew, gradlew.bat, gradle/wrapper/
 ├── build-logic/                       # included build: convention plugins (java, spring, test, spotless, errorprone)
 ├── domain/                            # entities, value types, ids, enums, Clock, errors, ports (repositories, ServiceCatalog,
-│                                      # SimilarIncidentFinder, RcaPublisher, GradeRecorder, SilenceSource); no Spring
+│                                      # SimilarIncidentFinder, RcaPublisher, GradeRecorder, SilenceSource,
+│                                      # AcknowledgementRecorder, ServiceAccessPolicy, InvestigationOutcomeSink); no Spring
 ├── connectors/                        # packages: spi (Connector SPI v1), prometheus, elasticsearch (ES + OpenSearch),
 │   │                                  # kubernetes (fabric8, read-only), git (JGit mirror, read-only),
 │   │                                  # alertsource (read-only Alertmanager silences reader for acknowledgements, R20)
@@ -146,19 +149,21 @@ api/                                   # Gradle Kotlin-DSL multi-module build (8
 │                                      # redaction (pipeline, detectors, pseudonymiser, RedactingConnector; R3)
 │                                      # policy (scope validation, read-only guard, PolicyEnforcingConnector; R2, R15)
 │                                      # budget (BudgetLedger; R5), killswitch (KillSwitchState, LISTEN/NOTIFY; R11)
-│                                      # trace (append-only TraceStep + AuditEvent stores, hash chain, OTel helpers; R10)
+│                                      # trace (append-only TraceStep + AuditEvent stores, hash chain, OTel helpers,
+│                                      #   TraceRetentionPurger: the only code that purges trace/evidence/audit; R10, R16)
 ├── llm/                               # ModelGateway/EmbeddingGateway, per-task routing profiles, Spring AI OpenAI-compatible clients (R7)
 ├── investigation/                     # packages: intake (Alertmanager/Grafana normalisers, routing rules), correlation (dedup; R4),
 │                                      # queue (worker, leases; R12), pipeline (state machine R1, prompts/, schemas/, tool
 │                                      # definitions, RCA rendering), catalog (service onboarding, posting mode, audited changes;
 │                                      # FR-022, FR-034), ack (first human acknowledgement; FR-036, R20)
-├── knowledge/                         # packages: memory (embeddings, similar-incident retrieval; R8), importer (historical import; R6),
+├── knowledge/                         # packages: memory (embeddings, similar-incident retrieval of ACTIVE entries, promotion
+│                                      # batches and decisions; R8, R22), importer (historical import; R6),
 │                                      # grading (grades, history), kpi (KPI queries, monthly snapshots; R20)
 ├── delivery/                          # packages: spi (Chat Delivery SPI v1), mattermost (posting, callbacks, retries, reminders; R13)
 └── app/                               # Spring Boot main + wiring, REST controllers (incl. webhook and Mattermost callback endpoints),
-    │                                  # security (OIDC BFF, roles), MCP server endpoint, all Flyway migrations
-    │                                  # (src/main/resources/db/migration; run only by the migration Job, R9),
-    │                                  # retention job (1-year data, audit retention), Actuator
+    │                                  # security (OIDC BFF, roles, ServiceAccessPolicy implementation), MCP server endpoint,
+    │                                  # all Flyway migrations (src/main/resources/db/migration; run only by the migration Job, R9),
+    │                                  # retention job (scheduling; trace/evidence/audit purges via safety.trace), Actuator
     └── src/test/…                     # ArchUnit boundary rules (R21), Testcontainers end-to-end + safety suites
 
 ui/                                    # pnpm workspace (React + Vite + TypeScript strict)
@@ -172,16 +177,18 @@ deploy/
 ├── charts/roottrail/                  # roottrail-app Deployment (+ worker settings), ui Deployment (nginx),
 │                                      # migration Job roottrail-migrate (Flyway, pre-install/pre-upgrade hook, migration role),
 │                                      # CNPG Cluster roottrail-db (pgvector image, managed roles, ScheduledBackup),
-│                                      # retention CronJob, import Job, NetworkPolicies, read-only RBAC, Secrets refs,
+│                                      # retention CronJob, import Job, eval Job, release-gate hook Job, memory-promotion CronJob (each with
+│                                      # limits and a least-privilege ServiceAccount), NetworkPolicies, read-only RBAC, Secrets refs,
 │                                      # public Ingress (UI, /api, /oauth2) + internal Ingress (/mcp only),
 │                                      # ServiceMonitor, values-local.yaml / values-pilot.yaml; no vLLM (platform-owned)
 └── local/                             # compose.yaml for dev stack (postgres, keycloak, mattermost, prometheus, opensearch,
                                        # alertmanager, demo app, otel-collector, optional vllm-cpu) + faults/ scripts
 
 eval/                                  # separate Gradle build (composite: includeBuild("../api"))
-├── harness/                           # replay runner, scorers, baseline compare, report writer (R17)
+├── harness/                           # replay runner, scorers, baseline compare + waiver check, report writer, pilot and
+│                                      # memory-promotion suites (R17, R22)
 ├── cases/synthetic/                   # committed synthetic benchmark cases + injection corpus + sample import bundle
-└── baselines/                         # per-release baseline metrics (pilot suite results live in Postgres)
+└── baselines/                         # per-release baseline metrics + waivers/<release>.yaml (pilot suite results live in Postgres)
 ```
 
 **Structure Decision**: Monorepo with four top-level areas as fixed by the brief: `api/` (one
@@ -195,7 +202,9 @@ packages (`redaction`, `policy`, `budget`, `killswitch`, `trace`) each keep thei
 focused review. Dependency direction (Gradle, no cycles): `app → all`;
 `investigation → {llm, safety, connectors (spi only), domain}`; `knowledge → {llm, safety, domain}`;
 `delivery → {safety, domain}`; `llm → {safety, domain}`; `safety → {connectors (spi only), domain}`;
-`connectors → domain`. `investigation` and `knowledge` are peers that meet only through `domain` ports; connector
+`connectors → domain`. Nothing but `app` depends on `app`: per-service access control is the `domain` port
+`ServiceAccessPolicy`, implemented in `app.security` and used by `investigation`, `knowledge` and
+`delivery` (ArchUnit rule 7, R21). `investigation` and `knowledge` are peers that meet only through `domain` ports; connector
 implementations and `delivery.mattermost` are referenced only by `app` wiring (ArchUnit): `app`
 creates the connector implementation beans and wraps each in the `safety` decorators (redaction,
 tracing, policy guard incl. budget and kill switch), which themselves see only `connectors.spi`.
@@ -221,23 +230,24 @@ format (R6), model routing (R7), embeddings and retrieval (R8), migration tool =
 immutable trace + OTel (R10), kill switch (R11), queue (R12), Mattermost delivery (R13), auth (R14),
 connectors + contract tests (R15), retention incl. separate audit retention (R16), evaluation harness
 (R17), MCP usage (R18), confidence calibration (R19), KPI computation incl. acknowledgement sources
-(R20), backend module layout and ArchUnit boundaries (R21).
+(R20), backend module layout and ArchUnit boundaries (R21), incident-memory promotion gate (R22).
 
 ## Phase 1: Design (complete)
 
 - **Data model**: [data-model.md](./data-model.md). Entities: Service, ServiceDataSource,
   AlertRoutingRule, KillSwitch, Investigation (state machine), Alert (with first human
   acknowledgement time and source), TraceStep, EvidenceItem, Hypothesis, HypothesisCitation,
-  SimilarIncidentLink, RcaReport, DeliveryAttempt, Grade, IncidentMemoryEntry, ImportRun,
-  HistoricalIncident, BenchmarkCase, BenchmarkRun/Result, AuditEvent (own retention), CallbackNonce,
-  KpiSnapshot.
+  SimilarIncidentLink, RcaReport, DeliveryAttempt, Grade, IncidentMemoryEntry (promotion status),
+  MemoryPromotionBatch, ImportRun, HistoricalIncident, BenchmarkCase, BenchmarkRun/Result,
+  AuditEvent (own retention), CallbackNonce, KpiSnapshot.
 - **Contracts**: [contracts/](./contracts/) - REST `/api/v1` OpenAPI (intake webhooks,
   investigations/trace/evidence, grades/acknowledge, alerts, queue, KPIs, services/posting mode,
-  kill switch, audit events, admin imports, Mattermost action/dialog callbacks, me); Connector SPI v1
-  (incl. the read-only Alertmanager silences allow-list); Chat Delivery SPI v1; agent structured
+  kill switch, audit events, admin imports, memory promotion batches and waivers, Mattermost
+  action/dialog callbacks, me); Connector SPI v1 (incl. the read-only Alertmanager silences
+  allow-list and its contract-test coverage); Chat Delivery SPI v1; agent structured
   outputs; MCP tools; historical import schema v1.
 - **Quickstart**: [quickstart.md](./quickstart.md) - prerequisites (incl. Docker, not yet installed),
-  local stack, CI gates and validation scenarios V1-V18 mapped to stories/FRs.
+  local stack, CI gates and validation scenarios V1-V19 mapped to stories/FRs.
 - **Agent context update**: this Spec Kit version's `/speckit-plan` skill defines no agent-context
   update step and the repo has no `update-agent-context` script, so none was run.
 
@@ -252,15 +262,19 @@ strengthens VII and is bounded by the metadata-only content rule so it does not 
 retention of trace, evidence or RCA content (FR-026, FR-035). Re-checked again after the later
 2026-12-09 decisions (P1-P8): constitution v1.1.0 Principle II now explicitly allows the labelled
 "UNVERIFIED - partial" RCA that FR-037 defines; the hardening items (FR-038 to FR-041) strengthen
-VII; the platform-owned vLLM stays inside the boundary (I). All gates PASS. Remaining deviations:
+VII; the platform-owned vLLM stays inside the boundary (I). Re-checked after decision P9 (memory
+promotion gate, FR-042): Principle V's rule that learned artifacts reach production only through
+the benchmark gate is now met for similar-incident examples (pending entries are never retrieved;
+promotion needs a non-regressing `MEMORY_PROMOTION` run or a recorded tech-lead and product-lead
+waiver, IV), so row V is PASS without a deviation. All gates PASS. Remaining deviations:
 Complexity Tracking #1-#2.
 
 ## Platform, deployment and scope decisions (product owner, 2026-12-09)
 
 P1-P5 change no functional requirement (FR-019 "inference within our environment" still holds), so
-they are recorded only here; P5 adds a backup note to FR-026/SC-011. P6-P8 are also recorded as
+they are recorded only here; P5 adds a backup note to FR-026/SC-011. P6-P9 are also recorded as
 spec clarifications (session 2026-12-09) because they change scope or add requirements
-(FR-037 to FR-041).
+(FR-037 to FR-042).
 
 | # | Decision | Consequences in this plan |
 |---|---|---|
@@ -269,9 +283,10 @@ spec clarifications (session 2026-12-09) because they change scope or add requir
 | P3 | **`/mcp` is exposed only through an internal Ingress** (no internet exposure) | A separate internal Ingress routes only `/mcp`; the public Ingress does not route it. Clients present an OIDC access token from the org IdP carrying the operator role (R14, R18, contracts/mcp-tools.md) |
 | P4 | **Migrations run only in a Helm pre-install/pre-upgrade hook Job** (`roottrail-migrate`, the app image in migrate-only mode), never at app start; all scripts in `api/app/src/main/resources/db/migration` | Replicas start with Flyway disabled and only validate the schema version; the runtime role has no DDL rights (R9) |
 | P5 | **Backup retention is 35 days**: CNPG base backups plus the WAL archive (PITR window) | Purged content persists in backups for at most 35 days after the 1-year purge (spec FR-026, SC-011; R10, R16). A point-in-time restore re-runs `RetentionJob` before serving traffic |
-| P6 | **ServiceNow stays out of scope for 001**; it becomes the planned follow-on feature **002** (ServiceNow INC read as an alert source, RCA posted as a work note, read-only otherwise), targeted to land before pilot week 13 | Dependency: 002 builds on this feature's alert-intake normaliser (FR-002) and the `ChatDelivery`-style delivery SPI pattern; 001 must keep both interfaces stable. The 002 work-note write is the first write action and needs its own policy grant (Principle III) and security review. 002 is not specified here |
-| P7 | **Security hardening is in the MVP** (spec FR-038 to FR-041): fail-closed kill switch, anti-replay user-bound Mattermost callbacks, per-service access control with an auditor role, webhook allow-list, rate limit and per-service hourly cap | Research R4, R11, R13, R14; data-model `service.owning_groups`, `service.max_investigations_per_hour`, `alert.intake_disposition=CAPPED`, `callback_nonce`; openapi auth notes; audit action `CALLBACK_REJECTED` |
+| P6 | **ServiceNow stays out of scope for 001**; it becomes the planned follow-on feature **002** (ServiceNow INC read as an alert source, RCA posted as a work note, read-only otherwise), targeted to land before pilot week 13 | Dependency: 002 builds on this feature's alert-intake normaliser (FR-002) and the `ChatDelivery`-style delivery SPI pattern; 001 must keep both interfaces stable. The 002 work-note write is the first write to an *investigated* (ITSM) system and needs its own policy grant (Principle III) and security review; in 001 the only write is the approved chat-message action type (FR-006), policy-checked and audited. 002 is not specified here |
+| P7 | **Security hardening is in the MVP** (spec FR-038 to FR-041): fail-closed kill switch, anti-replay user-bound Mattermost callbacks, per-service access control with an auditor role, webhook allow-list, rate limit and per-service hourly cap | Research R4, R11, R13, R14; data-model `service.owning_groups`, `service.max_investigations_per_hour`, `alert.intake_disposition=CAPPED`, `callback_nonce`; openapi auth notes; audit actions `CALLBACK_REJECTED` (Mattermost) and `WEBHOOK_AUTH_REJECTED` (intake) |
 | P8 | **Verifier budget reserved; unverified RCAs labelled** (spec FR-037, constitution v1.1.0) | Research R1, R5, R17, R19, R20; data-model `investigation.verification_status`, `excluded_from_accuracy` |
+| P9 | **Batch promotion gate for incident memory** (spec FR-042, constitution Principle V; also a spec clarification) | Research R22; data-model `incident_memory_entry.status`/`promotion_batch_id`/`promoted_at`/`supersedes_entry_id`, `memory_promotion_batch`, `benchmark_run.suite=MEMORY_PROMOTION`; Helm CronJob `roottrail-memory-promotion` running the `eval/` harness (default daily); openapi `/admin/memory-batches` incl. waiver; audit action `MEMORY_PROMOTION_DECIDED`; similar-incident leads may lag by about one cycle |
 
 ## Open risks and questions for the product owner
 
@@ -280,13 +295,14 @@ spec clarifications (session 2026-12-09) because they change scope or add requir
 2. **KPI history beyond 1 year** relies on monthly `kpi_snapshot` aggregates because grades are purged.
 3. **Historical telemetry for replay**: imported incidents only become *replayable* benchmark cases
    if pilot teams export evidence snapshots; source telemetry is often past its own retention.
-   Expect many `LABEL_ONLY` cases initially; consider capturing evidence from shadow-mode runs.
+   Expect many `LABEL_ONLY` cases initially; graded shadow-mode investigations are turned into
+   `REPLAYABLE` `GRADED_INVESTIGATION` cases from their stored evidence (R17, tasks T175a).
 4. **Cross-service alert storms (SC-009)**: correlation is per service; storms spanning services
    produce one investigation per service.
 5. **Model capacity and choice**: the 10-minute target depends on the throughput of the platform
    team's shared vLLM service for ~10 concurrent investigations, within RootTrail's per-role quotas.
    GPU sizing is a platform-team dependency (see Platform decisions); model selection per role is
-   decided on the benchmark in the foundation phase.
+   decided on the benchmark in the foundation phase (R7 placeholders until then; tasks T096a).
 6. **Mattermost prerequisites**: bot account, channel membership, and
    `AllowedUntrustedInternalConnections` for callbacks need Mattermost admin changes; Mattermost
    user ↔ SSO identity mapping assumes matching usernames/emails.
@@ -309,7 +325,11 @@ spec clarifications (session 2026-12-09) because they change scope or add requir
     questions: TLS for every in-cluster hop (Ingress → app, app → CNPG Postgres, app → platform vLLM,
     app → connectors, Mattermost, OTel Collector) or a service mesh; encryption at rest for the CNPG
     volumes (storage-class/KMS) and for the backup object store; key ownership and rotation. To be
-    settled at the week-1 security sign-off.
+    settled at the week-1 security sign-off; a placeholder task (tasks T190a) implements the
+    outcome and is blocked until then.
+13. **Similar-incident lag** - **DECIDED (product owner, 2026-12-09, P9)**: new memory entries are
+    retrieved only after the next promotion run, so leads lag grades and imports by up to about one
+    benchmark cycle (default daily). A regressing batch stays out of retrieval until a waiver.
 
 ### Decided defaults (product owner, 2026-12-09; configurable, tuned in shadow mode)
 
@@ -320,6 +340,7 @@ spec clarifications (session 2026-12-09) because they change scope or add requir
 | Confidence cap for "UNVERIFIED - partial" RCAs | 0.49 (band at most LOW) | `roottrail.verification.unverified-confidence-cap` | FR-037 | R19 |
 | Kill-switch fail-closed staleness limit | 6 s (must be < 10 s, FR-017) | `roottrail.kill-switch.max-staleness` | FR-038 | R11 |
 | Verifier reserve | 90 s wall clock + 12,000 tokens (+ the verifier's falsification tool calls) | `roottrail.budget.verifier-reserve.{seconds,tokens}`; copied into `investigation.budget_snapshot` | FR-037 | R5 |
+| Memory promotion run | daily (cron `0 0 2 * * *`), regression tolerance 0.0 | `roottrail.memory.promotion.{schedule,tolerance}` | FR-042 | R22 |
 
 ### Tracked follow-ups (decided, not open risks)
 
@@ -329,7 +350,7 @@ spec clarifications (session 2026-12-09) because they change scope or add requir
   shared Postgres-backed limit (R4). Owner: tech lead; trigger: any increase of app replicas beyond
   the pilot values or onboarding beyond the pilot services.
 
-### ADR coverage of later decisions (FR-037 to FR-041, P1 to P8)
+### ADR coverage of later decisions (FR-037 to FR-042, P1 to P9)
 
 In addition to ADR-001 to ADR-009 above, the following ADRs record the 2026-12-09 decisions:
 
@@ -344,6 +365,7 @@ In addition to ADR-001 to ADR-009 above, the following ADRs record the 2026-12-0
 | ADR-016 | User-bound, single-use Mattermost callbacks; two-click Acknowledge/Useful/Not useful | P7, FR-039 (extends ADR-007) |
 | ADR-017 | Per-service access control from SSO owning groups; read-all auditor role | P7, FR-040, FR-027 |
 | ADR-018 | Intake hardening: source allow-list, per-source rate limit (per replica, FU-1), per-service hourly cap with `CAPPED` | P7, FR-041 |
+| ADR-019 | Batch promotion gate for incident memory: `PENDING` → scheduled `MEMORY_PROMOTION` benchmark → `ACTIVE`/`REJECTED`, waiver, retrieval of `ACTIVE` only | P9, FR-042, constitution IV and V |
 | - | ServiceNow deferred to feature 002 | P6: scope decision recorded as a spec clarification; no ADR |
 
 ## Complexity Tracking

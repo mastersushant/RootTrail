@@ -23,7 +23,7 @@ purge (FR-026, SC-011, R16).
 
 ```text
 Service 1─* ServiceDataSource         KillSwitch (GLOBAL | per Service)
-Service 1─* AlertRoutingRule          AuditEvent (append-only, audit retention: config/mode/kill/grade/import/purge/external-call/rejected-callback records)
+Service 1─* AlertRoutingRule          AuditEvent (append-only, audit retention: config/mode/kill/grade/import/memory-promotion/purge/external-call/rejected-callback/rejected-webhook records)
 Service 1─* Investigation 1─* Alert
                           1─* TraceStep (append-only, hash-chained)
                           1─* EvidenceItem (append-only)
@@ -33,6 +33,7 @@ Service 1─* Investigation 1─* Alert
                           1─* DeliveryAttempt
                           1─* Grade (history; latest wins)
 IncidentMemoryEntry *─0..1 Investigation | *─0..1 HistoricalIncident
+MemoryPromotionBatch 1─* IncidentMemoryEntry (PENDING → ACTIVE | REJECTED); MemoryPromotionBatch 0..1─1 BenchmarkRun
 ImportRun 1─* HistoricalIncident 1─0..1 BenchmarkCase
 BenchmarkRun 1─* BenchmarkResult *─1 BenchmarkCase
 KpiSnapshot (monthly aggregates, kept)
@@ -50,8 +51,8 @@ KpiSnapshot (monthly aggregates, kept)
 | posting_mode | enum `SHADOW`,`ASSIST` | default `SHADOW` (FR-022, US4) |
 | shadow_channel_ref | text | Mattermost channel id of the private channel; required |
 | incident_channel_ref | text | Mattermost channel id; required before mode `ASSIST` |
-| budget_wall_clock_s | int | default 480 (8 min), 60-900 |
-| budget_max_tokens | int | > 0, required |
+| budget_wall_clock_s | int | default 480 (8 min), 180-900, and at least verifier + report reserve seconds (default 135 s) + 45 s; validated at onboarding and on every update |
+| budget_max_tokens | int | required; at least verifier + report reserve tokens (default 20,000) + 10,000; validated at onboarding and on every update |
 | budget_max_tool_calls | int | > 0, required |
 | budget_max_rounds | int | default 3, 1-5 |
 | correlation_window_s | int | default 600 |
@@ -100,10 +101,14 @@ startup.
 |---|---|---|---|
 | `Service.max_investigations_per_hour` | 20 | 1-200 | FR-041 |
 | `roottrail.alert-sources.<name>.rate-limit` | 10 requests/s, burst 50 | > 0; in memory per replica for the pilot (follow-up FU-1: shared Postgres-backed limit before scale-out) | FR-041 |
-| `roottrail.verification.unverified-confidence-cap` | 0.49 | 0.0-0.95; caps `Hypothesis.score_adjusted` when `Investigation.verification_status` is `UNVERIFIED_*` | FR-037 |
+| `roottrail.verification.unverified-confidence-cap` | 0.49 | 0.0-0.49 (must stay below the MEDIUM band); caps `Hypothesis.score_adjusted` when `Investigation.verification_status` is `UNVERIFIED_*` | FR-037 |
 | `roottrail.kill-switch.max-staleness` | 6 s | above the 2 s poll interval and below 10 s (FR-017) | FR-038 |
-| `roottrail.budget.verifier-reserve.seconds` / `.tokens` | 90 s / 12,000 | > 0 and less than the service's wall-clock and token budgets | FR-037 |
+| `roottrail.budget.verifier-reserve.seconds` / `.tokens` | 90 s / 12,000 | > 0; verifier + report reserves must leave the service minimums above free | FR-037 |
+| `roottrail.budget.report-reserve.seconds` / `.tokens` | 45 s / 8,000 | > 0 | FR-016 |
+| `roottrail.benchmark.waiver.approver-groups` | `tech-lead`, `product-lead` SSO groups | two distinct groups; a waiver needs one authenticated approval from each, by two different users | FR-042, Principle IV |
 | `roottrail.retention.audit-days` | 2557 (7 years) | ≥ 365 | FR-035 |
+| `roottrail.memory.promotion.schedule` | daily (cron `0 0 2 * * *`) | valid cron; at most every hour | FR-042 |
+| `roottrail.memory.promotion.tolerance` | 0.0 per agreed metric | 0.0-0.05; a drop larger than this on top-1, top-3, citation validity or injection pass rate is a regression | FR-042 |
 
 ## Runtime entities
 
@@ -115,7 +120,7 @@ startup.
 | service_id | uuid | FK |
 | status | enum | see state machine |
 | outcome | enum `RCA`,`INSUFFICIENT_EVIDENCE`,`PARTIAL_BUDGET`,`FAILED`, null | set on completion |
-| verification_status | enum `VERIFIED`,`UNVERIFIED_KILL_SWITCH`,`UNVERIFIED_DEADLINE`,`NOT_APPLICABLE`, null | FR-037: `UNVERIFIED_*` = the verifier pass was skipped; the RCA is labelled "UNVERIFIED - partial", every `score_adjusted` is capped at `roottrail.verification.unverified-confidence-cap` (default 0.49, i.e. at most a "low" band), and `excluded_from_accuracy` is set. `NOT_APPLICABLE` for `INSUFFICIENT_EVIDENCE` with no hypothesis |
+| verification_status | enum `VERIFIED`,`UNVERIFIED_KILL_SWITCH`,`UNVERIFIED_DEADLINE`,`NOT_APPLICABLE`, null | FR-037: `UNVERIFIED_*` = the verifier pass was skipped; the RCA is labelled "UNVERIFIED - partial", every `score_adjusted` is capped at `roottrail.verification.unverified-confidence-cap` (default 0.49, i.e. at most a "low" band), and `excluded_from_accuracy` is set. The reporting threshold (FR-013) is applied to the score before the cap, so an unverified RCA with a hypothesis above threshold keeps `outcome=RCA` (or `PARTIAL_BUDGET`) and lists its capped hypotheses. `NOT_APPLICABLE` for `INSUFFICIENT_EVIDENCE` with no hypothesis |
 | excluded_from_accuracy | bool | true when `verification_status` is `UNVERIFIED_*`; top-1 accuracy (SC-003), KPI snapshots and benchmark accuracy skip these (FR-037) |
 | severity_rank | smallint | from highest-severity member alert; queue order |
 | group_opened_at | timestamptz | correlation window anchor |
@@ -132,7 +137,7 @@ startup.
 | otel_trace_id | text | link to OTel trace |
 | acknowledged_at / ack_source / acknowledged_by | timestamptz / enum / text | earliest human acknowledgement over member alerts (FR-036, R20): `min(alert.acknowledged_at)`, with that alert's `ack_source` and actor; maintained by `AckTracker` (`investigation.ack`), shown in the UI |
 | human_action_at / human_action_source / human_action_by | timestamptz / enum / text | earliest investigation-level human acknowledgement: `MATTERMOST_ACKNOWLEDGE` or `ROOTTRAIL_ACTION`; set once (first wins); propagated to member alerts |
-| resolver | text | user identity for grade reminders |
+| resolver | text | user identity for grade reminders (FR-029): set from `acknowledged_by` (or `human_action_by`) when that is an SSO or Mattermost identity, never from a free-text silence `createdBy`; null → the reminder is a reply in the RCA's own thread (the shadow channel for SHADOW services, never the incident channel) |
 | reminder_sent_at | timestamptz | FR-029: at most once |
 | purged_at | timestamptz | tombstone marker |
 
@@ -153,7 +158,7 @@ COMPLETED | HALTED | FAILED ──(365 d)──► PURGED (tombstone: ids, servi
 unconfirmed so the worker fails closed, at intake; FR-038), `CAPPED` (service's hourly investigation
 cap reached, FR-041). `INVALID_PAYLOAD`, failed authentication, rate-limited and non-allow-listed
 calls are not investigations (rejected at intake; failed authentication and non-allow-listed calls
-are audited as `CALLBACK_REJECTED`).
+are audited as `WEBHOOK_AUTH_REJECTED`).
 
 A running investigation whose worker cannot confirm the kill-switch state (FR-038) is handled like
 an activated kill switch: → `HALTED` (reason `KILL_SWITCH_UNCONFIRMED`).
@@ -163,7 +168,7 @@ an activated kill switch: → `HALTED` (reason `KILL_SWITCH_UNCONFIRMED`).
 | Field | Type | Rules |
 |---|---|---|
 | id | uuid | PK |
-| alert_key | char(64) | sha256 dedup key (R4); unique per open group |
+| alert_key | char(64) | sha256 dedup key (R4). Canonical rule: at most one alert row per `alert_key` among alerts whose investigation is `QUEUED`, `RUNNING` or `REPORTING`, or ended less than `Service.correlation_window_s` ago (partial unique index on `alert_key` over rows with `dedup_open = true`, a flag cleared by the grouper when that window passes). A re-fire inside that scope updates the row; after it, the alert is a new row and opens or joins a new investigation (a recurrence) |
 | source_type | enum `ALERTMANAGER`,`GRAFANA` | extensible (FR-002) |
 | source_instance | text | configured source name |
 | source_fingerprint | text | from payload, or computed |
@@ -230,7 +235,11 @@ as import `rootCauseCategory`), `score_raw`, `score_adjusted` (0-1), `confidence
 `verifier_notes`, `contradicting_evidence` (labels), `next_steps` (jsonb list),
 `from_memory_entry_id` (nullable lead).
 
-Validation (FR-010/FR-011): at least one `HypothesisCitation`; every cited label must exist in
+Validation (FR-010/FR-011, Principle II): the rank-1 hypothesis of an RCA with
+`verification_status=VERIFIED` must have `verifier_verdict` `SUPPORTED` or `WEAKENED` (a refuted
+leader triggers one bounded re-verification of the new leader, else the outcome is
+`INSUFFICIENT_EVIDENCE` with the rest listed as unverified leads, research R1); lower-ranked
+`NOT_VERIFIED` hypotheses are shown as alternatives, not root causes. At least one `HypothesisCitation`; every cited label must exist in
 this investigation's EvidenceItems with `status=OK|EMPTY`; uncited hypotheses are dropped at RANK.
 
 ### HypothesisCitation (1y)
@@ -250,13 +259,13 @@ pointer within the evidence).
 `outcome`, `summary` (references hypothesis ids only), `rendered_markdown` (as posted),
 `rendered_json` (structured, for UI), `sources_checked`, `manual_next_steps`, `created_at`.
 
-### CallbackNonce (append-only use record, purged after expiry + 1 day)
+### CallbackNonce (insert, then marked used exactly once; purged after expiry + 1 day)
 
 Single-use nonces for state-changing Mattermost callbacks (FR-039, contracts/chat-delivery-spi.md).
 
 | Field | Type | Rules |
 |---|---|---|
-| nonce | char(32) | PK; 128-bit random, issued per button/dialog when the RCA is posted |
+| nonce | char(32) | PK; 128-bit random, issued at the user-bound second step (when the grade dialog is opened or the ephemeral **Confirm** is sent to the clicking user), never when the RCA is posted; channel-post opener buttons carry no nonce |
 | investigation_id | uuid | bound into the signature |
 | action | text | `ACKNOWLEDGE`, `GRADE_*`, `USEFUL`, `NOT_USEFUL`, `DIALOG` |
 | mattermost_user_id | text | the user the state-changing callback is bound to: the user who opened the dialog or ephemeral confirmation (channel-post buttons are not state-changing; see chat-delivery-spi) |
@@ -272,38 +281,76 @@ latest attempt (FR-023).
 
 ### Grade (append-only history, 1y)
 
-`id`, `investigation_id`, `verdict` (`CORRECT`,`PARTIALLY_CORRECT`,`WRONG`), `actual_root_cause`
-(redacted text; required when verdict ≠ `CORRECT`), `actual_category`, `top1_correct` (derived:
+`id`, `investigation_id`, `verdict` (`CORRECT`,`PARTIALLY_CORRECT`,`WRONG`; required except on a
+usefulness-only row), `actual_root_cause` (human-entered text, passed through the redaction
+pipeline (R3) before it is stored; max 4,000 characters; required when verdict ≠ `CORRECT`), `actual_category`, `top1_correct` (derived:
 verdict=`CORRECT`), `usefulness` (`USEFUL`,`NOT_USEFUL`, nullable), `grader` (SSO subject),
 `channel` (`MATTERMOST`,`WEB`), `created_at`, `supersedes_id`. A grade is accepted only from a
 user whose SSO groups include one of the service's `owning_groups` (FR-040); auditors cannot grade. Latest row per investigation is used
-for KPIs (FR-030); usefulness may be recorded alone (button) and is merged into the latest grade
-view.
+for KPIs (FR-030). **Usefulness-only rows** (Mattermost **Useful**/**Not useful** Confirm) carry
+`usefulness` and a null `verdict`: the latest grade for accuracy KPIs is the latest row with a
+non-null `verdict`; the latest usefulness is the latest row with a non-null `usefulness`. A
+usefulness-only row writes `GRADE_RECORDED` (first row of the investigation) or `GRADE_CHANGED`
+with usefulness metadata only.
 
-### IncidentMemoryEntry (mutable embedding, kept)
+### IncidentMemoryEntry (mutable embedding and status, kept)
 
 | Field | Type | Rules |
 |---|---|---|
 | id | uuid | PK |
-| provenance | enum `GRADED_INVESTIGATION`,`IMPORTED` | Principle V |
+| provenance | enum `INVESTIGATION_OUTCOME`,`GRADED_INVESTIGATION`,`IMPORTED` | Principle V: `INVESTIGATION_OUTCOME` = every completed, partial, halted or failed investigation, written when it ends (FR-032); superseded by a `GRADED_INVESTIGATION` entry when graded. Only `GRADED_INVESTIGATION` and `IMPORTED` entries (known actual cause) are retrievable |
+| investigation_status / outcome / verification_status | enum / enum / enum | copied from the investigation (`COMPLETED`, `HALTED` or `FAILED`; outcome; verification status): the structured outcome of `INSUFFICIENT_EVIDENCE`, partial, halted and failed runs for `INVESTIGATION_OUTCOME` entries |
 | investigation_id | uuid | nullable; may point to a purged tombstone |
 | historical_incident_id | uuid | nullable |
 | service_id | uuid | |
 | occurred_at | timestamptz | |
 | alert_pattern | jsonb | alert names, key labels |
 | symptoms | text | redacted |
-| root_cause | text | redacted actual cause (from latest grade or import) |
+| root_cause | text | redacted actual cause (from latest grade or import); null for `INVESTIGATION_OUTCOME` entries |
 | root_cause_category | enum | |
 | evidence_summary | text | redacted |
 | resolution | text | redacted |
 | source_ref | text | import `sourceSystem:sourceId` or investigation URL |
 | signature_text | text | canonical text embedded (R8) |
-| embedding | vector(1024) | HNSW `vector_cosine_ops` |
+| hypotheses | jsonb | redacted summary of the ranked hypotheses (claim, category, score, verifier verdict, cited labels) for `INVESTIGATION_OUTCOME` and `GRADED_INVESTIGATION` entries; null for `IMPORTED` |
+| embedding | vector(1024) | HNSW `vector_cosine_ops`; nullable: `INVESTIGATION_OUTCOME` entries are not embedded (never retrieved) until a grade supersedes them |
 | embedding_model | text | re-embed on change |
 | grade_verdict | enum | for graded ones |
-| created_at / updated_at | | updated when a grade changes |
+| status | enum `PENDING`,`ACTIVE`,`REJECTED`,`SUPERSEDED` | FR-042, Principle V: created `PENDING`; only `ACTIVE` rows with a known actual cause (provenance `GRADED_INVESTIGATION` or `IMPORTED`) are read by similar-incident retrieval; set to `ACTIVE` or `REJECTED` only by the promotion decision of its batch; `SUPERSEDED` when a newer entry for the same source is promoted |
+| promotion_batch_id | uuid | FK MemoryPromotionBatch; set when the entry is created, to the currently `OPEN` batch (every entry has one) |
+| promoted_at | timestamptz | null until its batch is promoted; time of the promotion decision |
+| supersedes_entry_id | uuid | nullable FK IncidentMemoryEntry: the `ACTIVE` entry this one replaces (grade change, or import re-run with changed content) |
+| created_at / updated_at | | `updated_at` changes only for status transitions and re-embedding |
 
-Created/updated when an investigation receives (or changes) a grade (FR-032) or on import (FR-033).
+Created when an investigation ends (`INVESTIGATION_OUTCOME`), when it receives or changes a grade
+(FR-032) or on import (FR-033), always as
+`PENDING` in the currently `OPEN` MemoryPromotionBatch. The content of an `ACTIVE` entry is never
+edited in place: a grade change, or an import re-run with changed content, writes a new `PENDING`
+entry with `supersedes_entry_id`; the old entry stays `ACTIVE` (and retrievable) until the new one is
+promoted, then becomes `SUPERSEDED`. A re-embed after an `embedding_model` change updates `embedding`
+in place; that is a model-routing change gated by the release benchmark (Principle IV), not by a
+batch. Benchmark replay excludes entries derived from the replayed case itself (same
+`investigation_id` or `historical_incident_id`), so a batch cannot score itself (research R22).
+
+### MemoryPromotionBatch (kept)
+
+Batch promotion gate for incident memory (FR-042, constitution Principle V, research R22).
+
+| Field | Type | Rules |
+|---|---|---|
+| id | uuid | PK |
+| status | enum `OPEN`,`EVALUATING`,`PROMOTED`,`REJECTED` | exactly one `OPEN` batch at a time; `OPEN` → `EVALUATING` when the scheduled run starts (new entries then go to a new `OPEN` batch) → `PROMOTED` (no regression, or a waiver) or `REJECTED` (regression); `REJECTED` → `PROMOTED` only through a recorded waiver |
+| opened_at / closed_at | timestamptz | `closed_at` = when evaluation started |
+| entry_count | int | entries in the batch at close; an empty batch is closed as `PROMOTED` without a run |
+| benchmark_run_id | uuid | FK BenchmarkRun (suite `MEMORY_PROMOTION`): replay with the `ACTIVE` entries plus this batch's entries |
+| baseline_run_id | uuid | FK BenchmarkRun: the accepted run with `ACTIVE` entries only over the same cases (the previous promotion run, or the release baseline) |
+| regression | bool | true if any agreed metric (top-1, top-3, citation validity, injection pass rate) is lower than the baseline by more than `roottrail.memory.promotion.tolerance` |
+| report | jsonb | per-metric baseline, candidate and delta; changed cases (case ids and metadata only) |
+| waiver | jsonb | nullable; `{reason, approvals: [{subject, group, at}]}`: one authenticated approval from a member of each configured approver group (`roottrail.benchmark.waiver.approver-groups`), by two different users; complete only with both (Principle IV) |
+| decided_at / decided_by | timestamptz / text | `system` for automatic decisions; the approvers' SSO subjects for a waiver |
+
+Every decision writes a `MEMORY_PROMOTION_DECIDED` audit event (batch id, decision, regression
+flag, metric deltas, approvers; never memory content).
 
 ### ImportRun (kept)
 
@@ -314,9 +361,10 @@ redactions:{EMAIL:n,…}}`), `skipped` (jsonb list `{line, sourceId, reason}`).
 ### HistoricalIncident (kept)
 
 `id`, `import_run_id`, `source_system`, `source_id` (unique with source_system → idempotent
-upsert), `service_id`, `title`, `started_at`, `resolved_at`, `severity`, `alerts` (jsonb),
-`symptoms`, `root_cause`, `root_cause_category`, `contributing_factors`, `resolution`, `postmortem`
-(redacted markdown), `links`, `evidence_snapshot_ref` (stored redacted bundle object, nullable).
+upsert), `service_id`, `title` (redacted), `started_at`, `resolved_at`, `severity`, `alerts` (jsonb,
+redacted), `symptoms` (redacted), `root_cause` (redacted), `root_cause_category`,
+`contributing_factors` (redacted), `resolution` (redacted), `postmortem` (redacted markdown), `links`
+(redacted), `evidence_snapshot_ref` (stored redacted bundle object, nullable).
 Format: [contracts/historical-incident-import.v1.schema.json](./contracts/historical-incident-import.v1.schema.json).
 
 ### BenchmarkCase (kept)
@@ -324,14 +372,22 @@ Format: [contracts/historical-incident-import.v1.schema.json](./contracts/histor
 `id`, `origin` (`IMPORTED`,`GRADED_INVESTIGATION`,`SYNTHETIC`), `historical_incident_id` /
 `investigation_id`, `service_key`, `alert_fixture` (jsonb), `evidence_fixture` (jsonb, redacted
 recorded connector responses), `replayability` (`REPLAYABLE`,`LABEL_ONLY`), `label_root_cause`,
-`label_category`, `active` (bool), `created_at`.
+`label_category`, `active` (bool), `created_at`. Retention: a `GRADED_INVESTIGATION` case's
+`evidence_fixture` is copied from investigation evidence, so it is purged together with that
+evidence at 365 days (FR-026, SC-011); the case then becomes `LABEL_ONLY`. Imported fixtures come
+from the import, not from investigation evidence (plan open risk 1).
 
 ### BenchmarkRun / BenchmarkResult (kept)
 
-Run: `id`, `release_version`, `model_routing_version`, `prompt_set_sha`, `started_at`, `suite`,
+Run: `id`, `release_version`, `model_routing_version`, `prompt_set_sha`, `started_at`, `suite`
+(`SYNTHETIC`, `PILOT`, `MEMORY_PROMOTION`), `memory_promotion_batch_id` (nullable; set for
+`MEMORY_PROMOTION` runs, FR-042),
 `metrics` (jsonb: top1, top3, insufficientRate, citationValidity, verifierFlipRate, cost, latency,
-injectionPassRate), `baseline_run_id`, `regression` (bool), `waiver` (jsonb: approvers, reason) for
-Principle IV. Result: `run_id`, `case_id`, `top1_match`, `top3_match`, `outcome`, `usage`,
+injectionPassRate), `baseline_run_id`, `regression` (bool), `waiver` (jsonb: approvals
+`[{subject, group, at}]` from the configured tech-lead and product-lead approver groups, reason)
+for Principle IV, `gate_status` (`PENDING`,`PASSED`,`FAILED`,`WAIVED`; `PILOT` runs for a release
+candidate gate its promotion to the pilot environment), `published_at` (per-release report
+published). Result: `run_id`, `case_id`, `top1_match`, `top3_match`, `outcome`, `usage`,
 `trace_ref`.
 
 ### AuditEvent (append-only, audit retention: default 7 years, monthly partitions)
@@ -340,9 +396,12 @@ Principle IV. Result: `run_id`, `case_id`, `top1_match`, `top3_match`, `outcome`
 `system`), `actor_role` (`VIEWER`,`OPERATOR`,`AUDITOR`, null for machines), `action`
 (`SERVICE_CREATED`, `SERVICE_UPDATED`, `POSTING_MODE_CHANGED`, `KILL_SWITCH_ACTIVATED`,
 `KILL_SWITCH_RELEASED`, `IMPORT_RUN`, `RETENTION_PURGE`, `EXTERNAL_CALL`, `EXTERNAL_CALL_BLOCKED`,
-`GRADE_RECORDED`, `GRADE_CHANGED`, `CALLBACK_REJECTED`, `LOGIN`), `target_type`/`target_id`,
+`GRADE_RECORDED`, `GRADE_CHANGED`, `CALLBACK_REJECTED`, `WEBHOOK_AUTH_REJECTED`,
+`MEMORY_PROMOTION_DECIDED`, `LOGIN`), `target_type`/`target_id`,
 `before`/`after` (jsonb, redacted), `investigation_id` (nullable; may point to a purged tombstone),
-`classification` (`READ`,`WRITE`,`BLOCKED`) for external calls (US7-3, SC-005), `prev_hash`/`hash`.
+`classification` (`READ`,`WRITE`,`BLOCKED`) for external calls (US7-3, SC-005), `approved` (bool,
+for `WRITE`: true only for the approved chat-message action type of FR-006: a channel configured
+for the service, or a direct message to the investigation's resolver (grade reminder); any other `WRITE` is unapproved), `prev_hash`/`hash`.
 
 **Coverage of FR-035 and the contracts** (every audited event has exactly one action value):
 
@@ -356,9 +415,11 @@ Principle IV. Result: `run_id`, `case_id`, `top1_match`, `top3_match`, `outcome`
 | A later grade that supersedes an earlier one (FR-030, FR-035; US3-4) | `GRADE_CHANGED` (before/after = previous and new grade id, verdict, usefulness) |
 | Historical import run, dry run or real (FR-033, FR-035) | `IMPORT_RUN` |
 | Retention purge: 1-year row/partition purge and audit-partition drop (FR-026, FR-035, R16) | `RETENTION_PURGE` |
-| External-system call executed (connectors, silences reader, Mattermost, model endpoint) (FR-035, US7-3) | `EXTERNAL_CALL` (`READ`/`WRITE`) |
+| External-system call executed (connectors, silences reader, Mattermost, model endpoint) (FR-035, US7-3); Mattermost posts, patches, replies, ephemeral posts, dialog opens and DMs are `WRITE` with `approved=true`; connector, silences, Mattermost user lookups and model calls are `READ` | `EXTERNAL_CALL` (`READ`/`WRITE`) |
 | External call refused by the read-only guard or policy (connector-spi C7) | `EXTERNAL_CALL_BLOCKED` (`BLOCKED`) |
-| Mattermost callback rejected: invalid or expired signature, nonce already used or unknown, or acting user ≠ bound user (FR-039; chat-delivery-spi "Callback security"; `401`/`409` on `/integrations/mattermost/*`); intake webhook authentication failure or source address outside the source's allow-list (FR-041; `401`/`403` on `/intake/*`). Rate-limited calls (`429`) are counted in metrics, not audited, so a flood cannot flood the audit table | `CALLBACK_REJECTED` |
+| Mattermost callback rejected: invalid or expired signature, nonce already used or unknown, or acting user ≠ bound user (FR-039; chat-delivery-spi "Callback security"; `401`/`409` on `/integrations/mattermost/*`) | `CALLBACK_REJECTED` |
+| Intake webhook authentication failure or source address outside the source's allow-list (FR-041; `401`/`403` on `/intake/*`), de-duplicated per source address and reason per minute. Rate-limited calls (`429`) are counted in metrics, not audited, so a flood cannot flood the audit table | `WEBHOOK_AUTH_REJECTED` |
+| Memory promotion batch promoted or rejected, including a waiver (FR-042, FR-035) | `MEMORY_PROMOTION_DECIDED` |
 | SSO login (R14; not required by FR-035) | `LOGIN` |
 
 **Content rule (FR-035)**: audit events outlive the 1-year data, so they hold metadata only:
@@ -366,14 +427,16 @@ configuration before/after for services, routing rules, posting mode and kill sw
 `GRADE_RECORDED`/`GRADE_CHANGED` the grade id(s), verdict, usefulness, grader and channel, never
 `actual_root_cause` text; for `EXTERNAL_CALL*` the connector, operation (method + path template or
 k8s verb/kind), target data source and classification, never query results; for `IMPORT_RUN` the run
-id, manifest and counts, never incident content; for `CALLBACK_REJECTED` the endpoint, source
-instance or callback action, reason (`SIGNATURE_INVALID`, `SIGNATURE_EXPIRED`, `NONCE_REUSED`,
-`USER_MISMATCH`, `TOKEN_INVALID`, `SOURCE_NOT_ALLOWED`) and
-the caller address, never the request body. Enforced by typed audit-event builders in `safety` (no
+id, manifest and counts, never incident content; for `CALLBACK_REJECTED` the endpoint, callback
+action and reason (`SIGNATURE_INVALID`, `SIGNATURE_EXPIRED`, `NONCE_REUSED`, `USER_MISMATCH`); for
+`WEBHOOK_AUTH_REJECTED` the endpoint, source instance, reason (`TOKEN_INVALID`,
+`SOURCE_NOT_ALLOWED`) and caller address; never the request body. For `MEMORY_PROMOTION_DECIDED`
+the batch id, decision, regression flag, metric deltas and approvers, never memory content. Enforced by typed audit-event builders in `safety` (no
 free-form payloads) and a test.
 
 **Retention and purge (FR-035, R16)**: range-partitioned **monthly** on `occurred_at`, independent
-of the trace/evidence partitions. The daily `RetentionJob` drops `audit_event` partitions whose
+of the trace/evidence partitions. The daily `RetentionJob` (scheduled in `app`, executing every
+`trace_step`/`evidence_item`/`audit_event` purge through `safety.trace`, research R21 rule 4) drops `audit_event` partitions whose
 upper bound is older than `roottrail.retention.audit-days` (default 2557 = 7 years; configuration
 rejects values below the 365-day data retention). Before dropping, it writes a `RETENTION_PURGE`
 audit event recording the dropped range, row count and the `hash` of the last dropped row, which
@@ -387,17 +450,20 @@ purges (1y) never touch `audit_event`.
 acknowledgements per `ack_source`, plus unacknowledged), `top1_accuracy` (over graded
 investigations with `excluded_from_accuracy = false`, FR-037), `graded_count`, `unverified_count`,
 `capped_alerts`,
-`usefulness_rate`, `cost_per_investigation`, `unapproved_actions`, `blocked_attempts`,
+`usefulness_rate`, `cost_per_investigation`, `unapproved_actions` (audit events `EXTERNAL_CALL`
+with `classification=WRITE` and `approved=false`), `blocked_attempts`,
 `grading_rate_7d`. Computed monthly and before retention purges (R16, R20).
 
 ## Indexes (non-exhaustive)
 
-- `alert (alert_key) WHERE status='FIRING'`; `alert (service_id, first_received_at)`.
+- `alert (alert_key) WHERE dedup_open` unique (the canonical dedup scope of `Alert.alert_key`); `alert (service_id, first_received_at)`.
 - `investigation (status, severity_rank, first_alert_at)` for the queue;
   `investigation (service_id, started_at DESC)` for the list/filter (FR-024).
 - `trace_step (investigation_id, seq)` PK; `evidence_item (investigation_id, label)` unique.
 - `grade (investigation_id, created_at DESC)`.
 - `alert (source_instance, first_received_at) WHERE silenced_at IS NULL` for the silence poller (R20).
 - `audit_event (occurred_at)` partition key; `audit_event (investigation_id)`, `(action, occurred_at)`.
-- `incident_memory_entry USING hnsw (embedding vector_cosine_ops)`; `(service_id)`.
+- `incident_memory_entry USING hnsw (embedding vector_cosine_ops) WHERE status = 'ACTIVE' AND provenance <> 'INVESTIGATION_OUTCOME'` (retrieval
+  reads `ACTIVE` only, FR-042); `(service_id, status)`; `(promotion_batch_id)`.
+- `memory_promotion_batch (status) WHERE status = 'OPEN'` unique (one open batch).
 - `historical_incident (source_system, source_id)` unique.

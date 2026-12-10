@@ -28,6 +28,8 @@
 - Q: Anti-replay (FR-039) makes the Mattermost **Acknowledge**, **Useful** and **Not useful** buttons two clicks (the button, then an ephemeral **Confirm** visible only to and bound to the clicking user). Is that friction accepted? → A: Yes. Two clicks are accepted for anti-replay; the acknowledgement time (FR-036) is the time of the accepted **Confirm** press. Grade buttons keep their dialog as the second step.
 - Q: Are the proposed hardening and verification defaults accepted? → A: Yes, as configurable defaults to be tuned during shadow mode without a spec change: hourly investigation cap 20 started investigations per service (FR-041); webhook rate limit 10 requests per second per alert source (FR-041); confidence cap for "UNVERIFIED - partial" RCAs 0.49 (FR-037); kill-switch fail-closed staleness limit 6 seconds (FR-038; must stay below the 10-second halt of FR-017); verifier reserve 90 seconds and 12,000 tokens (FR-037).
 - Q: The per-source webhook rate limit is held in memory per application replica, so the effective limit grows with the replica count. Is that acceptable? → A: Yes for the pilot. Moving the rate limit to a shared, database-backed limit before the deployment scales out beyond the pilot is a tracked follow-up, not an open risk.
+- Q: Constitution Principle V requires learned artifacts (similar-incident examples) to reach production only through the benchmark gate. How do new incident memory entries (from graded investigations and from the historical import) reach similar-incident retrieval? → A: Through a batch promotion gate. New and changed memory entries are created as **pending** and are not used for similar-incident retrieval. A scheduled replay-benchmark run (default daily, configurable) evaluates the pending batch against the baseline; if there is no regression, or a waiver is recorded, the batch is promoted to **active**. On a regression the batch is rejected with a report and its entries stay out of retrieval. Retrieval reads active entries only, so similar-incident leads may lag new grades and imports by up to about one benchmark cycle; this lag is accepted (FR-042).
+- Q (analysis follow-up, to be confirmed by the product owner): Constitution Principles III, V and VII require every outcome in memory and every write to be policy-gated, but the feature posts RCAs to Mattermost and stored only graded investigations. → A (proposed, applied pending confirmation): chat messages from the RootTrail bot to a service's configured channels are the one approved write action type, granted per service by onboarding and posting mode, policy-checked and audited as approved writes; "zero write actions" (SC-005) becomes "zero unapproved actions" (FR-006). Every investigation outcome is captured in incident memory, with grade and actual cause added on grading; only entries with a known actual cause are retrieved (FR-032).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -190,14 +192,16 @@ confirm the investigation stops at the limit with a partial result.
 During an investigation, RootTrail retrieves similar past incidents from incident memory (graded
 investigations and their actual causes, plus historical incidents and postmortems imported once at
 launch), uses them as leads, and shows them in the RCA with why they
-are considered similar. A past cause is only proposed if current evidence supports it.
+are considered similar. A past cause is only proposed if current evidence supports it. New memory
+entries become usable for retrieval only after a replay-benchmark run has promoted them (FR-042).
 
 **Why this priority**: Speeds up recurring failures and starts the learning loop. The one-time
 historical import gives memory useful content from day one; graded history from Story 3 adds to it.
 
-**Independent Test**: Grade an investigation with a known actual cause, then trigger a matching
-fault; confirm the new RCA lists the earlier incident as similar and validates (or rejects) its cause
-against current evidence.
+**Independent Test**: Grade an investigation with a known actual cause, run the memory promotion
+benchmark, then trigger a matching fault; confirm the new RCA lists the earlier incident as similar
+and validates (or rejects) its cause against current evidence, and that before promotion it was not
+listed.
 
 **Acceptance Scenarios**:
 
@@ -213,6 +217,12 @@ against current evidence.
 4. **Given** an imported historical incident that matches a new alert's pattern, **When** a new
    investigation runs, **Then** the RCA lists it as a similar incident, labelled as imported, with a
    link to its original record or postmortem.
+5. **Given** new incident memory entries from grades or the import that have not yet been promoted,
+   **When** a new investigation runs, **Then** they are not used as similar incidents; **when** the
+   scheduled memory promotion benchmark runs and shows no regression against the baseline (or a
+   waiver is recorded), **Then** the batch is promoted and later investigations can retrieve its
+   entries; **when** the run shows a regression, **Then** the batch is rejected, its entries stay
+   out of retrieval, and a report lists the metric changes.
 
 ---
 
@@ -260,11 +270,12 @@ and confirm all are read operations.
 
 - Alert for a service that is not onboarded: recorded and shown as "not investigated (service not
   onboarded)"; no investigation runs.
-- Malformed or unauthenticated webhook payload: rejected, logged, and not investigated; failed
-  authentication and calls from outside the source's allowed networks are audited (FR-041).
-- Alert source floods RootTrail (misconfiguration or abuse): calls above the per-source rate limit
-  are rejected; alerts beyond a service's hourly investigation cap are recorded and correlated but
-  shown as "not investigated (capped)" (FR-041).
+- Malformed or unauthenticated webhook payload: rejected, logged, and not investigated; audited as
+  FR-041 (the canonical intake-hardening requirement) defines.
+- Alert source floods RootTrail (misconfiguration or abuse): rate limit and hourly cap apply as
+  defined in FR-041.
+- Alertmanager re-sends a firing alert (repeat notification): it updates the existing alert and
+  never opens a second investigation (FR-004).
 - Adversarial verification cannot run because of the hard deadline or the kill switch: the partial
   RCA is labelled "UNVERIFIED - partial", its confidence is capped, and it is excluded from accuracy
   KPIs (FR-037).
@@ -297,7 +308,13 @@ and confirm all are read operations.
 - No recent changes and no anomalies found: outcome is "insufficient evidence", not a guess.
 - Conflicting hypotheses with similar confidence: both are reported, ranked, with the evidence that
   would distinguish them as a suggested next step.
-- Resolver disagrees with all hypotheses: grade "wrong" with the actual cause, which enters memory.
+- Resolver disagrees with all hypotheses: grade "wrong" with the actual cause, which enters memory
+  as a pending entry (FR-042).
+- A recurring incident happens before the memory entry from its previous occurrence is promoted:
+  the earlier incident is not offered as a similar incident yet (leads lag by up to about one
+  benchmark cycle); the investigation still runs on current evidence. If the promotion benchmark
+  regresses, the batch is rejected with a report and stays out of retrieval until a waiver is
+  recorded; a corrected grade creates a new pending entry for the next batch (FR-042).
 
 ## Requirements *(mandatory)*
 
@@ -322,7 +339,13 @@ and confirm all are read operations.
   Prometheus-compatible metrics, Elasticsearch/OpenSearch logs, Kubernetes state and events, and
   recent deploys/changes from Git repositories.
 - **FR-006**: Every connector MUST be read-only; the system MUST NOT perform any write, change or
-  remediation on any external system in this feature.
+  remediation on any investigated system (telemetry, logs, clusters, repositories, alert sources)
+  in this feature. The only external writes allowed are RootTrail's own chat messages (RCA posts,
+  thread replies, ephemeral confirmations, dialogs and reminders) through the RootTrail bot to the
+  channels configured for a service (FR-020), or as a grade-reminder direct message to that
+  investigation's resolver (FR-029); they are an approved action type granted per service
+  by its onboarding and posting mode, MUST pass the same policy check as every other external call,
+  and MUST be audited as approved writes. Any other write is an unapproved action.
 - **FR-007**: System MUST record each evidence item with its source, the exact query or request as
   executed, the time range, and the returned data (or a reference to it).
 - **FR-008**: System MUST treat all gathered text (logs, events, alert annotations, commit messages)
@@ -339,17 +362,20 @@ and confirm all are read operations.
 - **FR-012**: System MUST run an adversarial verification step that attempts to falsify the leading
   hypothesis before reporting, and MUST record its findings and any resulting re-ranking.
 - **FR-013**: System MUST report "insufficient evidence" when no hypothesis meets the configured
-  confidence threshold, including the sources checked and suggested manual next steps.
+  confidence threshold, including the sources checked and suggested manual next steps. For an
+  "UNVERIFIED - partial" RCA (FR-037) the threshold is applied to the confidence before the cap,
+  so capping alone never turns it into "insufficient evidence".
 - **FR-014**: System MUST state in the RCA any data source that was unavailable or returned errors
   and how that limits the result.
-- **FR-015**: System MUST retrieve similar past incidents from incident memory, show them in the RCA
-  with the reason for similarity, and only rank a past cause if current evidence supports it.
+- **FR-015**: System MUST retrieve similar past incidents from incident memory as FR-042 allows, show them in the RCA with the reason for similarity, and only rank a
+  past cause if current evidence supports it.
 - **FR-037**: System MUST reserve budget (time and tokens) for one adversarial verification pass
   (FR-012) before evidence gathering starts, so that gathering cannot consume it. If verification
   is nevertheless skipped (kill switch or hard deadline), the RCA MUST be clearly labelled
-  "UNVERIFIED - partial" in Mattermost and the web UI, its confidence MUST be capped at a
-  configurable lower level, and it MUST be excluded from accuracy KPIs (top-1 accuracy, SC-003)
-  and from benchmark accuracy scoring.
+  "UNVERIFIED - partial" wherever it is shown (the web UI always, and Mattermost when it is posted;
+  an RCA halted by the kill switch is not posted and appears only in the web UI), its confidence
+  MUST be capped at a configurable lower level, and it MUST be excluded from accuracy KPIs (top-1
+  accuracy, SC-003) and from benchmark accuracy scoring.
 
 **Limits and control**
 
@@ -409,14 +435,27 @@ and confirm all are read operations.
 - **FR-031**: System MUST report, per service and overall for a chosen period: time to RCA (median
   and 90th percentile), auto-triage rate, top-1 accuracy, usefulness rating, cost per investigation,
   and count of unapproved actions.
-- **FR-032**: System MUST store each graded investigation (alert pattern, evidence summary,
-  hypotheses, grade, actual cause) in incident memory for retrieval by later investigations.
+- **FR-032**: System MUST capture every investigation outcome (completed, insufficient evidence,
+  partial, halted or failed: alert pattern, outcome, evidence summary, hypotheses, verification
+  status) as structured data in incident memory, and MUST add the grade and actual cause when the
+  investigation is graded. Only entries with a known actual cause (graded investigations and
+  imported incidents) are used for similar-incident retrieval; ungraded outcome entries are kept
+  for learning and evaluation (constitution Principle V).
 - **FR-033**: System MUST support a one-time import of past resolved incidents and postmortems for
   the pilot services. Imported content MUST be redacted (as in FR-009) before it is stored. Each
   imported incident MUST seed both incident memory (marked as imported, with its source reference)
   and the replay benchmark. The import MUST be repeatable without creating duplicates and MUST
   produce a report of records imported, skipped (with reason) and redacted. After launch, incident
-  memory grows from RootTrail's own graded investigations (FR-032).
+  memory grows from RootTrail's own investigation outcomes and grades (FR-032). Imported and graded entries
+  follow FR-042.
+- **FR-042**: New or changed incident memory entries (from outcomes and grades, FR-032, and from
+  the import, FR-033) MUST be stored as pending and MUST NOT be used for similar-incident retrieval until
+  promoted. A scheduled replay-benchmark run (default daily, configurable) MUST evaluate each batch
+  of pending entries against the current baseline; the batch MUST be promoted to active only if
+  the run shows no regression on the agreed benchmark metrics or a waiver is recorded with the
+  authenticated approval of both the tech lead and the product lead. On a regression the batch MUST be rejected, its entries MUST stay out
+  of retrieval, and a report of the metric changes MUST be kept. Retrieval MUST read active
+  entries with a known actual cause only; leads may therefore lag new grades and imports by up to one benchmark cycle.
 
 **Service onboarding**
 
@@ -438,14 +477,16 @@ and confirm all are read operations.
   addition to its authentication token, and, per service, a configurable hourly cap on started
   investigations. Alerts beyond the cap MUST be recorded and correlated but not investigated, and
   MUST be shown as "not investigated (capped)". Failed webhook authentication MUST write an audit
-  event.
+  event (de-duplicated as FR-035 allows).
 
 **Audit**
 
 - **FR-035**: System MUST record an immutable audit event for every posting-mode change,
   kill-switch activation and release, grade recorded or changed, service onboarding or
-  configuration change, historical import run, retention purge, external-system call, and rejected
-  webhook or chat callback (FR-039, FR-041). Audit
+  configuration change, historical import run, memory promotion decision (FR-042), retention purge,
+  external-system call, and rejected webhook or chat callback (FR-039, FR-041; webhook rejections
+  may be de-duplicated to one event per source address and reason per minute, and rate-limited
+  calls are counted in metrics rather than audited, so a flood cannot flood the audit record). Audit
   events MUST be retained for a configurable period, default 7 years (final value set by the
   security review), independently of the 1-year retention in FR-026, and then purged
   automatically. Audit events MUST record who did what, when and to which target, but MUST NOT
@@ -478,20 +519,33 @@ and confirm all are read operations.
   steps.
 - **Grade**: a resolver's verdict; correct/partial/wrong, actual cause, usefulness rating, grader,
   time, history.
-- **Incident Memory Entry**: a graded investigation or an imported historical incident stored for
+- **Incident Memory Entry**: an investigation outcome (with grade and actual cause once graded) or an imported historical incident stored for
   similarity retrieval; pattern, cause, evidence summary, provenance (graded investigation or
-  import, with source reference); may outlive the 1-year retention of its source data.
+  import, with source reference), promotion status (pending, active, rejected, superseded) and the
+  promotion batch it belongs to; only active entries are retrieved (FR-042); may outlive the 1-year
+  retention of its source data.
+- **Memory Promotion Batch**: a set of pending incident memory entries evaluated together by one
+  scheduled replay-benchmark run; the run and its baseline, regression result, any recorded waiver,
+  the decision (promoted or rejected), when and the report of metric changes (FR-042).
 - **Historical Incident Import**: one run of the one-time import; source, records imported, skipped
   (with reason) and redacted, who ran it and when.
 - **Benchmark Case**: a past incident (imported or graded) with its known actual cause, used by the
   replay benchmark to score agent releases.
 - **Audit Event**: a record of a configuration or onboarding change, posting-mode change,
-  kill-switch use, grade recorded or changed, historical import, retention purge, external call or
+  kill-switch use, grade recorded or changed, historical import, memory promotion decision,
+  retention purge, external call or
   rejected webhook/chat callback; who, what, when and
   target only; retained for its own configurable period (default 7 years, FR-035).
-- **Acknowledgement**: the first human acknowledgement of an alert; time, source (Alertmanager
-  silence, Mattermost Acknowledge button, or human action in RootTrail) and who, where known
-  (FR-036).
+- **Acknowledgement**: the first human acknowledgement of an alert as defined in FR-036 (the
+  canonical definition); time, source and who, where known.
+
+**Terminology: "partial"** - three distinct things share the word: (1) the grade **partially
+correct** (FR-028), a resolver verdict; (2) a **partial (budget)** result, an investigation that
+stopped at a budget limit and reports the best hypotheses so far (FR-016; outcome
+`PARTIAL_BUDGET`), which still ran verification and counts for accuracy; (3) the label
+**"UNVERIFIED - partial"**, an RCA whose verification was skipped (FR-037), with capped
+confidence and excluded from accuracy KPIs. A budget-partial RCA can also be "UNVERIFIED -
+partial" if the hard deadline then prevented verification.
 
 ## Success Criteria *(mandatory)*
 
@@ -500,16 +554,16 @@ and confirm all are read operations.
 - **SC-001**: For pilot-service alerts, the median time from alert firing to RCA posted is under 10
   minutes.
 - **SC-002**: At least 80% of alerts for pilot services are investigated and have an RCA (or
-  insufficient-evidence result) posted before the first human acknowledgement of the alert, which
-  is the earliest of an Alertmanager silence covering the alert, the Mattermost **Acknowledge**
-  button, or any human action on the investigation in RootTrail (FR-036).
+  insufficient-evidence result) posted before the first human acknowledgement of the alert, as
+  defined in FR-036.
 - **SC-003**: The top-ranked hypothesis is graded correct for at least 60% of graded investigations
   over the pilot (at least 50% to exit shadow mode); RCAs labelled "UNVERIFIED - partial" are
   excluded (FR-037).
 - **SC-004**: At least 70% of on-call engineers rate RCAs useful in the monthly survey and in-line
   usefulness ratings.
-- **SC-005**: Zero write, change or remediation actions are performed on any external system, as
-  shown by the audit record.
+- **SC-005**: Zero unapproved actions: no write, change or remediation is performed on any
+  investigated system, and the only writes in the audit record are approved chat messages
+  (FR-006), as shown by the audit record.
 - **SC-006**: 100% of reported hypotheses cite at least one evidence item that an engineer can open
   and reproduce.
 - **SC-007**: 100% of completed investigations have a complete, viewable trace; zero secrets or
@@ -538,11 +592,8 @@ mode without a spec change.
   with read-only credentials; obtaining that access is part of the pilot foundation phase.
 - "Time to RCA" is measured from the alert's start time to the RCA being posted to Mattermost.
 - "Auto-triaged" means an RCA or insufficient-evidence result was posted before the first human
-  acknowledgement of the alert. Confirmed by the product owner on 2026-12-09: the first human
-  acknowledgement is the earliest of an Alertmanager silence covering the alert (taken from the
-  silence's start time), the **Acknowledge** button on the Mattermost RCA post, or any human action
-  on the investigation in RootTrail (acknowledge, grade, usefulness rating, re-delivery request;
-  viewing alone does not count). Alerts whose investigation did not post a result (not
+  acknowledgement of the alert as defined in FR-036 (confirmed by the product owner on
+  2026-12-09). A silence counts from its start time; viewing alone does not count. Alerts whose investigation did not post a result (not
   investigated, halted, failed) are not auto-triaged. Paging-tool acknowledgements are not used
   because PagerDuty/Opsgenie intake is out of scope.
 - Audit events are retained for a configurable period, default 7 years, separate from the 1-year
@@ -561,9 +612,11 @@ mode without a spec change.
 - Web UI access uses the organisation's existing single sign-on with three roles (viewer, operator,
   auditor); engineers on a pilot service are viewers of that service through its owning groups, and
   the security reviewers hold the read-all auditor role (updated by the product owner on 2026-12-09,
-  FR-040).
+  FR-040). Global operations (global kill switch, imports, creating a service) additionally need
+  membership of a configured platform-operator group; benchmark and memory-promotion waivers need
+  the configured tech-lead and product-lead approver groups (FR-042).
 - English-language alerts, logs and RCAs only.
-- Out of scope for this feature: any remediation or write action; ServiceNow ticket updates;
+- Out of scope for this feature: any remediation or write action other than the approved chat messages of FR-006; ServiceNow ticket updates;
   PagerDuty/Opsgenie/ServiceNow intake (ServiceNow INC intake and work-note posting are the planned
   follow-on feature 002, targeted before pilot week 13); Splunk, Datadog, New Relic, Dynatrace, Loki and Tempo
   connectors; traces, profiling and memory-dump analysis; ITSM reporting; automatic problem tickets;
@@ -576,4 +629,5 @@ mode without a spec change.
 - Past resolved incidents and postmortems for the pilot services can be exported by the pilot teams
   into the documented import format; obtaining the export is part of the pilot foundation phase.
 - Grade reminders go to the resolver identified from the alert's acknowledgement (as a Mattermost
-  direct message), else to the service's Mattermost incident channel.
+  direct message), else as a reply in the RCA's own thread (the private shadow channel for a
+  service in shadow mode).

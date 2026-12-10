@@ -1,0 +1,42 @@
+# RootTrail local dev stack - alert rules for the demo workload (podinfo).
+# Tuned to fire within ~1-2 minutes of a fault injected by scripts/trigger-fault.ps1:
+# 10 s scrape/eval, 1 m rate window, 30 s "for".
+groups:
+  - name: demo-workload
+    rules:
+      - alert: DemoHighErrorRate
+        expr: |
+          (
+            sum by (job, service, namespace) (rate(http_requests_total{job="podinfo", status=~"5.."}[1m]))
+          /
+            sum by (job, service, namespace) (rate(http_requests_total{job="podinfo"}[1m]))
+          ) > 0.10
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "High 5xx error rate on {{ $labels.service }}"
+          description: "{{ $labels.service }} is answering {{ $value | humanizePercentage }} of requests with 5xx (threshold 10%) over the last minute."
+          dashboard: "http://localhost:3000/d/podinfo-overview/podinfo-overview"
+
+      - alert: DemoHighLatency
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le, job, service, namespace) (rate(http_request_duration_seconds_bucket{job="podinfo"}[1m]))
+          ) > 1
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "High p95 latency on {{ $labels.service }}"
+          description: "p95 request latency of {{ $labels.service }} is {{ $value | humanizeDuration }} (threshold 1s)."
+          dashboard: "http://localhost:3000/d/podinfo-overview/podinfo-overview"
+
+      - alert: DemoTargetDown
+        expr: up{job="podinfo"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Scrape target {{ $labels.instance }} ({{ $labels.service }}) is down"
+          description: "Prometheus has not been able to scrape {{ $labels.instance }} for more than 30s."

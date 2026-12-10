@@ -1,0 +1,4 @@
+# Local-only secrets for the dev stack (the root .gitignore ignores .env and .env.*).
+.env
+# ...but the template with local-only placeholder credentials is committed.
+!.env.example

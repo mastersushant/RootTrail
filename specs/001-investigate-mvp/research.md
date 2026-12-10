@@ -4,7 +4,8 @@
 
 Each item records **Decision**, **Rationale** and **Alternatives considered**. Items R1-R6 are the
 research questions set for this plan; R7-R21 resolve the remaining technical unknowns from the
-Technical Context. Fixed inputs (not re-litigated here): Java 21, Spring Boot 3.x, Spring AI, Gradle
+Technical Context; R22 records the incident-memory promotion gate (FR-042, product owner
+2026-12-09). Fixed inputs (not re-litigated here): Java 21, Spring Boot 3.x, Spring AI, Gradle
 Kotlin DSL, React + Vite + TypeScript + pnpm, PostgreSQL + pgvector, Helm, self-hosted open-weight
 models behind an OpenAI-compatible endpoint (vLLM), OIDC SSO with viewer/operator roles, Mattermost.
 
@@ -49,6 +50,16 @@ INTAKE ─► CONTEXT ─► PLAN ─► GATHER ─┐
    ReplicaSet R affected"), check them against evidence, and may request up to N falsification
    queries (same validated executor). Output: `VerifierFinding` = `supported | weakened | refuted`,
    contradicting evidence IDs, confidence adjustment.
+   **Refuted leader (Principle II)**: if the leader is refuted and another hypothesis that VERIFY
+   did not examine would move to rank 1, VERIFY runs one more pass on that new leader from what is
+   left of the verifier reserve (the reserve is sized for the first pass; the second pass is
+   bounded by the remainder and the deadline). A hypothesis is reported as the root cause (rank 1
+   with a confidence band) only if its verdict is `supported` or `weakened`. If the second pass
+   cannot run within the reserve or refutes the new leader too, the outcome is
+   `INSUFFICIENT_EVIDENCE` and the remaining hypotheses are listed as "unverified leads" (not root
+   causes, no band), with the verifier finding recorded. The kill-switch and hard-deadline cases
+   stay FR-037's "UNVERIFIED - partial". Lower-ranked hypotheses that VERIFY did not examine are
+   shown as "alternatives (not verified)", never as root causes.
 7. **RANK/CALIBRATE (deterministic)**: drop hypotheses with zero valid citations (FR-011: citation IDs
    must resolve to evidence items of this investigation), apply verifier adjustments, re-rank, map
    score to high/medium/low bands, and apply the per-service confidence threshold; if nothing passes
@@ -94,7 +105,8 @@ guided JSON decoding) make citation validation mechanical.
 
 Structural (these hold even if a model is fully manipulated):
 
-1. **No write capability exists.** The tool registry contains only read operations; connectors use
+1. **No write capability exists** for the model. The tool registry contains only read operations (the
+   bot's chat posts are issued by deterministic delivery code, never by a model intent); connectors use
    read-only credentials; the HTTP clients have a method/path allow-list guard (R15). A manipulated
    model has nothing harmful to call.
 2. **Models never call tools directly.** Model outputs are *plans* (structured JSON). The
@@ -198,8 +210,9 @@ for the 8-minute budget and fully in-boundary. Pseudonymisation preserves diagno
   source_fingerprint)`. Alertmanager and Grafana unified alerting both send a per-alert `fingerprint`
   in their webhook payloads; when it is missing, the fallback is a SHA-256 of the sorted label set
   excluding volatile labels (configurable; default excludes `pod`, `instance`, `container_id`,
-  `__*`). A re-fire with the same `alert_key` while an investigation for it is open or within the
-  correlation window updates the existing `alert` row (`last_seen_at`, `notification_count`, status)
+  `__*`). A re-fire with the same `alert_key` while its investigation is queued, running or
+  reporting, or ended less than the correlation window ago (data-model `Alert.alert_key` canonical
+  rule), updates the existing `alert` row (`last_seen_at`, `notification_count`, status)
   and attaches nothing new (FR-004, US5-1).
 - **Correlation (grouping)**: per service, an alert joins the service's *open group* if one exists
   whose `group_opened_at` is within the window (default 10 min, per-service configurable) and whose
@@ -221,7 +234,8 @@ for the 8-minute budget and fully in-boundary. Pseudonymisation preserves diagno
   50; in-memory per replica, so the effective limit is × replicas; accepted for the pilot by the
   product owner on 2026-12-09, with a move to a shared Postgres-backed limit before scale-out
   tracked as follow-up FU-1 in plan.md) → else 429 with `Retry-After`.
-  Failures of (1) and (2) write a `CALLBACK_REJECTED` audit event, de-duplicated to one per source
+  Failures of (1) and (2) write a `WEBHOOK_AUTH_REJECTED` audit event (distinct from the Mattermost
+  `CALLBACK_REJECTED`), de-duplicated to one per source
   address and reason per minute so a flood cannot grow the audit table; 429s are only counted in
   metrics. The NetworkPolicy additionally limits ingress to the app to the Ingress controller.
 - **Per-service hourly cap (FR-041)**: inside the same advisory-locked grouping transaction, opening
@@ -317,7 +331,8 @@ via a Helm Job):
    writing.
 2. Redact every text field and attachment through the R3 pipeline *before* persistence.
 3. Upsert by (`sourceSystem`, `sourceId`) so re-runs do not duplicate (FR-033).
-4. Create an `IncidentMemoryEntry` (`provenance=IMPORTED`, `source_ref`), embed it (R8).
+4. Create an `IncidentMemoryEntry` (`provenance=IMPORTED`, `source_ref`, `status=PENDING` in the
+   open promotion batch), embed it (R8); it becomes retrievable only after promotion (R22, FR-042).
 5. Create a `BenchmarkCase`: `REPLAYABLE` if `evidenceSnapshot` is present (fixture connectors can
    serve it), otherwise `LABEL_ONLY` (scored on retrieval and hypothesis category only).
 6. Write an `ImportRun` report: imported / skipped (reason per line) / redaction counts per type.
@@ -361,7 +376,9 @@ blocks the internet. Structured output
 uses `response_format: json_schema` (vLLM guided decoding). The gateway wraps calls with budget
 (R5), kill-switch check (R11), redaction assertion, trace recording and OTel/Micrometer
 observation. Routing config is versioned with the release so benchmark runs (R17) pin it. Concrete
-model choice is a pilot-foundation activity measured on the benchmark, not a code decision.
+model choice is a pilot-foundation activity measured on the benchmark, not a code decision: the
+`<open-weight-*>` names above are deliberate placeholders until the per-role model-selection
+evaluation (tasks.md) pins them from the benchmark results.
 
 **Rationale**: Satisfies "callers MUST NOT bind to a specific model or serving engine": callers name
 a role, not a model. Spring AI's OpenAI client covers vLLM, and any other OpenAI-compatible
@@ -380,7 +397,9 @@ self-hosted server (TGI, SGLang, llama.cpp server) without code changes.
 configuration, default 1024). `incident_memory_entry.embedding vector(1024)` with an HNSW index
 (`vector_cosine_ops`); each row stores `embedding_model` so a model change triggers a re-embed job
 rather than mixed spaces. The text embedded is a canonical, redacted "incident signature": service,
-alert names, key labels, symptom summary, root-cause category. Retrieval is hybrid: filter by
+alert names, key labels, symptom summary, root-cause category. Retrieval reads only entries with
+`status=ACTIVE`, i.e. promoted through the benchmark gate (R22, FR-042; a partial HNSW index on
+`ACTIVE` rows). Retrieval is hybrid: filter by
 service (and optionally dependent services), top-k = 20 by cosine, then re-score with deterministic
 features (alert-name overlap, same root-cause category, recency) and keep the top 3. The
 **comparability check** (Principle V) is enforced by R1: a memory lead becomes a hypothesis only if
@@ -467,7 +486,11 @@ scope), intake (alerts recorded as `NOT_INVESTIGATED_STOPPED`), and before every
 call; running investigations for the scope are cancelled (interrupt) and finalised as `HALTED`
 with a partial RCA *not* posted (only shown in the UI). Worst-case latency is poll interval + one
 in-flight call cancellation, well under 10 s (FR-017). On release, queued items resume; alerts
-received while halted stay visible as "not investigated (stopped)" (US7-2).
+received while halted stay visible as "not investigated (stopped)" (US7-2). **Out-of-process
+agent activity** honours the switch too: the `eval/` harness Jobs (pilot suite, release gate,
+memory promotion) and the import Job wire the same `KillSwitchGuard` (LISTEN plus poll, fail
+closed on staleness) around their model and embedding calls, so an active global switch stops
+their model traffic within 10 s and the run ends as failed (nothing promoted or gated as passed).
 
 **Fail-closed (FR-038, product owner 2026-12-09)**: `KillSwitchState` records `confirmedAt`, the
 last time the replica read the `kill_switch` table (or received a `NOTIFY` on a live connection).
@@ -543,10 +566,26 @@ awkward); Quartz/JobRunr (rejected: more than needed; JobRunr's priority queues 
 - **Shadow vs. assist**: channel chosen from the service's posting mode at *delivery* time; mode
   changes are audited (FR-022).
 - **Reminders** (FR-029): hourly job finds investigations ungraded 24 h after resolution and sends
-  one DM to the resolver (`POST /api/v4/channels/direct` + post), else a reply in the incident
-  channel thread.
+  one DM to the resolver (`POST /api/v4/channels/direct` + post), else a reply in the RCA's own
+  thread (the shadow channel for a SHADOW service, never the incident channel).
 - Mattermost must allow callbacks to the in-cluster RootTrail host
   (`ServiceSettings.AllowedUntrustedInternalConnections`).
+- **Reminder recipient**: `investigation.resolver` is filled from the acknowledging identity
+  (`acknowledged_by`/`human_action_by`) when it is an SSO or Mattermost identity; a free-text
+  silence `createdBy` is never used, and without a resolver the reminder is a reply in the RCA's own thread.
+- **Writes are policy-gated and audited** (FR-006, constitution III/VII): `MattermostClient` sends
+  every request through a `safety.policy` `ChatWriteGuard` with a wire allow-list (`POST
+  /api/v4/posts`, `PUT /api/v4/posts/{id}/patch`, `POST /api/v4/posts/ephemeral`, `POST
+  /api/v4/actions/dialogs/open`, `POST /api/v4/channels/direct`, `GET /api/v4/users/{id}`); a post
+  is allowed only to a channel configured on the investigation's service (shadow, incident, or a DM
+  to its resolver) and while the kill switch allows it. Every call is an `EXTERNAL_CALL` audit event
+  (`WRITE` with `approved=true` for posts, `READ` for user lookups); anything else is blocked and
+  audited as `EXTERNAL_CALL_BLOCKED`. Model calls are audited as `EXTERNAL_CALL` `READ` by the
+  guarded gateway.
+- **Tests**: delivery and callback tests use **WireMock** as the Mattermost API (fast, no Docker,
+  exact payload and fault injection: 403/404/429/5xx/timeouts); one optional Mattermost
+  Testcontainer smoke test (tag `mattermostSmoke`, not part of `check`) posts a real message and
+  opens a dialog against the real server API version.
 
 **Rationale**: Uses only self-hosted Mattermost APIs; dialog is the supported way to collect free
 text from a button press.
@@ -577,7 +616,8 @@ services, traces, KPIs and audit events and has no change rights (not even gradi
 resolved SSO identity; MCP calls apply it to the token's groups. UI and API share one origin through the Ingress
 (`/` → UI nginx, `/api`, `/oauth2`, `/login` → app). Machine endpoints use separate auth:
 webhooks (per-source bearer token, constant-time compare), Mattermost callbacks (HMAC context);
-failures of either return 401 and write a `CALLBACK_REJECTED` audit event. `/mcp` is a resource
+failures return 401 and write a `WEBHOOK_AUTH_REJECTED` (webhooks) or `CALLBACK_REJECTED`
+(Mattermost) audit event. `/mcp` is a resource
 server endpoint (product owner, 2026-12-09): exposed only through a separate internal Ingress (never
 the internet-facing one), it requires an OIDC access token (`Authorization: Bearer`, validated
 against the org IdP's JWKS) whose group claim maps to `OPERATOR`; no session cookie is accepted there.
@@ -621,7 +661,11 @@ Each implementation is a package of the `connectors` module (`prometheus`, `elas
 `kubernetes`, `git`); ArchUnit rules (R21) keep them independent of each other and reachable from
 other modules only through `spi` (wiring happens in `app`). The module also holds an `alertsource`
 package with a read-only Alertmanager silences reader used only for acknowledgement tracking (R20);
-it is not an evidence connector but uses the same read-only guard.
+it is not an evidence connector but is a connector in the constitution's sense (it calls an external
+system), so it uses the same read-only guard and has its own contract test covering C1, C2, C3,
+C4, C7, C8 and C9; C5 (pagination) is not applicable because the Alertmanager v2 silences API has
+no paging parameters and returns the full list (the reader caps it instead, C8), and C6 (scope) is
+not applicable because it reads only the configured alert-source instances (connector-spi.md).
 
 **Contract tests**: an abstract JUnit 5 `ConnectorContractTest` in the `connectors` module's
 `testFixtures` source set
@@ -642,6 +686,10 @@ becomes a tombstone (`status=PURGED`, IDs, service, timestamps, outcome category
 retained, all content nulled) so memory entries and KPI aggregates still resolve. Monthly
 `kpi_snapshot` rows are computed before purge so historical KPIs survive. `incident_memory_entry`
 and `benchmark_case` are not purged (spec: derived entries may be kept). Purges are audited.
+`RetentionJob` lives in `app` (scheduling, clock, row-wise purges of the non-trace tables), but
+every purge or partition drop of `trace_step`, `evidence_item` and `audit_event`, and the
+`RETENTION_PURGE` anchor event, goes through `safety.trace` (`TraceRetentionPurger`), so ArchUnit
+rule 4 (R21: only `safety.trace` writes or purges trace and audit tables) holds without exception.
 
 **Backups (product owner, 2026-12-09)**: the CloudNativePG cluster's base backups and WAL archive
 (PITR window) are retained for **35 days**, so content purged at 365 days persists in backups for at
@@ -683,9 +731,29 @@ rate, unverified rate (cases whose RCA came out "UNVERIFIED - partial"; these ar
 accuracy metrics and reported as a count, FR-037), mean tokens/tool calls/latency, injection-corpus
 pass rate. Outputs JSON + Markdown report as a
 CI artifact; a baseline file per release enables the "no regression without waiver" gate
-(Principle IV). Two suites: a small synthetic suite committed in `eval/cases/synthetic` (runs in CI
-against a small model or recorded model responses), and the real pilot suite stored in Postgres
-(`benchmark_case`), run in-cluster by a scheduled/manual Job, because real cases are internal data.
+(Principle IV). For the CI synthetic suite the waiver is a reviewed file
+`eval/baselines/waivers/<release>.yaml` (approvers: tech lead and product lead, reason, waived
+metrics with the accepted values, expiry); the harness fails the build on a regression unless a
+matching, unexpired waiver exists, and copies the waiver into the report. For in-cluster runs the
+waiver is recorded in `benchmark_run.waiver` as authenticated approvals from the configured
+tech-lead and product-lead groups (`roottrail.benchmark.waiver.approver-groups`, two different
+users); CI waiver files are protected by CODEOWNERS requiring the same two reviewers. **Release
+gate (Principle IV)**: every release candidate (app image, prompts, routing, embedding model)
+runs the pilot suite in the pilot cluster before it is promoted there (`--suite pilot --release
+<version>`); a regression sets `gate_status=FAILED` and blocks promotion unless waived
+(`gate_status=WAIVED`); every run's report is published per release (`GET
+/api/v1/admin/benchmark-runs`). A re-embed for an `embedding_model` change runs only after its
+release passed this gate. Suites: a small synthetic suite committed in
+`eval/cases/synthetic` (runs in CI against a small model or recorded model responses); the real
+pilot suite stored in Postgres (`benchmark_case`), run in-cluster by a scheduled/manual Job, because
+real cases are internal data; and the memory promotion suite (`MEMORY_PROMOTION`, R22), the pilot
+cases replayed with and without the pending memory batch. Pilot cases come from the import
+(`origin=IMPORTED`) and from graded investigations (`origin=GRADED_INVESTIGATION`): a graded
+investigation whose evidence items are still stored becomes a `REPLAYABLE` case with its recorded,
+redacted connector responses as the fixture (shadow-mode evidence capture, plan risk 3), labelled
+with the latest grade's actual cause and category; `UNVERIFIED - partial` investigations are not
+used as labels. The same harness selects the model per role (R7): each candidate profile for a
+role is scored on the synthetic and pilot suites and the winner is pinned in the routes.
 
 **Alternatives considered**: LLM-as-judge scoring as the primary metric (rejected: self-grading bias;
 kept as an optional secondary signal with a different model); storing real cases in Git (rejected:
@@ -725,9 +793,10 @@ service and calibrated during shadow mode using reliability diagrams from grades
 adjusted scores are both stored. When VERIFY did not run (FR-037), every adjusted score is capped at
 `roottrail.verification.unverified-confidence-cap` (default 0.49, accepted by the product owner on
 2026-12-09, so the band is at most "low") and
-the RCA carries the "UNVERIFIED - partial" label; if the cap leaves no hypothesis above the
-reporting threshold, hypotheses are still listed under that label rather than being turned into
-"insufficient evidence", so the engineer sees the leads.
+the RCA carries the "UNVERIFIED - partial" label; the reporting threshold is applied before the
+cap (FR-013), so capping alone never turns the RCA into "insufficient evidence". The cap must stay below
+the MEDIUM band: configuration accepts 0.0 to 0.49 and the startup validator rejects 0.5 or more. A rank-1 hypothesis with verdict `refuted` or `not verified`
+is never reported as the root cause in a VERIFIED RCA (R1 "Refuted leader").
 
 ---
 
@@ -784,7 +853,7 @@ boundaries are packages inside them, enforced by ArchUnit tests that run in `che
 
 | Module | Packages (`com.roottrail.<module>.…`) | Depends on |
 |---|---|---|
-| `domain` | entities, value types, ids, enums, `Clock`, errors, ports (repositories, `ServiceCatalog`, `SimilarIncidentFinder`, `RcaPublisher`, `GradeRecorder`, `SilenceSource`) | nothing (no Spring) |
+| `domain` | entities, value types, ids, enums, `Clock`, errors, ports (repositories, `ServiceCatalog`, `SimilarIncidentFinder`, `RcaPublisher`, `GradeRecorder`, `SilenceSource`, `AcknowledgementRecorder`, `ServiceAccessPolicy`, `InvestigationOutcomeSink`) | nothing (no Spring) |
 | `connectors` | `spi`; `prometheus`, `elasticsearch` (ES + OpenSearch), `kubernetes`, `git`; `alertsource` (read-only silences reader); `testFixtures`: `ConnectorContractTest`, `fixture` | `domain` |
 | `safety` | `redaction`, `policy` (scope + read-only guard), `budget`, `killswitch`, `trace` (append-only trace + audit stores, hash chain) | `domain`, `connectors` (`spi` only) |
 | `llm` | gateway, routing profiles, Spring AI clients | `domain`, `safety` |
@@ -795,6 +864,10 @@ boundaries are packages inside them, enforced by ArchUnit tests that run in `che
 
 `investigation` and `knowledge` are peers: they meet only through `domain` ports and are wired in
 `app`, so neither depends on the other. Gradle enforces the module-level direction (no cycles).
+Per-service access control (FR-040) is a `domain` port, `ServiceAccessPolicy` (caller's visible
+service set, may-grade and may-configure checks), implemented in `app.security` from the OIDC group
+claims; `investigation` (query scoping), `knowledge` (grading) and `delivery` (Mattermost callback
+owning-group check) depend only on the port, never on `app`.
 
 ArchUnit rules (in `app` tests, which see every module, plus per-module tests where local):
 
@@ -809,13 +882,16 @@ ArchUnit rules (in `app` tests, which see every module, plus per-module tests wh
    decorators. `investigation` receives only the decorated `Connector` registry
    (policy → tracing → redaction → implementation).
 4. Each `safety` package (`redaction`, `policy`, `budget`, `killswitch`, `trace`) is a slice with no
-   cycles; only `safety.trace` writes `trace_step` and `audit_event`; audit events are built only
-   through its typed builders.
+   cycles; only `safety.trace` writes, purges or drops partitions of `trace_step`, `evidence_item`
+   and `audit_event` (the `app` `RetentionJob` calls `safety.trace.TraceRetentionPurger`; no
+   exception to this rule); audit events are built only through its typed builders.
 5. Spring AI chat/embedding model classes are used only in `llm` (and the MCP server starter only in
    `app`); Mattermost API code only in `delivery.mattermost`; nothing outside `delivery` references
    `delivery.mattermost`.
 6. No package cycles across the whole code base (`slices().matching("com.roottrail.(*)..")` and per
    module sub-slices).
+7. Implementations of `domain` ports that need security context (`ServiceAccessPolicy`) live only
+   in `app`; no class outside `app` references `com.roottrail.app..`.
 
 Each `safety` package keeps its own test classes (redaction corpus and property tests, read-only
 guard, budget, kill switch latency, hash chain), so the security and risk partner can still review
@@ -832,3 +908,60 @@ build and dependency overhead disproportionate for a 3-5 service pilot); a singl
 packages only (rejected: nothing would stop `domain` from depending on vendors or Spring at compile
 time, and `eval/` needs a reusable fixture/test-fixture artifact); Spring Modulith (acceptable later
 for its module documentation, but ArchUnit alone covers the rules here without another dependency).
+
+---
+
+## R22. Incident-memory promotion gate (Principle V, FR-042)
+
+**Decision** (product owner, 2026-12-09): new incident memory reaches similar-incident retrieval
+only through a **batch promotion gate** run on the replay benchmark.
+
+- **Write path**: `MemoryWriter` (every finished investigation as `INVESTIGATION_OUTCOME`, then
+  grades, FR-032) and the importer (FR-033) create
+  `incident_memory_entry` rows with `status=PENDING` in the single `OPEN` `memory_promotion_batch`
+  (data-model). The content of an `ACTIVE` entry is never edited: a grade change or an import
+  re-run with changed content writes a new `PENDING` entry with `supersedes_entry_id`; the old
+  entry stays retrievable until the new one is promoted, then becomes `SUPERSEDED`.
+- **Read path**: `SimilarIncidentRetriever` (R8) filters `status=ACTIVE` and provenance
+  `GRADED_INVESTIGATION` or `IMPORTED` (partial HNSW index), so pending, rejected, superseded and
+  ungraded outcome entries are never offered as leads.
+- **Gate**: a Helm CronJob `roottrail-memory-promotion` (schedule `roottrail.memory.promotion.schedule`,
+  default daily 02:00) runs the `eval/` harness image in `--suite memory-promotion` mode, so
+  benchmark code stays out of the app image (Complexity Tracking #2). It (1) closes the `OPEN`
+  batch (`EVALUATING`) and opens a new one; an empty batch is closed as `PROMOTED` without a run;
+  (2) replays the pilot cases (R17) twice with the same `model_routing_version`: the baseline with
+  `ACTIVE` entries only (reused from the last accepted run if neither the routing version nor the
+  active set changed) and the candidate with `ACTIVE` plus the batch; replay excludes memory
+  entries derived from the replayed case itself (leave-one-out), so an entry cannot score its own
+  incident; `LABEL_ONLY` cases are scored on retrieval and category only; (3) compares the agreed
+  metrics (top-1, top-3, citation validity, injection pass rate; unverified cases excluded,
+  FR-037); a drop larger than `roottrail.memory.promotion.tolerance` (default 0.0) is a
+  regression; (4) records the `benchmark_run` (`suite=MEMORY_PROMOTION`), the batch `report` and
+  the decision: no regression → `PROMOTED` (entries `ACTIVE`, `promoted_at` set, superseded
+  entries `SUPERSEDED`); regression → `REJECTED` (entries `REJECTED`, report kept). Each decision
+  writes a `MEMORY_PROMOTION_DECIDED` audit event (metadata only).
+- **Waiver**: a rejected batch is promoted only through a waiver approved by the tech lead and the
+  product lead, each authenticating and approving separately (`POST
+  /api/v1/admin/memory-batches/{id}/waiver-approvals`; the caller must belong to one of the
+  configured approver groups; the batch is promoted when both groups have approved, by two
+  different users), as Principle IV requires for any regression.
+- **Failure**: if the run cannot complete (model unavailable, Job failure), nothing is promoted; the
+  batch's entries move to the current `OPEN` batch and are evaluated at the next cycle.
+- **Lag**: leads lag new grades and imports by up to one cycle plus the run time (about a day by
+  default), accepted by the product owner. After the one-time import (SC-012) the operator may
+  start the CronJob once by hand (`kubectl create job --from=cronjob/roottrail-memory-promotion`)
+  so imported memory is active before shadow mode starts.
+- **Comparability check** (Principle V, third rule) is unchanged: an active lead still becomes a
+  hypothesis only with current evidence (R8, FR-015).
+
+**Rationale**: Principle V requires learned artifacts, which include similar-incident examples, to
+reach production only through the benchmark gate (Principle IV). Batching amortises the cost of a
+benchmark run over a day of grades; paired baseline/candidate runs under the same routing version
+isolate the effect of the memory change from model drift; leave-one-out keeps the score honest.
+
+**Alternatives considered**: no gate, relying on the evidence comparability check alone (rejected:
+violates Principle V's benchmark rule); a benchmark run per entry (rejected: cost and latency of a
+full replay per grade); gating memory only with each software release (rejected: memory changes
+daily, releases are rarer, so leads would lag by weeks); manual review of each entry (rejected: not
+measured, does not scale); promoting automatically and rolling back on a later regression
+(rejected: un-gated content would already have influenced investigations).
