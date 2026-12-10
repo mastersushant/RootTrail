@@ -8,17 +8,31 @@ Thumbs.db
 .vscode/
 *.swp
 
-# Java / Gradle
-.gradle/
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+.coverage
+htmlcov/
+reports/
+
+# Build output
 build/
 out/
-*.class
 
 # Node / pnpm
 node_modules/
 dist/
 .pnpm-store/
 coverage/
+test-results/
+playwright-report/
+*.tsbuildinfo
 
 # Env and secrets
 .env

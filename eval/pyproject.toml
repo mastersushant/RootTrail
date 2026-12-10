@@ -1,0 +1,31 @@
+[project]
+name = "roottrail-eval"
+version = "0.1.0"
+description = "RootTrail RCA evaluation harness (replay benchmark, release gate); never part of the runtime image"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "roottrail-connectors",
+  "roottrail-investigation",
+  "roottrail-knowledge",
+  "roottrail-llm",
+  # Data dependency only: the packaged Alembic revisions for the release-gate scratch database,
+  # read through importlib.resources (T175d). No roottrail_app code is imported (import-linter).
+  "roottrail-app",
+]
+
+[project.scripts]
+roottrail-eval = "roottrail_eval.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/roottrail_eval"]
+
+[tool.uv.sources]
+roottrail-connectors = { workspace = true }
+roottrail-investigation = { workspace = true }
+roottrail-knowledge = { workspace = true }
+roottrail-llm = { workspace = true }
+roottrail-app = { workspace = true }

@@ -1,0 +1,22 @@
+[project]
+name = "roottrail-llm"
+version = "0.1.0"
+description = "RootTrail model gateway and per-role model routing"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "roottrail-domain",
+  "roottrail-safety",
+  "pydantic-ai-slim[openai]>=0.0.20",
+  "openai>=1.58",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/roottrail_llm"]
+
+[tool.uv.sources]
+roottrail-domain = { workspace = true }
+roottrail-safety = { workspace = true }

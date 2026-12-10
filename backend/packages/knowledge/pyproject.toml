@@ -1,0 +1,25 @@
+[project]
+name = "roottrail-knowledge"
+version = "0.1.0"
+description = "RootTrail incident memory, historical import, grading, KPIs and benchmark cases"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "roottrail-domain",
+  "roottrail-safety",
+  "roottrail-llm",
+  "sqlalchemy[asyncio]>=2.0.36",
+  "pgvector>=0.3.6",
+  "jsonschema>=4.23",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/roottrail_knowledge"]
+
+[tool.uv.sources]
+roottrail-domain = { workspace = true }
+roottrail-safety = { workspace = true }
+roottrail-llm = { workspace = true }

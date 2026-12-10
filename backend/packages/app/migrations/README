@@ -1,0 +1,3 @@
+Alembic migrations for RootTrail (research R9). The environment (env.py, T019) and the revisions in
+versions/ (0001-0013, pre-assigned per phase in tasks.md) are packaged into the roottrail-app wheel
+as roottrail_app/migrations and run only by `roottrail-worker job migrate` (the Helm migration Job).

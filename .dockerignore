@@ -1,0 +1,22 @@
+# Build contexts are the repo root (backend/Dockerfile, eval/Dockerfile, ui/apps/web/Dockerfile).
+.git
+.github
+.claude
+.specify
+**/.venv
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+**/.hypothesis
+**/node_modules
+**/dist
+**/coverage
+**/test-results
+**/playwright-report
+**/*.log
+**/.env
+**/.env.*
+deploy
+docs
+reports

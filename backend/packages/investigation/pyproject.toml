@@ -1,0 +1,26 @@
+[project]
+name = "roottrail-investigation"
+version = "0.1.0"
+description = "RootTrail intake, correlation, queue and investigation pipeline"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "roottrail-domain",
+  "roottrail-connectors",
+  "roottrail-safety",
+  "roottrail-llm",
+  "sqlalchemy[asyncio]>=2.0.36",
+  "pyyaml>=6.0.2",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/roottrail_investigation"]
+
+[tool.uv.sources]
+roottrail-domain = { workspace = true }
+roottrail-connectors = { workspace = true }
+roottrail-safety = { workspace = true }
+roottrail-llm = { workspace = true }

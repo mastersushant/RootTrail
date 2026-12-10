@@ -1,0 +1,9 @@
+# Local cluster (kind/k3d) overrides for the Helm smoke test (quickstart §5).
+global:
+  profile: local
+
+images:
+  pullPolicy: Never
+
+api:
+  replicas: 1

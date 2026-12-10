@@ -1,0 +1,145 @@
+# RootTrail CI (tasks T015, T015a, T015b). Needs no repository secrets: images are pushed only on
+# main and only when the in-boundary registry is configured (repository variable ROOTTRAIL_REGISTRY
+# plus secrets ROOTTRAIL_REGISTRY_USER / ROOTTRAIL_REGISTRY_PASSWORD); otherwise they are built and
+# tested but not pushed.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.11.19"
+  PNPM_VERSION: "10.34.9"
+  NODE_VERSION: "22"
+
+jobs:
+  check:
+    name: backend check
+    runs-on: ubuntu-24.04 # has Docker; Testcontainers integration and safety tests run here
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require Docker (integration and safety tests must not be skipped)
+        run: docker info
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv python install 3.13
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pyright
+      - run: uv run lint-imports
+      - name: pytest (unit, contract, integration, safety; Docker-based tests included)
+        run: uv run pytest
+
+  ui:
+    name: ui
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm --filter @roottrail/web exec playwright install --with-deps chromium
+      - run: pnpm --filter @roottrail/web exec playwright test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: ui/apps/web/playwright-report
+          retention-days: 7
+
+  # The synthetic eval suite step (`uv run --package roottrail-eval roottrail-eval run --suite
+  # synthetic`, report as artifact, fails on regression without a waiver) is added once the
+  # harness exists (T095/T096); it is non-blocking until then.
+
+  helm:
+    name: helm lint + kubeconform
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.0
+      - name: Install kubeconform
+        run: |
+          curl -sSfL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
+            | tar -xz -C /usr/local/bin kubeconform
+      - run: helm lint deploy/charts/roottrail -f deploy/charts/roottrail/values-local.yaml
+      - run: helm lint deploy/charts/roottrail -f deploy/charts/roottrail/values-pilot.yaml
+      - name: kubeconform
+        run: |
+          for values in values-local.yaml values-pilot.yaml; do
+            helm template roottrail deploy/charts/roottrail -f deploy/charts/roottrail/$values \
+              | kubeconform -strict -summary -ignore-missing-schemas
+          done
+
+  images:
+    name: container images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: [check, ui]
+    env:
+      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ROOTTRAIL_REGISTRY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build backend image
+        run: docker build --progress=plain -f backend/Dockerfile -t roottrail-backend:ci .
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv python install 3.13
+      - run: uv sync --frozen
+      - name: Runtime image content test (T015b)
+        run: uv run pytest -m image
+        env:
+          ROOTTRAIL_BACKEND_IMAGE: roottrail-backend:ci
+      - name: Build UI image
+        run: docker build --progress=plain -f ui/apps/web/Dockerfile -t roottrail-ui:ci .
+      - name: Build eval image
+        run: docker build --progress=plain -f eval/Dockerfile -t roottrail-eval:ci .
+      - name: Log in to the in-boundary registry
+        if: env.PUSH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ vars.ROOTTRAIL_REGISTRY }}
+          username: ${{ secrets.ROOTTRAIL_REGISTRY_USER }}
+          password: ${{ secrets.ROOTTRAIL_REGISTRY_PASSWORD }}
+      - name: Push images tagged with the release version
+        if: env.PUSH == 'true'
+        env:
+          REGISTRY: ${{ vars.ROOTTRAIL_REGISTRY }}
+        run: |
+          version="$(grep -m1 '^version' backend/packages/app/pyproject.toml | cut -d'"' -f2)-${GITHUB_SHA::12}"
+          for image in backend ui eval; do
+            docker tag "roottrail-$image:ci" "$REGISTRY/roottrail-$image:$version"
+            docker push "$REGISTRY/roottrail-$image:$version"
+          done

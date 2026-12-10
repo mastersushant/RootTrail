@@ -1,0 +1,24 @@
+[project]
+name = "roottrail-connectors"
+version = "0.1.0"
+description = "RootTrail Connector SPI v1 and read-only connector implementations"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "roottrail-domain",
+  "httpx>=0.28",
+  "elasticsearch>=8.17,<9",
+  "opensearch-py>=2.8",
+  "kubernetes>=31",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/roottrail_connectors"]
+# Test fixtures (T045, T091a, T004a) never ship in a wheel or the runtime image.
+exclude = ["src/roottrail_connectors/testing"]
+
+[tool.uv.sources]
+roottrail-domain = { workspace = true }

@@ -1,0 +1,9 @@
+# Pilot deployment overrides (3-5 services, shadow mode first).
+global:
+  profile: pilot
+
+api:
+  replicas: 2
+
+worker:
+  replicas: 1

@@ -1,0 +1,48 @@
+# Default values for the RootTrail chart. Workload templates are added by later tasks; this file
+# holds the shared shape they read. Images are referenced by digest (CI pushes them, T015a).
+
+global:
+  # ROOTTRAIL_PROFILE: local | test | pilot
+  profile: pilot
+
+images:
+  # Backend image (roottrail-api, roottrail-worker, migration Job, content-audit CronJob)
+  backend:
+    repository: roottrail-backend
+    digest: ""
+  ui:
+    repository: roottrail-ui
+    digest: ""
+  # Eval image (release-gate hook Job, memory-promotion benchmark CronJob)
+  eval:
+    repository: roottrail-eval
+    digest: ""
+  pullPolicy: IfNotPresent
+
+api:
+  replicas: 2
+  port: 8080
+
+worker:
+  replicas: 1
+  healthPort: 9464
+
+# Model profiles point at the platform-owned shared vLLM service (plan P2); the chart ships no
+# model server. Base URLs must resolve to allowed in-cluster/private CIDRs.
+models:
+  baseUrl: ""
+  profiles: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
