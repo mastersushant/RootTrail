@@ -7,13 +7,17 @@ worker process; only `roottrail-worker job migrate` (the Helm migration Job) app
 import argparse
 import asyncio
 import contextlib
+import os
 import signal
 import sys
 from collections.abc import Mapping, Sequence
 
 from roottrail_app.config import Settings
 from roottrail_app.jobs import JOBS, Job
-from roottrail_app.worker.scheduler import SCHEDULED_TASKS, run_scheduler
+from roottrail_app.observability.telemetry import configure_telemetry, install_global_telemetry
+from roottrail_app.worker.runtime import WorkerRuntime
+
+SERVICE_NAME = "roottrail-worker"
 
 
 def build_parser(jobs: Mapping[str, Job]) -> argparse.ArgumentParser:
@@ -40,10 +44,18 @@ def _install_stop_handlers(stop: asyncio.Event) -> None:
             return
 
 
-async def run_worker() -> None:
+async def run_worker(settings: Settings) -> None:
+    """Run the worker until SIGINT/SIGTERM: scheduler, worker-call executor, health/metrics."""
     stop = asyncio.Event()
     _install_stop_handlers(stop)
-    await run_scheduler(SCHEDULED_TASKS, stop)
+    telemetry = configure_telemetry(
+        os.environ.get("OTEL_SERVICE_NAME", SERVICE_NAME), settings.observability
+    )
+    install_global_telemetry(telemetry)
+    try:
+        await WorkerRuntime.build(settings, telemetry=telemetry).run(stop)
+    finally:
+        telemetry.shutdown()
 
 
 def run_job(job: Job, settings: Settings, args: argparse.Namespace) -> int:
@@ -64,7 +76,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "job":
         return run_job(JOBS[args.job], settings, args)
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(run_worker())
+        asyncio.run(run_worker(settings))
     return 0
 
 

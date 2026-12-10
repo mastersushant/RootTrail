@@ -1,0 +1,205 @@
+{{- /*
+NetworkPolicies (T057; plan P15, P16, P18; HLD §8.1, §9.4.8; quickstart V12).
+Default deny (ingress and egress) for every RootTrail pod, then per-workload allow-lists:
+- roottrail-api: ingress from the (public and internal) Ingress controllers and Prometheus;
+  egress Postgres, the OIDC IdP, the OTel Collector and Mattermost (the three callback
+  follow-ups only) - no data sources, no vLLM, no Kubernetes API.
+- roottrail-worker: ingress only for metrics scraping; egress Postgres, the platform vLLM, the
+  Kubernetes API, Prometheus, Elasticsearch/OpenSearch, Git, Alertmanager/Grafana, Mattermost and
+  the OTel Collector.
+- ui: ingress from the Ingress controller; no egress.
+- migrate Job and content-audit CronJob: Postgres only.
+- eval, release-gate and memory-promotion Jobs: Postgres and the platform vLLM.
+- roottrail-db (CNPG instances): ingress 5432 only from those workloads, the other instances,
+  the CNPG operator and Prometheus.
+Every egress target comes from values (networkPolicy.egress.*); an empty target adds no rule.
+*/ -}}
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+{{- $eg := $np.egress }}
+{{- range $name, $t := $eg }}
+{{- range $t.to }}
+{{- if .ipBlock }}
+{{- if has .ipBlock.cidr (list "0.0.0.0/0" "::/0") }}
+{{- fail (printf "networkPolicy.egress.%s: %s is not allowed; egress is limited to in-boundary targets (Principle I)" $name .ipBlock.cidr) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $dbEgress := dict "to" (list (dict "podSelector" (dict "matchLabels" (dict "cnpg.io/cluster" .Values.database.clusterName)))) "ports" (list (dict "port" (int .Values.database.port) "protocol" "TCP")) }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: roottrail-default-deny
+  labels:
+    {{- include "roottrail.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "roottrail.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: roottrail-api
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "api") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "api") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- $apiFrom := concat $np.ingressController.from $np.internalIngressController.from $np.monitoring.from $np.apiExtraIngressFrom }}
+  {{- if $apiFrom }}
+  ingress:
+    - from:
+        {{- toYaml $apiFrom | nindent 8 }}
+      ports:
+        - port: {{ .Values.api.port }}
+          protocol: TCP
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    {{- include "roottrail.egressRules" (list $np.dns $dbEgress $eg.idp $eg.otelCollector $eg.mattermost) | nindent 4 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: roottrail-worker
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "worker") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "worker") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- if $np.monitoring.from }}
+  ingress:
+    - from:
+        {{- toYaml $np.monitoring.from | nindent 8 }}
+      ports:
+        - port: {{ .Values.worker.healthPort }}
+          protocol: TCP
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    {{- include "roottrail.egressRules" (list $np.dns $dbEgress $eg.vllm $eg.kubernetesApi $eg.prometheus $eg.logs $eg.git $eg.alertmanager $eg.mattermost $eg.otelCollector) | nindent 4 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: roottrail-ui
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "ui") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "ui") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- if $np.ingressController.from }}
+  ingress:
+    - from:
+        {{- toYaml $np.ingressController.from | nindent 8 }}
+      ports:
+        - port: {{ .Values.ui.port }}
+          protocol: TCP
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress: []
+---
+# Migration Job and content-audit CronJob (T186a): Postgres only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: roottrail-db-only-jobs
+  labels:
+    {{- include "roottrail.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "roottrail.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [migrate, content-audit]
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- include "roottrail.egressRules" (list $np.dns $dbEgress) | nindent 4 }}
+---
+# Eval, release-gate and memory-promotion Jobs: Postgres and the platform vLLM endpoints.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: roottrail-eval-jobs
+  labels:
+    {{- include "roottrail.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "roottrail.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [eval, release-gate, memory-promotion]
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- include "roottrail.egressRules" (list $np.dns $dbEgress $eg.vllm) | nindent 4 }}
+{{- if $np.database.enabled }}
+---
+# CNPG instances: Postgres only from RootTrail workloads, the other instances, the operator and
+# Prometheus (ingress only; the instances' own egress to the backup store is not restricted here).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Values.database.clusterName }}-ingress
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "database") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: {{ .Values.database.clusterName }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ include "roottrail.name" . }}
+              app.kubernetes.io/instance: {{ .Release.Name }}
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [api, worker, migrate, content-audit, eval, release-gate, memory-promotion]
+      ports:
+        - port: {{ .Values.database.port }}
+          protocol: TCP
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ .Values.database.clusterName }}
+    {{- if $np.cnpgOperator.from }}
+    - from:
+        {{- toYaml $np.cnpgOperator.from | nindent 8 }}
+      ports:
+        - port: 8000
+          protocol: TCP
+        - port: {{ .Values.database.port }}
+          protocol: TCP
+    {{- end }}
+    {{- if $np.monitoring.from }}
+    - from:
+        {{- toYaml $np.monitoring.from | nindent 8 }}
+      ports:
+        - port: 9187
+          protocol: TCP
+    {{- end }}
+{{- end }}
+{{- end }}

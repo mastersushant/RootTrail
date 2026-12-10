@@ -1,0 +1,88 @@
+{{- /*
+Read-only RBAC (T057; connector-spi C7; plan P15): get/list only, never secrets, no watch,
+create, patch, delete, exec or log streaming; bound only to roottrail-reader, which only
+roottrail-worker uses. The API, UI and Job ServiceAccounts have no Role/RoleBinding.
+ClusterRole names carry the release namespace so two installations never collide.
+*/ -}}
+{{- $reader := .Values.rbac.reader }}
+{{- $prefix := printf "roottrail-reader-%s" .Release.Namespace }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $prefix }}
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "worker") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods, events]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, statefulsets, daemonsets]
+    verbs: [get, list]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list]
+{{- if $reader.clusterWide }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $prefix }}
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "worker") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $prefix }}
+subjects:
+  - kind: ServiceAccount
+    name: roottrail-reader
+    namespace: {{ .Release.Namespace }}
+{{- else }}
+{{- range $reader.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: roottrail-reader-{{ $.Release.Namespace }}
+  namespace: {{ . }}
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" $ "component" "worker") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $prefix }}
+subjects:
+  - kind: ServiceAccount
+    name: roottrail-reader
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}
+{{- if $reader.clusterScoped }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $prefix }}-cluster
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "worker") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [nodes, namespaces]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $prefix }}-cluster
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "worker") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $prefix }}-cluster
+subjects:
+  - kind: ServiceAccount
+    name: roottrail-reader
+    namespace: {{ .Release.Namespace }}
+{{- end }}

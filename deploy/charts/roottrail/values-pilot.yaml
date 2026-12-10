@@ -1,4 +1,5 @@
-# Pilot deployment overrides (3-5 services, shadow mode first).
+# Pilot deployment overrides (3-5 services, shadow mode first). Image digests are set by the
+# release pipeline (--set images.<name>.digest=sha256:...); finished by T183.
 global:
   profile: pilot
 
@@ -6,4 +7,50 @@ api:
   replicas: 2
 
 worker:
-  replicas: 1
+  replicas: 2
+
+ui:
+  replicas: 2
+
+ingress:
+  public:
+    className: nginx
+    host: roottrail.internal
+    tlsSecretName: roottrail-tls
+
+database:
+  instances: 3
+  storage:
+    size: 100Gi
+  resources:
+    requests: {cpu: "1", memory: 4Gi}
+    limits: {cpu: "4", memory: 8Gi}
+  backup:
+    enabled: true
+    retentionPolicy: 35d
+    # In-boundary S3-compatible object store (placeholder until the platform team provides it)
+    destinationPath: s3://roottrail-backups/roottrail-db
+    endpointURL: https://objectstore.internal
+
+# Egress targets are filled in per environment from the platform team's service names and
+# private CIDRs (HLD §9.4.8); every target left empty stays denied.
+networkPolicy:
+  egress:
+    idp:
+      to: []
+    otelCollector:
+      to: []
+    mattermost:
+      to: []
+    vllm:
+      to: []
+    kubernetesApi:
+      to: []
+    prometheus:
+      to: []
+    logs:
+      to: []
+    git:
+      to: []
+    alertmanager:
+      to: []

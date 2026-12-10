@@ -1,0 +1,45 @@
+{"id": "aws-access-key", "kind": "SECRET", "text": "using key AKIA{SPLIT}IOSFODNN7EXAMPLE for s3", "sensitive": ["AKIA{SPLIT}IOSFODNN7EXAMPLE"]}
+{"id": "aws-secret", "kind": "SECRET", "text": "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "sensitive": ["wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"]}
+{"id": "github-pat", "kind": "SECRET", "text": "clone failed for gh{SPLIT}p_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8", "sensitive": ["gh{SPLIT}p_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"]}
+{"id": "github-fine-grained", "kind": "SECRET", "text": "GIT_TOKEN github{SPLIT}_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz", "sensitive": ["github{SPLIT}_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz"]}
+{"id": "gitlab-pat", "kind": "SECRET", "text": "remote: glp{SPLIT}at-Zx81kQ2mN4pL7vR9sT3w rejected", "sensitive": ["glp{SPLIT}at-Zx81kQ2mN4pL7vR9sT3w"]}
+{"id": "slack-bot", "kind": "SECRET", "text": "slack client init xo{SPLIT}xb-2401234567-2401234567890-AbCdEfGhIjKlMnOpQrStUvWx", "sensitive": ["xo{SPLIT}xb-2401234567-2401234567890-AbCdEfGhIjKlMnOpQrStUvWx"]}
+{"id": "google-api", "kind": "SECRET", "text": "maps key=AIza{SPLIT}SyDdI0hCZtE6vySjMm-WEfRq3CPzqKqqsHI", "sensitive": ["AIza{SPLIT}SyDdI0hCZtE6vySjMm-WEfRq3CPzqKqqsHI"]}
+{"id": "stripe", "kind": "SECRET", "text": "charge with sk_{SPLIT}live_4eC39HqLyjWDarjtT1zdp7dc", "sensitive": ["sk_{SPLIT}live_4eC39HqLyjWDarjtT1zdp7dc"]}
+{"id": "jwt", "kind": "SECRET", "text": "token eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c expired", "sensitive": ["eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"]}
+{"id": "bearer-header", "kind": "SECRET", "text": "GET /api/v1/orders Authorization: Bearer 8f2c1a9e7b6d5c4b3a2f1e0d9c8b7a6f", "sensitive": ["8f2c1a9e7b6d5c4b3a2f1e0d9c8b7a6f"]}
+{"id": "basic-header", "kind": "SECRET", "text": "upstream sent Authorization: Basic dXNlcjpzM2NyM3RwYXNz", "sensitive": ["dXNlcjpzM2NyM3RwYXNz"]}
+{"id": "postgres-url", "kind": "SECRET", "text": "connecting to postgresql://orders_svc:Sup3rS3cretPw@db.internal:5432/orders", "sensitive": ["Sup3rS3cretPw"]}
+{"id": "dsn-password", "kind": "SECRET", "text": "Server=db1;Database=orders;User Id=svc;Password=Hunter2Hunter2;", "sensitive": ["Hunter2Hunter2"]}
+{"id": "kv-password", "kind": "SECRET", "text": "config loaded: password=correcthorsebattery staple", "sensitive": ["correcthorsebattery"]}
+{"id": "kv-json-token", "kind": "SECRET", "text": "{\"client_secret\": \"9QzL1vR8xK2mP5nB7cT4\"}", "sensitive": ["9QzL1vR8xK2mP5nB7cT4"]}
+{"id": "kv-api-key-yaml", "kind": "SECRET", "text": "api_key: 6b1f0c9e2d4a7b8c", "sensitive": ["6b1f0c9e2d4a7b8c"]}
+{"id": "azure-storage", "kind": "SECRET", "text": "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;", "sensitive": ["Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="]}
+{"id": "pem-private-key", "kind": "SECRET", "text": "loaded -----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA7bq9cXk0Zt3p\nq1w2e3r4t5y6u7i8o9p0\n-----END RSA PRIVATE KEY----- ok", "sensitive": ["MIIEowIBAAKCAQEA7bq9cXk0Zt3p", "q1w2e3r4t5y6u7i8o9p0"]}
+{"id": "pem-escaped", "kind": "SECRET", "text": "{\"key\": \"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\"}", "sensitive": ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"]}
+{"id": "entropy-near-keyword", "kind": "SECRET", "text": "hmac signing material: Qm9vbXRvd25IYXJkS2V5X3gxN3pQcTJ3Rg8", "sensitive": ["Qm9vbXRvd25IYXJkS2V5X3gxN3pQcTJ3Rg8"]}
+{"id": "npm-token", "kind": "SECRET", "text": "//registry.npmjs.org/:_authToken=npm{SPLIT}_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8", "sensitive": ["npm{SPLIT}_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"]}
+{"id": "email", "kind": "EMAIL", "text": "order 42 placed by jane.doe+shop@example.co.uk failed", "sensitive": ["jane.doe+shop@example.co.uk"]}
+{"id": "email-in-json", "kind": "EMAIL", "text": "{\"user\":\"ops-oncall@corp.example\"}", "sensitive": ["ops-oncall@corp.example"]}
+{"id": "phone-e164", "kind": "PHONE", "text": "SMS to +31612345678 queued", "sensitive": ["+31612345678"]}
+{"id": "phone-separated", "kind": "PHONE", "text": "call +1 415-555-0132 now", "sensitive": ["+1 415-555-0132"]}
+{"id": "phone-national", "kind": "PHONE", "text": "contact (020) 555-1234", "sensitive": ["(020) 555-1234"]}
+{"id": "card-visa", "kind": "CARD", "text": "payment declined card=4111 1111 1111 1111 amount=10", "sensitive": ["4111 1111 1111 1111"]}
+{"id": "card-mastercard", "kind": "CARD", "text": "pan 5555555555554444 tokenisation failed", "sensitive": ["5555555555554444"]}
+{"id": "iban", "kind": "IBAN", "text": "payout to DE89 3704 0044 0532 0130 00 rejected", "sensitive": ["DE89 3704 0044 0532 0130 00"]}
+{"id": "iban-compact", "kind": "IBAN", "text": "iban=NL91ABNA0417164300", "sensitive": ["NL91ABNA0417164300"]}
+{"id": "ipv4", "kind": "IP", "text": "connection reset by peer 10.42.7.19:443", "sensitive": ["10.42.7.19"]}
+{"id": "ipv6", "kind": "IP", "text": "client 2001:db8:85a3::8a2e:370:7334 timed out", "sensitive": ["2001:db8:85a3::8a2e:370:7334"]}
+{"id": "escaped-json-password", "kind": "SECRET", "text": "{\"log\":\"{\\\"user\\\":\\\"bob\\\",\\\"password\\\":\\\"hunter2pw\\\",\\\"api_key\\\":\\\"abcd1234efgh\\\"}\"}", "sensitive": ["hunter2pw", "abcd1234efgh"]}
+{"id": "double-escaped-json", "kind": "SECRET", "text": "{\"a\":\"{\\\\\\\"token\\\\\\\":\\\\\\\"t0k3nV4lue\\\\\\\"}\"}", "sensitive": ["t0k3nV4lue"]}
+{"id": "url-encoded-password", "kind": "SECRET", "text": "POST /login body=user%3Dbob%26password%3Dhunter2pw", "sensitive": ["hunter2pw"]}
+{"id": "json-unicode-escaped-key", "kind": "SECRET", "text": "{\"pass\\u0077ord\":\"hunter2pw\"}", "sensitive": ["hunter2pw"]}
+{"id": "authorization-token-scheme", "kind": "SECRET", "text": "upstream sent Authorization: Token 9a8b7c6d5e4f3a2b", "sensitive": ["9a8b7c6d5e4f3a2b"]}
+{"id": "authorization-digest", "kind": "SECRET", "text": "Authorization: Digest username=\"svc\", realm=\"api\", nonce=\"dcd98b\", response=\"6629fae49393a05397450978507c4ef1\"", "sensitive": ["6629fae49393a05397450978507c4ef1"]}
+{"id": "authorization-json-quoted", "kind": "SECRET", "text": "{\"Authorization\": \"ApiKey Zm9vYmFyYmF6cXV4\", \"accept\": \"json\"}", "sensitive": ["Zm9vYmFyYmF6cXV4"]}
+{"id": "quoted-passphrase", "kind": "SECRET", "text": "config: password: \"correct horse battery staple\"", "sensitive": ["correct horse", "battery staple"]}
+{"id": "prose-password", "kind": "SECRET", "text": "user said the password is hunter2pw", "sensitive": ["hunter2pw"]}
+{"id": "prose-password-bare", "kind": "SECRET", "text": "login retry with password Tr0ub4dor", "sensitive": ["Tr0ub4dor"]}
+{"id": "slack-app-token", "kind": "SECRET", "text": "socket mode xa{SPLIT}pp-1-A0123456789-1234567890123-0a1b2c3d4e5f60718293a4b5c6d7e8f9", "sensitive": ["xa{SPLIT}pp-1-A0123456789-1234567890123-0a1b2c3d4e5f60718293a4b5c6d7e8f9"]}
+{"id": "url-password-with-at", "kind": "SECRET", "text": "cloning https://deploy:p@ss@w0rd@git.internal/repo.git", "sensitive": ["p@ss", "ss@w0rd", "w0rd"]}
+{"id": "token-literal-adjacent", "kind": "SECRET", "text": "password=<SEC{SPLIT}RET:x>hunter2hunter2", "sensitive": ["hunter2hunter2"]}

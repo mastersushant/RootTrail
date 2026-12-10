@@ -91,14 +91,29 @@ jobs:
         run: |
           curl -sSfL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
             | tar -xz -C /usr/local/bin kubeconform
-      - run: helm lint deploy/charts/roottrail -f deploy/charts/roottrail/values-local.yaml
-      - run: helm lint deploy/charts/roottrail -f deploy/charts/roottrail/values-pilot.yaml
-      - name: kubeconform
+      # Default and pilot values reference images by digest (CI pushes them in `images`); the
+      # chart is checked here with dummy digests. Default values also need a backup destination.
+      # CNPG Cluster/ScheduledBackup schemas come from the datreeio CRDs catalog (nothing skipped).
+      - name: helm lint, template and kubeconform (default, pilot, local values)
+        env:
+          CHART: deploy/charts/roottrail
+          DIGEST: sha256:0000000000000000000000000000000000000000000000000000000000000000
+          CRD_SCHEMAS: https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
         run: |
-          for values in values-local.yaml values-pilot.yaml; do
-            helm template roottrail deploy/charts/roottrail -f deploy/charts/roottrail/$values \
-              | kubeconform -strict -summary -ignore-missing-schemas
-          done
+          set -euo pipefail
+          digests="images.backend.digest=$DIGEST,images.ui.digest=$DIGEST,images.eval.digest=$DIGEST"
+          check() {
+            echo "::group::$1"
+            shift
+            helm lint "$CHART" --strict "$@"
+            helm template roottrail "$CHART" -n roottrail "$@" \
+              | kubeconform -strict -summary -kubernetes-version 1.31.0 \
+                  -schema-location default -schema-location "$CRD_SCHEMAS"
+            echo "::endgroup::"
+          }
+          check default --set "$digests" --set database.backup.destinationPath=s3://ci/roottrail-db
+          check pilot -f "$CHART/values-pilot.yaml" --set "$digests"
+          check local -f "$CHART/values-local.yaml"
 
   images:
     name: container images

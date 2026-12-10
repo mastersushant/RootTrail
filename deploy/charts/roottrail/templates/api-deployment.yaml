@@ -1,0 +1,141 @@
+{{- /*
+roottrail-api (T056; plan P15, P17, P18): FastAPI on Uvicorn; serves HTTP, runs intake and
+dedup/correlation, never runs investigations or tool calls. Own ServiceAccount without RBAC and
+without a token. Mounts only: the roottrail_app DB Secret, the OIDC client, the webhook tokens,
+the callback HMAC key, the redaction HMAC key and the Mattermost bot token (used only by
+MattermostCallbackClient behind the CALLBACK_ONLY guard). No connector Secret, no vLLM key.
+*/ -}}
+{{- $secrets := list
+  (list "oidc" .Values.secrets.oidcClient)
+  (list "webhook-tokens" .Values.secrets.webhookTokens)
+  (list "callback-hmac" .Values.secrets.callbackHmac)
+  (list "redaction-hmac" .Values.secrets.redactionHmac)
+  (list "mattermost" .Values.secrets.mattermost) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: roottrail-api
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "api") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: roottrail-api
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "api") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "api") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.api.port }}
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: roottrail-api
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "api") | nindent 4 }}
+spec:
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels:
+      {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "api") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "api") | nindent 8 }}
+    spec:
+      serviceAccountName: roottrail-api
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "roottrail.podSecurityContext" . | nindent 8 }}
+      {{- with .Values.images.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: api
+          image: {{ include "roottrail.image" (dict "image" .Values.images.backend "ctx" .) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: ["roottrail-api"]
+          ports:
+            - name: http
+              containerPort: {{ .Values.api.port }}
+              protocol: TCP
+          env:
+            {{- include "roottrail.backendEnv" (dict "ctx" . "service" "roottrail-api") | trim | nindent 12 }}
+            - name: ROOTTRAIL__API__HOST
+              value: "0.0.0.0"
+            - name: ROOTTRAIL__API__PORT
+              value: {{ .Values.api.port | quote }}
+            {{- include "roottrail.dbUrlEnv" (dict "ctx" . "role" "app" "env" "ROOTTRAIL__DB__URL") | trim | nindent 12 }}
+            # OIDC BFF and role mapping (roottrail.security.*; research R14). The client secret is
+            # read from the file (key `client-secret` of the OIDC Secret), never from an env var.
+            {{- with .Values.security }}
+            {{- with .oidc.issuer }}
+            - name: ROOTTRAIL__SECURITY__OIDC__ISSUER
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .oidc.clientId }}
+            - name: ROOTTRAIL__SECURITY__OIDC__CLIENT_ID
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .oidc.redirectUri }}
+            - name: ROOTTRAIL__SECURITY__OIDC__REDIRECT_URI
+              value: {{ . | quote }}
+            {{- end }}
+            - name: ROOTTRAIL__SECURITY__OIDC__CLIENT_SECRET_FILE
+              value: /var/run/secrets/roottrail/oidc/client-secret
+            - name: ROOTTRAIL__SECURITY__ROLES__VIEWER
+              value: {{ toJson .roles.viewer | quote }}
+            - name: ROOTTRAIL__SECURITY__ROLES__OPERATOR
+              value: {{ toJson .roles.operator | quote }}
+            - name: ROOTTRAIL__SECURITY__ROLES__AUDITOR
+              value: {{ toJson .roles.auditor | quote }}
+            {{- with .platformOperatorGroup }}
+            - name: ROOTTRAIL__SECURITY__PLATFORM_OPERATOR_GROUP
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- range $k, $v := .Values.api.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: {{ .Values.api.probes.startup.periodSeconds }}
+            failureThreshold: {{ .Values.api.probes.startup.failureThreshold }}
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: {{ .Values.api.probes.liveness.periodSeconds }}
+            failureThreshold: {{ .Values.api.probes.liveness.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: {{ .Values.api.probes.readiness.periodSeconds }}
+            failureThreshold: {{ .Values.api.probes.readiness.failureThreshold }}
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+          securityContext:
+            {{- include "roottrail.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- include "roottrail.secretMounts" (dict "secrets" $secrets) | trim | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        {{- include "roottrail.secretVolumes" (dict "secrets" $secrets) | trim | nindent 8 }}

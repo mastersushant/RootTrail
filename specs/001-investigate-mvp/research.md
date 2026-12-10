@@ -460,7 +460,7 @@ hand-written DDL; no autogenerate in CI, autogenerate only as a local drafting a
 checks). All migrations live in `backend/packages/app/migrations` (`env.py` + `versions/`, packaged
 into the `roottrail-app` wheel as `roottrail_app/migrations`; `script_location` set in the root
 `pyproject.toml` `[tool.alembic]`), one linear revision chain (CI fails on multiple heads); other
-packages own no migrations. Migrations run **only** in the Helm `pre-install,pre-upgrade` hook Job
+packages own no migrations. Migrations run **only** in the Helm `post-install,pre-upgrade` hook Job
 `roottrail-migrate` (`roottrail-worker job migrate`, i.e. `alembic upgrade head`), never at process
 start: at start-up `roottrail-api` and `roottrail-worker` only check that `alembic current` equals
 the head revision shipped in their image and refuse to start otherwise. The Job connects with a dedicated migration DB role
@@ -710,8 +710,14 @@ resolved SSO identity; MCP calls apply it to the token's groups. BFF endpoints (
 PKCE flow (optional `returnTo`, same-origin paths only), `GET /auth/callback` is the registered OIDC
 redirect URI (validates `state`, PKCE verifier and nonce, creates the session, rotates the session
 id), and `POST /auth/logout` (CSRF-protected) deletes the server-side session and redirects to the
-IdP end-session endpoint; the session cookie is `roottrail_session` (opaque id; HttpOnly, Secure,
-SameSite=Lax, `Path=/`). UI and API share one origin through the Ingress (`/` → UI nginx, `/api`,
+IdP end-session endpoint; the session cookie is `__Host-roottrail_session` (opaque id; HttpOnly,
+Secure, SameSite=Lax, `Path=/`, no `Domain`) and the readable CSRF cookie `__Host-roottrail_csrf`
+(SameSite=Strict); the local and test profiles (http on localhost) use the same names without the
+`__Host-` prefix. A started login is bound to the browser by its own `__Host-roottrail_login`
+cookie, so `GET /auth/login` never deletes or replaces an existing session (a cross-site link to it
+cannot sign anybody out); the previous session is deleted only when the new login completes.
+Groups are read from the ID token at login only, so a group change takes effect at the next login
+(at most the 8 h absolute session timeout later). UI and API share one origin through the Ingress (`/` → UI nginx, `/api`,
 `/auth` → `roottrail-api`). Machine endpoints use separate auth:
 webhooks (per-source bearer token, constant-time compare), Mattermost callbacks (HMAC context);
 failures return 401 and write a `WEBHOOK_AUTH_REJECTED` (webhooks) or `CALLBACK_REJECTED`
@@ -731,6 +737,55 @@ in the cookie and sessions could not be revoked server-side); fastapi-users or a
 framework (rejected: built around local user accounts, not an external IdP BFF);
 Keycloak as a mandatory component (rejected: we use the existing org IdP; Keycloak only for local
 dev in quickstart).
+
+### R14a. Runtime settings and Secret files (Helm contract, 2026-12-10)
+
+The Helm chart (`deploy/charts/roottrail`) and the pydantic-settings models agree on these names.
+Plain settings are environment variables (`ROOTTRAIL__<GROUP>__<KEY>`); credentials other than the
+database URLs are **files**, mounted read-only from Kubernetes Secrets at
+`/var/run/secrets/roottrail/<purpose>/<key>`, and only in the workloads listed.
+
+Environment variables set by the chart:
+
+| Variable | Workloads | Value |
+|---|---|---|
+| `ROOTTRAIL_PROFILE` | all | `global.profile` (`local`, `test`, `pilot`) |
+| `ROOTTRAIL__DB__URL` | api, worker | `postgresql+psycopg://roottrail_app:<pw>@roottrail-db-rw:5432/roottrail` |
+| `ROOTTRAIL__DB__RETENTION_URL` | worker | same, as `roottrail_retention` |
+| `ROOTTRAIL__DB__MIGRATOR_URL` | migrate Job | same, as `roottrail_migrator` |
+| `ROOTTRAIL__DB__AUDITOR_URL` | content-audit CronJob (T186a) | same, as `roottrail_auditor` |
+| `ROOTTRAIL__API__HOST` / `ROOTTRAIL__API__PORT` | api | `0.0.0.0` / `8080` |
+| `ROOTTRAIL__OBSERVABILITY__WORKER_HTTP_HOST` / `..._PORT` | worker | `0.0.0.0` / `9464` (health + metrics) |
+| `ROOTTRAIL__OBSERVABILITY__OTLP_ENDPOINT` | api, worker | `otel.endpoint` (omitted when empty) |
+| `OTEL_SERVICE_NAME` | api, worker | `roottrail-api` / `roottrail-worker` |
+| `ROOTTRAIL__SECURITY__OIDC__ISSUER`, `__CLIENT_ID`, `__REDIRECT_URI` | api | `security.oidc.*` (omitted when empty) |
+| `ROOTTRAIL__SECURITY__OIDC__CLIENT_SECRET_FILE` | api | `/var/run/secrets/roottrail/oidc/client-secret` |
+| `ROOTTRAIL__SECURITY__ROLES__VIEWER`, `__OPERATOR`, `__AUDITOR` | api | JSON lists of SSO groups (`security.roles.*`) |
+| `ROOTTRAIL__SECURITY__PLATFORM_OPERATOR_GROUP` | api | `security.platformOperatorGroup` (omitted when empty) |
+| any `config.env`, `api.env`, `worker.env` entry | api / worker | further `roottrail.*` settings (e.g. from T118) |
+
+The database URLs are built in the pod spec from the role Secret `roottrail-db-<role>` (key
+`password`, via Kubernetes `$(VAR)` expansion), so the password is never in a values file; the
+generated passwords are alphanumeric and need no URL encoding. TLS parameters are appended from
+`database.urlParams` once T190a decides them.
+
+Secret files (`/var/run/secrets/roottrail/<purpose>/<key>`; the Secret name is set in
+`secrets.*` values, the default is shown):
+
+| Purpose (directory) | Default Secret | Keys | Workloads |
+|---|---|---|---|
+| `oidc` | `roottrail-oidc` | `client-secret` | api |
+| `webhook-tokens` | `roottrail-webhook-tokens` | one key per alert source name (bearer token) | api |
+| `callback-hmac` | `roottrail-callback-hmac` | `key` (Mattermost callback HMAC key) | api |
+| `redaction-hmac` | `roottrail-redaction-hmac` | `key` (redaction pseudonymisation HMAC key) | api, worker |
+| `mattermost` | `roottrail-mattermost` | `token` (bot token; in the API only for the three callback follow-ups, P18) | api, worker |
+| `vllm` | `roottrail-vllm` | one key per model profile name (API key) | worker |
+| `connector-<name>` | `secrets.connectors[].secretName` | as the connector needs (e.g. `token`, `username`/`password`, `ssh-privatekey`); `<name>` is the `connection_ref` | worker |
+
+Keys other than `client-secret` are the chart's proposal; the backend tasks that read them (T037a,
+T049, T052, T101, T118) adopt them or change both sides together. The worker's Kubernetes
+connector uses the mounted ServiceAccount token of `roottrail-reader` (in-cluster config); no
+other workload has a token.
 
 ---
 

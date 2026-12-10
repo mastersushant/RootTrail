@@ -1,0 +1,160 @@
+{{- /*
+CNPG Cluster roottrail-db (T054; plan P1, P5, P16; research R9, R26; data-model.md).
+- 1 primary + 2 replicas on the pgvector-capable CNPG operand image.
+- The bootstrap creates the `vector` extension (no RootTrail role is a superuser) in the
+  application database and in template1, so release-gate scratch databases inherit it.
+- Managed roles: roottrail_migrator (owner of the database, DDL; migration Job only),
+  roottrail_app (runtime DML), roottrail_retention (partition drop/purge; worker purger pool),
+  roottrail_gate (CREATEDB for the roottrail_gate_* scratch databases; no CONNECT on roottrail),
+  roottrail_auditor (login only; SELECT grants come from Alembic revision 0013).
+  CONNECT on the roottrail database is revoked from PUBLIC and granted to the NOLOGIN group
+  roottrail_connect, which every role except roottrail_gate joins. Table grants are written by
+  the Alembic revisions, never here.
+*/ -}}
+{{- $db := .Values.database }}
+{{- $roles := $db.roles }}
+{{- range $key, $role := $roles }}
+{{- if not $role.existingSecret }}
+{{- $name := printf "%s-%s" $db.clusterName $key }}
+{{- $existing := lookup "v1" "Secret" $.Release.Namespace $name }}
+{{- $password := "" }}
+{{- if and $existing $existing.data (hasKey $existing.data "password") }}
+{{- $password = index $existing.data "password" | b64dec }}
+{{- else }}
+{{- $password = randAlphaNum 32 }}
+{{- end }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" $ "component" "database") | nindent 4 }}
+    cnpg.io/reload: "true"
+type: kubernetes.io/basic-auth
+data:
+  username: {{ $role.name | b64enc }}
+  password: {{ $password | b64enc }}
+{{- end }}
+{{- end }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ $db.clusterName }}
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "database") | nindent 4 }}
+spec:
+  instances: {{ $db.instances }}
+  imageName: {{ $db.imageName }}
+  primaryUpdateStrategy: unsupervised
+  enableSuperuserAccess: false
+  storage:
+    size: {{ $db.storage.size }}
+    {{- with $db.storage.storageClass }}
+    storageClass: {{ . }}
+    {{- end }}
+  resources:
+    {{- toYaml $db.resources | nindent 4 }}
+  {{- with $db.postgresqlParameters }}
+  postgresql:
+    parameters:
+      {{- toYaml . | nindent 6 }}
+  {{- end }}
+  bootstrap:
+    initdb:
+      database: {{ $db.name }}
+      owner: {{ $roles.migrator.name }}
+      secret:
+        name: {{ include "roottrail.dbRoleSecret" (dict "ctx" . "role" "migrator") }}
+      postInitApplicationSQL:
+        - CREATE EXTENSION IF NOT EXISTS vector
+        - REVOKE ALL ON DATABASE {{ $db.name }} FROM PUBLIC
+        - CREATE ROLE roottrail_connect NOLOGIN
+        - GRANT CONNECT, TEMPORARY ON DATABASE {{ $db.name }} TO roottrail_connect
+        - GRANT roottrail_connect TO {{ $roles.migrator.name }}
+      postInitTemplateSQL:
+        - CREATE EXTENSION IF NOT EXISTS vector
+  managed:
+    roles:
+      - name: {{ $roles.migrator.name }}
+        ensure: present
+        comment: RootTrail schema owner, DDL; used only by the migration Job
+        login: true
+        superuser: false
+        createdb: false
+        createrole: false
+        inherit: true
+        inRoles: [roottrail_connect]
+        passwordSecret:
+          name: {{ include "roottrail.dbRoleSecret" (dict "ctx" . "role" "migrator") }}
+      - name: {{ $roles.app.name }}
+        ensure: present
+        comment: RootTrail runtime role, DML only (api, worker, eval Jobs)
+        login: true
+        superuser: false
+        createdb: false
+        createrole: false
+        inherit: true
+        inRoles: [roottrail_connect]
+        passwordSecret:
+          name: {{ include "roottrail.dbRoleSecret" (dict "ctx" . "role" "app") }}
+      - name: {{ $roles.retention.name }}
+        ensure: present
+        comment: RootTrail retention purge (worker TraceRetentionPurger pool only)
+        login: true
+        superuser: false
+        createdb: false
+        createrole: false
+        inherit: true
+        inRoles: [roottrail_connect]
+        passwordSecret:
+          name: {{ include "roottrail.dbRoleSecret" (dict "ctx" . "role" "retention") }}
+      - name: {{ $roles.gate.name }}
+        ensure: present
+        comment: RootTrail release gate, CREATEDB for roottrail_gate_* scratch databases only
+        login: true
+        superuser: false
+        createdb: true
+        createrole: false
+        inherit: true
+        passwordSecret:
+          name: {{ include "roottrail.dbRoleSecret" (dict "ctx" . "role" "gate") }}
+      - name: {{ $roles.auditor.name }}
+        ensure: present
+        comment: RootTrail content audit, SELECT only on the sampled content tables (revision 0013)
+        login: true
+        superuser: false
+        createdb: false
+        createrole: false
+        inherit: true
+        inRoles: [roottrail_connect]
+        passwordSecret:
+          name: {{ include "roottrail.dbRoleSecret" (dict "ctx" . "role" "auditor") }}
+  {{- if $db.backup.enabled }}
+  {{- if not $db.backup.destinationPath }}
+  {{- fail "database.backup.destinationPath is required when database.backup.enabled (in-boundary object storage, plan P5)" }}
+  {{- end }}
+  backup:
+    retentionPolicy: {{ $db.backup.retentionPolicy | quote }}
+    barmanObjectStore:
+      destinationPath: {{ $db.backup.destinationPath | quote }}
+      {{- with $db.backup.endpointURL }}
+      endpointURL: {{ . | quote }}
+      {{- end }}
+      {{- with $db.backup.endpointCA }}
+      endpointCA:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      s3Credentials:
+        accessKeyId:
+          name: {{ $db.backup.s3CredentialsSecret }}
+          key: ACCESS_KEY_ID
+        secretAccessKey:
+          name: {{ $db.backup.s3CredentialsSecret }}
+          key: ACCESS_SECRET_KEY
+      wal:
+        compression: {{ $db.backup.wal.compression }}
+      data:
+        compression: {{ $db.backup.data.compression }}
+  {{- end }}

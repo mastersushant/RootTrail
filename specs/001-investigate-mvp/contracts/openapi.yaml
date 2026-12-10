@@ -8,7 +8,8 @@ info:
     served by the `roottrail-api` process (FastAPI); the worker serves no HTTP API.
 
     Authentication:
-    - `sso` (server-side session cookie `roottrail_session` from OIDC login via the BFF at
+    - `sso` (server-side session cookie `__Host-roottrail_session`, plain `roottrail_session` in the
+      local and test profiles, from OIDC login via the BFF at
       `/auth/login` → IdP → `/auth/callback`, ended by `POST /auth/logout`; research R14) with roles
       VIEWER, OPERATOR and AUDITOR. State-changing calls also need the `X-CSRF-Token` header.
     - `webhookToken`: per alert source bearer token (intake only), plus a per-source network
@@ -611,13 +612,13 @@ paths:
   /auth/callback:
     get:
       tags: [session]
-      summary: OIDC redirect URI; completes login and sets the roottrail_session cookie
+      summary: OIDC redirect URI; completes login and sets the __Host-roottrail_session cookie
       security: []
       parameters:
         - { name: code, in: query, required: true, schema: { type: string } }
         - { name: state, in: query, required: true, schema: { type: string } }
       responses:
-        '302': { description: 'Session created (new session id, cookie roottrail_session: HttpOnly, Secure, SameSite=Lax, Path=/); redirect to returnTo or /' }
+        '302': { description: 'Session created (new session id, cookie __Host-roottrail_session: HttpOnly, Secure, SameSite=Lax, Path=/); redirect to returnTo or /' }
         '400': { description: 'Invalid or expired state, PKCE or nonce; no session created', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
   /auth/logout:
     post:
@@ -632,8 +633,8 @@ components:
     sso:
       type: apiKey
       in: cookie
-      name: roottrail_session
-      description: Opaque id of a server-side session (Postgres) established by OIDC login (Authorization Code + PKCE, Authlib BFF) via /auth/login and /auth/callback, ended by /auth/logout; HttpOnly, Secure, SameSite=Lax
+      name: __Host-roottrail_session
+      description: Opaque id of a server-side session (Postgres) established by OIDC login (Authorization Code + PKCE, Authlib BFF) via /auth/login and /auth/callback, ended by /auth/logout; HttpOnly, Secure, SameSite=Lax, Path=/, no Domain (`roottrail_session` without the `__Host-` prefix in the local and test profiles over http)
     webhookToken:
       type: http
       scheme: bearer

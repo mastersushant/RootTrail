@@ -1,0 +1,17 @@
+{"id": "plain-log", "text": "GET /api/v1/orders 200 12ms"}
+{"id": "k8s-event", "text": "Back-off restarting failed container checkout in pod checkout-7d9f8b6c5-x2v4q"}
+{"id": "timestamp", "text": "2026-12-10T12:00:00.123Z level=error msg=\"upstream timeout\" latency_ms=30012"}
+{"id": "version", "text": "deployed image registry.example/checkout:1.24.3 revision 17"}
+{"id": "short-number", "text": "processed 1234567 events in 42 batches"}
+{"id": "semver-like-ip", "text": "library version 1.2.3.4.5 loaded"}
+{"id": "git-sha", "text": "commit 9fceb02d0ae598e95dc970b74767f19372d61af8 fix retry loop"}
+{"id": "promql", "text": "rate(http_requests_total{namespace=\"checkout\",code=~\"5..\"}[5m])"}
+{"id": "prose-password-reset", "text": "password reset requested for user bob"}
+{"id": "prose-password-incorrect", "text": "login failed: the password is incorrect"}
+{"id": "prose-password-changed", "text": "password changed successfully for 3 users"}
+{"id": "prose-password-policy", "text": "password policy requires 12 characters"}
+{"id": "percent-encoded-query", "text": "GET /search?q=caf%C3%A9&page=2 200 14ms"}
+{"id": "escaped-json-benign", "text": "{\"msg\":\"{\\\"user_id\\\":\\\"42\\\",\\\"status\\\":\\\"ok\\\"}\"}"}
+{"id": "percent-sign", "text": "CPU at 95% on node-3, memory 71%"}
+{"id": "authorization-mention", "text": "Authorization header missing on request 7f3a"}
+{"id": "lone-token-literal", "text": "value <EM{SPLIT}AIL:0123456789> seen"}

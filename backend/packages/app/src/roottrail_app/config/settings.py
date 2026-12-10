@@ -11,6 +11,13 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from roottrail_app.config.connector_settings import ConnectorsSettings
+from roottrail_app.config.db_settings import DbSettings
+from roottrail_app.config.observability_settings import ObservabilitySettings
+from roottrail_app.config.redaction_settings import RedactionSettings
+from roottrail_app.config.security_settings import SecuritySettings
+from roottrail_app.config.worker_call_settings import WorkerCallSettings
+
 
 class Profile(StrEnum):
     """Deployment profile; `local` and `test` enable dev-only switches such as `--clock-offset`."""
@@ -45,3 +52,9 @@ class Settings(BaseSettings):
 
     profile: Profile = Field(validation_alias="ROOTTRAIL_PROFILE")
     api: ApiSettings = ApiSettings()
+    db: DbSettings = DbSettings()
+    security: SecuritySettings = SecuritySettings()
+    worker_call: WorkerCallSettings = WorkerCallSettings()
+    observability: ObservabilitySettings = ObservabilitySettings()
+    connectors: ConnectorsSettings = ConnectorsSettings()
+    redaction: RedactionSettings = RedactionSettings()

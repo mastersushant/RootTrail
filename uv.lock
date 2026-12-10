@@ -1302,6 +1302,18 @@ wheels = [
 ]
 
 [[package]]
+name = "poethepoet"
+version = "0.49.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyyaml" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/4e/7e/160d391368d359f7dd6dd647575499c395687beb4a6b2ebfbfbf8a20b817/poethepoet-0.49.0.tar.gz", hash = "sha256:256b72c057b5f60341bbe09498212939e558341fac4ab59d0ce478aca04f0d2a", size = 157750, upload-time = "2026-10-15T06:08:57.094Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a1/f5/a2404b9cb3c299cd148533d07e1a378b60aa4ae640c69fb522596ca157ae/poethepoet-0.49.0-py3-none-any.whl", hash = "sha256:97b456f3c52c9af75d4bc504e0f5cfee44545a84f446ba645a0a8f6a0131422f", size = 195985, upload-time = "2026-10-15T06:08:55.332Z" },
+]
+
+[[package]]
 name = "prometheus-client"
 version = "0.26.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1757,7 +1769,9 @@ dependencies = [
     { name = "authlib" },
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "httpx2" },
     { name = "itsdangerous" },
+    { name = "joserfc" },
     { name = "mcp" },
     { name = "opentelemetry-exporter-otlp" },
     { name = "opentelemetry-exporter-prometheus" },
@@ -1787,7 +1801,9 @@ requires-dist = [
     { name = "authlib", specifier = ">=1.4" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.28" },
+    { name = "httpx2", specifier = ">=2.18" },
     { name = "itsdangerous", specifier = ">=2.2" },
+    { name = "joserfc", specifier = ">=1.8" },
     { name = "mcp", specifier = ">=1.2" },
     { name = "opentelemetry-exporter-otlp", specifier = ">=1.29" },
     { name = "opentelemetry-exporter-prometheus", specifier = ">=0.50b0" },
@@ -1932,7 +1948,9 @@ name = "roottrail-llm"
 version = "0.1.0"
 source = { editable = "backend/packages/llm" }
 dependencies = [
+    { name = "httpx2" },
     { name = "openai" },
+    { name = "opentelemetry-api" },
     { name = "pydantic-ai-slim", extra = ["openai"] },
     { name = "roottrail-domain" },
     { name = "roottrail-safety" },
@@ -1940,8 +1958,10 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "openai", specifier = ">=1.58" },
-    { name = "pydantic-ai-slim", extras = ["openai"], specifier = ">=0.0.20" },
+    { name = "httpx2", specifier = ">=2.18" },
+    { name = "openai", specifier = ">=3.66" },
+    { name = "opentelemetry-api", specifier = ">=1.29" },
+    { name = "pydantic-ai-slim", extras = ["openai"], specifier = ">=2.80" },
     { name = "roottrail-domain", editable = "backend/packages/domain" },
     { name = "roottrail-safety", editable = "backend/packages/safety" },
 ]
@@ -1951,7 +1971,9 @@ name = "roottrail-safety"
 version = "0.1.0"
 source = { editable = "backend/packages/safety" }
 dependencies = [
+    { name = "httpx" },
     { name = "opentelemetry-api" },
+    { name = "psycopg", extra = ["binary"] },
     { name = "python-stdnum" },
     { name = "roottrail-connectors" },
     { name = "roottrail-domain" },
@@ -1960,7 +1982,9 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx", specifier = ">=0.28" },
     { name = "opentelemetry-api", specifier = ">=1.29" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "python-stdnum", specifier = ">=1.20" },
     { name = "roottrail-connectors", editable = "backend/packages/connectors" },
     { name = "roottrail-domain", editable = "backend/packages/domain" },
@@ -1976,6 +2000,7 @@ source = { virtual = "." }
 dev = [
     { name = "hypothesis" },
     { name = "import-linter" },
+    { name = "poethepoet" },
     { name = "pyright", extra = ["nodejs"] },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -2000,6 +2025,7 @@ dev = [
 dev = [
     { name = "hypothesis", specifier = ">=6.120" },
     { name = "import-linter", specifier = ">=2.1" },
+    { name = "poethepoet", specifier = ">=0.30" },
     { name = "pyright", extras = ["nodejs"], specifier = ">=1.1.390" },
     { name = "pytest", specifier = ">=8.3" },
     { name = "pytest-asyncio", specifier = ">=0.25" },

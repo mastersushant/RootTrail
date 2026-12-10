@@ -15,7 +15,8 @@ in [data-model.md](./data-model.md).
 | Python | 3.13, installed by uv (`uv python install 3.13`; pinned in `.python-version`; no global Python needed) | backend packages and `eval/` |
 | **Docker** (Docker Desktop on Windows with WSL 2, or Docker Engine/Podman with Docker API on Linux) | Docker Desktop 29.10.1 (installed on the dev machine; the local stack in `deploy/local/` runs) | Required by testcontainers-python (PostgreSQL+pgvector, Elasticsearch, OpenSearch, k3s; Mattermost only for the optional smoke test, marker `mattermost_smoke`, since Mattermost tests in `check` use respx) and by the local stack; image tags pinned to the local stack's versions (`backend/packages/app/src/roottrail_app/testing/images.py`) |
 | Node.js | 22 LTS or later | `ui/` |
-| pnpm | 10.x (via `corepack enable`) | `ui/` workspace |
+| pnpm | 10.x, installed with `npm i -g pnpm@10` (Node 26 ships no corepack, so `corepack enable` is not used) | `ui/` workspace |
+| TypeScript | 5.9 (`~5.9.3` in `ui/`, pinned: `latest` now resolves to TypeScript 7) | `ui/` strict type check |
 | kubectl + Helm | Helm 3.x | `deploy/` chart validation on a local cluster |
 | kind or k3d | current | local Kubernetes for the Helm smoke test and as the investigated "pilot" cluster |
 | An OpenAI-compatible model endpoint | for real runs, the platform team's shared in-boundary vLLM service (RootTrail ships no vLLM; it is a client with per-role model profiles and quotas); for laptops a small open-weight model on vLLM CPU or llama.cpp server is enough to exercise the flow (accuracy is not representative) | model abstraction, research R7 |
@@ -23,9 +24,26 @@ in [data-model.md](./data-model.md).
 Windows note: run `uv` from PowerShell at the repo root (it finds the workspace `pyproject.toml`),
 and Spec Kit scripts with `pwsh`.
 
+Windows Smart App Control note: Smart App Control blocks the unsigned console-script launchers uv
+creates in `.venv\Scripts` (`pytest.exe`, `pyright.exe`, `ruff.exe`, `lint-imports.exe`,
+`poe.exe`, ...). Run the tools as Python modules instead (`uv run python -m pytest`,
+`uv run python -m pyright`, `uv run python -m ruff check .`, `uv run python -m alembic`), or use
+the poe shortcuts defined in the root `pyproject.toml`: `uv run python -m poethepoet <task>` with
+the tasks `lint` (ruff check), `format` (ruff format; `format-check` only verifies), `typecheck`
+(pyright strict), `imports` (import-linter contracts), `test` (the whole pytest suite, including
+the Docker-based tests), `test-int` (only the `integration` tests) and `check` (lint, format check,
+typecheck, imports and test, as CI runs them). The entry points also run as modules:
+`uv run python -m roottrail_app.api_main`, `uv run python -m roottrail_app.worker_main`. The
+`uv run <tool>` commands in the rest of this guide are equivalent on machines without Smart App
+Control.
+
 ```powershell
-uv python install 3.13     # once
-uv sync                    # creates .venv with all workspace packages (editable) + dev tools from uv.lock
+uv python install 3.13                              # once
+uv sync                                             # creates .venv with all workspace packages (editable) + dev tools from uv.lock
+uv run python -m pytest -m integration -k smoke     # Docker check: the Testcontainers smoke test starts a container
+uv run python -m poethepoet check                   # the backend CI check (section 3)
+npm i -g pnpm@10                                    # once; Node 26 has no corepack
+cd ui; pnpm install                                 # UI workspace from pnpm-lock.yaml
 ```
 
 ## 2. Local stack
@@ -94,8 +112,18 @@ uv run pytest                                        # unit + connector and chat
 #   nightly / before shadow mode:  uv run pytest -m load        (10 concurrent investigations, T187a)
 cd ui;   pnpm lint; pnpm typecheck; pnpm test; pnpm exec playwright test
 uv run --package roottrail-eval roottrail-eval run --suite synthetic --report eval/build/eval   # RCA evaluation harness
-helm lint deploy/charts/roottrail; helm template deploy/charts/roottrail | kubeconform -strict
+helm lint deploy/charts/roottrail -f deploy/charts/roottrail/values-local.yaml
+helm template roottrail deploy/charts/roottrail -n roottrail -f deploy/charts/roottrail/values-local.yaml |
+  kubeconform -strict -summary -schema-location default `
+    -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+#   values-pilot.yaml needs the image digests: --set images.backend.digest=sha256:...,images.ui.digest=...,images.eval.digest=...
+#   the CRD catalog provides the CNPG Cluster/ScheduledBackup schemas; without Helm/kubeconform installed, run
+#   them from the alpine/helm:3.17.0 and ghcr.io/yannh/kubeconform:v0.6.7 images
 ```
+
+pytest runs with `--import-mode=importlib --strict-markers` and `filterwarnings = ["error"]` (root
+`pyproject.toml`), so an unregistered marker or any warning fails the run; pyright's `include` is
+the explicit list of the 8 package `src` directories plus `eval/src`.
 
 Expected: all green; `eval/build/eval/report.md` and `report.json` produced with top-1/top-3,
 citation validity, injection pass rate = 100%, and a comparison against the stored baseline. A
@@ -142,13 +170,29 @@ incident channel, owning group `team-a` and `enabled: true` (owning groups are r
 kind create cluster --name roottrail
 # prerequisite (cluster-scoped, normally installed once by the platform team): CloudNativePG operator
 helm repo add cnpg https://cloudnative-pg.github.io/charts; helm install cnpg cnpg/cloudnative-pg -n cnpg-system --create-namespace
-# values-local.yaml points the model profiles at a local OpenAI-compatible endpoint; the chart ships no vLLM
+# values-local.yaml uses the `local` profile, which references images by tag (every other profile needs digests):
+#   kind load docker-image roottrail-backend:local roottrail-ui:local roottrail-eval:local --name roottrail
+# values-local.yaml points the model profiles at a local OpenAI-compatible endpoint; the chart ships no vLLM.
+# It runs a single CNPG instance and disables backups (no object store in kind); the 35-day backup
+# retention is checked on the rendered values-pilot.yaml (`helm template ... | Select-String retentionPolicy`).
 helm install roottrail deploy/charts/roottrail -n roottrail --create-namespace -f deploy/charts/roottrail/values-local.yaml
 kubectl -n roottrail get cluster.postgresql.cnpg.io roottrail-db   # CNPG cluster Ready (pgvector image)
-kubectl -n roottrail get job roottrail-migrate   # Alembic pre-install/pre-upgrade hook Job Completed
+# No `--wait` on the first install: the migration hook runs post-install (the CNPG cluster and role Secrets are
+# created by the same release; upgrades migrate pre-upgrade), and API/worker stay unready until it has migrated
+# (plan P4, ADR-010). helm install itself returns once the hook Job has completed.
+kubectl -n roottrail wait --for=condition=complete job/roottrail-migrate --timeout=15m   # Alembic hook Job Completed
 kubectl -n roottrail rollout status deploy/roottrail-api
 kubectl -n roottrail rollout status deploy/roottrail-worker
 ```
+
+Before installing, create the Secrets the workloads mount (research R14a lists every environment
+variable and Secret file): `roottrail-oidc` (key `client-secret`), `roottrail-webhook-tokens` (one
+key per alert source), `roottrail-callback-hmac` and `roottrail-redaction-hmac` (key `key`),
+`roottrail-mattermost` (key `token`), `roottrail-vllm` (one key per model profile) and the connector
+Secrets listed in `secrets.connectors`. They are mounted as files under
+`/var/run/secrets/roottrail/<purpose>/<key>`; the DB role Secrets `roottrail-db-<role>` are
+generated by the chart. The OIDC issuer, client id, redirect URI and role groups are values
+(`security.*`), passed as `ROOTTRAIL__SECURITY__*` environment variables.
 
 Expected: CNPG cluster, migration Job, `roottrail-api`, `roottrail-worker` and ui healthy; probes
 green; the migration Job (`roottrail-worker job migrate`, Alembic) ran as the migration role and

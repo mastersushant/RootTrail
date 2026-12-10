@@ -34,6 +34,7 @@ dev = [
   "ruff>=0.9",
   "pyright[nodejs]>=1.1.390",
   "import-linter>=2.1",
+  "poethepoet>=0.30",
 ]
 
 [tool.uv.sources]
@@ -123,8 +124,57 @@ xfail_strict = true
 filterwarnings = ["error"]
 
 # ---------------------------------------------------------------------------------------------
-# import-linter: package boundary contracts (research R21). Sub-package contracts (connector SPI,
-# safety slices, roottrail_app.wiring / .mcp, *.testing) are added with the sub-packages in T053.
+# poethepoet: developer task shortcuts. Every task runs a tool as `python -m ...` (or
+# `python -c ...`) because Windows Smart App Control blocks the uv console-script .exe shims
+# (ruff.exe, pyright.exe, lint-imports.exe, poe.exe). Run as `uv run python -m poethepoet <task>`,
+# e.g. `uv run python -m poethepoet check`.
+# ---------------------------------------------------------------------------------------------
+[tool.poe.tasks.lint]
+help = "Lint backend and eval with ruff"
+cmd = "python -m ruff check backend eval"
+
+[tool.poe.tasks.format]
+help = "Format backend and eval with ruff (pass --check to only verify)"
+cmd = "python -m ruff format backend eval"
+
+[tool.poe.tasks.format-check]
+help = "Verify backend and eval formatting without changing files"
+cmd = "python -m ruff format --check backend eval"
+
+[tool.poe.tasks.typecheck]
+help = "Type-check with pyright (strict)"
+cmd = "python -m pyright"
+
+[tool.poe.tasks.imports]
+help = "Check the import-linter contracts (research R21)"
+cmd = "python -c \"from importlinter.cli import lint_imports_command; lint_imports_command()\""
+
+[tool.poe.tasks.test]
+help = "Run the test suite (includes the Docker-based integration tests)"
+cmd = "python -m pytest"
+
+[tool.poe.tasks.test-int]
+help = "Run only the integration (Testcontainers) tests"
+cmd = "python -m pytest -m integration"
+
+[tool.poe.tasks.sac-fix]
+help = "Windows only: rename SQLAlchemy's compiled *.pyd files that Smart App Control blocks (run after uv sync)"
+cmd = "python scripts/dev/sac_fix.py"
+
+[tool.poe.tasks.check]
+help = "Everything CI check runs for the backend: lint, format check, types, imports, tests"
+sequence = ["lint", "format-check", "typecheck", "imports", "test"]
+
+# ---------------------------------------------------------------------------------------------
+# import-linter: boundary contracts 1-7 of research R21 plus the testing/eval rules (T053).
+# Run: `uv run python -m poethepoet imports` (or `uv run lint-imports` where SAC allows it).
+#
+# Sub-packages that later tasks create (connector implementations, roottrail_app.wiring and .mcp,
+# roottrail_delivery.mattermost, ...) are named in `ignore_imports` exemptions or optional
+# `(layers)` so the contracts already hold, and keep holding, before those modules exist;
+# import-linter fails on a plain module name that is not in the graph. Rules that need a module
+# to be absent use forbidden contracts with `allow_indirect_imports = true` (direct imports only;
+# the composition root may of course reach everything indirectly).
 # ---------------------------------------------------------------------------------------------
 [tool.importlinter]
 root_packages = [
@@ -134,22 +184,191 @@ root_packages = [
 ]
 include_external_packages = true
 
+# --- Contract 1 ------------------------------------------------------------------------------
 [[tool.importlinter.contracts]]
 id = "r21-1-domain-pure"
-name = "R21-1: roottrail_domain imports no other RootTrail package and no framework or vendor library"
+name = "R21-1: roottrail_domain imports no other RootTrail package and no framework or vendor library (stdlib + pydantic only)"
 type = "forbidden"
 source_modules = ["roottrail_domain"]
 forbidden_modules = [
   "roottrail_connectors", "roottrail_safety", "roottrail_llm", "roottrail_investigation",
   "roottrail_knowledge", "roottrail_delivery", "roottrail_app", "roottrail_eval",
-  "fastapi", "starlette", "uvicorn", "pydantic_settings", "sqlalchemy", "psycopg", "pgvector",
-  "alembic", "authlib", "itsdangerous", "httpx", "elasticsearch", "opensearchpy", "kubernetes",
-  "pydantic_ai", "openai", "mcp", "jsonschema", "stdnum", "structlog", "opentelemetry", "yaml",
+  "fastapi", "starlette", "uvicorn", "pydantic_settings", "sqlalchemy", "psycopg", "psycopg_pool",
+  "pgvector", "alembic", "authlib", "itsdangerous", "httpx", "httpx2", "anyio", "elasticsearch",
+  "opensearchpy", "kubernetes", "pydantic_ai", "pydantic_graph", "openai", "mcp", "jsonschema",
+  "stdnum", "structlog", "opentelemetry", "yaml", "pytest", "hypothesis", "testcontainers",
+  "respx", "subprocess",
+]
+
+# --- Contract 2 ------------------------------------------------------------------------------
+[[tool.importlinter.contracts]]
+id = "r21-2-connector-spi-only"
+name = "R21-2/3: outside roottrail_connectors only roottrail_connectors.spi is imported (testing: see r21-testing), except by roottrail_app.wiring"
+type = "forbidden"
+source_modules = [
+  "roottrail_domain", "roottrail_safety", "roottrail_llm", "roottrail_investigation",
+  "roottrail_knowledge", "roottrail_delivery", "roottrail_app", "roottrail_eval",
+]
+forbidden_modules = ["roottrail_connectors.*"]
+allow_indirect_imports = true
+ignore_imports = [
+  "** -> roottrail_connectors.spi",
+  "** -> roottrail_connectors.spi.**",
+  "** -> roottrail_connectors.testing",
+  "** -> roottrail_connectors.testing.**",
+  "roottrail_app.wiring -> roottrail_connectors.**",
+  "roottrail_app.wiring.** -> roottrail_connectors.**",
+]
+unmatched_ignore_imports_alerting = "none"
+
+[[tool.importlinter.contracts]]
+id = "r21-2-connector-layers"
+name = "R21-2: connector implementations are independent of each other and build only on spi; spi imports no implementation"
+type = "layers"
+containers = ["roottrail_connectors"]
+layers = [
+  "(testing)",
+  "(prometheus) | (elasticsearch) | (kubernetes) | (git) | (alertsource)",
+  "spi",
 ]
 
 [[tool.importlinter.contracts]]
+id = "r21-2-vendor-kubernetes"
+name = "R21-2: the kubernetes client is imported only in roottrail_connectors.kubernetes"
+type = "forbidden"
+source_modules = [
+  "roottrail_domain", "roottrail_connectors", "roottrail_safety", "roottrail_llm",
+  "roottrail_investigation", "roottrail_knowledge", "roottrail_delivery", "roottrail_app",
+  "roottrail_eval",
+]
+forbidden_modules = ["kubernetes"]
+allow_indirect_imports = true
+ignore_imports = [
+  "roottrail_connectors.kubernetes -> kubernetes",
+  "roottrail_connectors.kubernetes.** -> kubernetes",
+]
+unmatched_ignore_imports_alerting = "none"
+
+[[tool.importlinter.contracts]]
+id = "r21-2-vendor-elasticsearch"
+name = "R21-2: elasticsearch and opensearchpy are imported only in roottrail_connectors.elasticsearch"
+type = "forbidden"
+source_modules = [
+  "roottrail_domain", "roottrail_connectors", "roottrail_safety", "roottrail_llm",
+  "roottrail_investigation", "roottrail_knowledge", "roottrail_delivery", "roottrail_app",
+  "roottrail_eval",
+]
+forbidden_modules = ["elasticsearch", "opensearchpy"]
+allow_indirect_imports = true
+ignore_imports = [
+  "roottrail_connectors.elasticsearch -> elasticsearch",
+  "roottrail_connectors.elasticsearch.** -> elasticsearch",
+  "roottrail_connectors.elasticsearch -> opensearchpy",
+  "roottrail_connectors.elasticsearch.** -> opensearchpy",
+]
+unmatched_ignore_imports_alerting = "none"
+
+[[tool.importlinter.contracts]]
+id = "r21-2-subprocess"
+name = "R21-2: subprocess is imported only in roottrail_connectors.git (allow-listed git argv wrapper)"
+type = "forbidden"
+source_modules = [
+  "roottrail_domain", "roottrail_connectors", "roottrail_safety", "roottrail_llm",
+  "roottrail_investigation", "roottrail_knowledge", "roottrail_delivery", "roottrail_app",
+  "roottrail_eval",
+]
+forbidden_modules = ["subprocess"]
+allow_indirect_imports = true
+ignore_imports = [
+  "roottrail_connectors.git -> subprocess",
+  "roottrail_connectors.git.** -> subprocess",
+]
+unmatched_ignore_imports_alerting = "none"
+
+# --- Contract 3 is enforced by r21-2-connector-spi-only (safety and investigation see only spi;
+# --- only roottrail_app.wiring imports implementations) and the r21-6 layers (connectors never
+# --- import safety; CallGuard/ArgvGuard Protocols live in roottrail_connectors.spi).
+
+# --- Contract 4 ------------------------------------------------------------------------------
+# The table-write half (only roottrail_safety.trace writes, purges or drops partitions of
+# trace_step / evidence_item / audit_event, no exception for roottrail_app.jobs) is checked by
+# backend/packages/app/tests/architecture/test_trace_table_writers.py: import-linter sees imports,
+# not SQL.
+[[tool.importlinter.contracts]]
+id = "r21-4-safety-slices"
+name = "R21-4: roottrail_safety sub-packages (redaction, policy, budget, killswitch, trace) form no import cycles"
+type = "acyclic_siblings"
+ancestors = ["roottrail_safety"]
+
+# --- Contract 5 ------------------------------------------------------------------------------
+[[tool.importlinter.contracts]]
+id = "r21-5-model-clients"
+name = "R21-5: pydantic_ai and openai are imported only in roottrail_llm (its providers sub-package, R7)"
+type = "forbidden"
+source_modules = [
+  "roottrail_domain", "roottrail_connectors", "roottrail_safety", "roottrail_llm",
+  "roottrail_investigation", "roottrail_knowledge", "roottrail_delivery", "roottrail_app",
+  "roottrail_eval",
+]
+forbidden_modules = ["pydantic_ai", "openai"]
+allow_indirect_imports = true
+ignore_imports = [
+  "roottrail_llm.providers -> pydantic_ai",
+  "roottrail_llm.providers.** -> pydantic_ai",
+  "roottrail_llm.providers -> openai",
+  "roottrail_llm.providers.** -> openai",
+]
+unmatched_ignore_imports_alerting = "none"
+
+[[tool.importlinter.contracts]]
+id = "r21-5-mcp"
+name = "R21-5: the mcp SDK is imported only in roottrail_app.mcp"
+type = "forbidden"
+source_modules = [
+  "roottrail_domain", "roottrail_connectors", "roottrail_safety", "roottrail_llm",
+  "roottrail_investigation", "roottrail_knowledge", "roottrail_delivery", "roottrail_app",
+  "roottrail_eval",
+]
+forbidden_modules = ["mcp"]
+allow_indirect_imports = true
+ignore_imports = ["roottrail_app.mcp -> mcp", "roottrail_app.mcp.** -> mcp"]
+unmatched_ignore_imports_alerting = "none"
+
+[[tool.importlinter.contracts]]
+id = "r21-5-mattermost"
+name = "R21-5: outside roottrail_delivery only the composition root (roottrail_app, not its api routers or worker scheduler) imports roottrail_delivery.mattermost"
+type = "forbidden"
+source_modules = [
+  "roottrail_domain", "roottrail_connectors", "roottrail_safety", "roottrail_llm",
+  "roottrail_investigation", "roottrail_knowledge", "roottrail_app", "roottrail_eval",
+]
+forbidden_modules = ["roottrail_delivery.*"]
+allow_indirect_imports = true
+ignore_imports = [
+  # Every other roottrail_delivery sub-package (spi, delivery_service, testing) is governed by the
+  # layers and testing contracts; only .mattermost is restricted here.
+  "** -> roottrail_delivery.spi",
+  "** -> roottrail_delivery.spi.**",
+  "** -> roottrail_delivery.delivery_service",
+  "** -> roottrail_delivery.delivery_service.**",
+  "** -> roottrail_delivery.testing",
+  "** -> roottrail_delivery.testing.**",
+  # The composition root: wiring builds the adapter and its handlers; the entry points start it.
+  "roottrail_app.wiring -> roottrail_delivery.mattermost",
+  "roottrail_app.wiring -> roottrail_delivery.mattermost.**",
+  "roottrail_app.wiring.** -> roottrail_delivery.mattermost",
+  "roottrail_app.wiring.** -> roottrail_delivery.mattermost.**",
+  "roottrail_app.api_main -> roottrail_delivery.mattermost",
+  "roottrail_app.api_main -> roottrail_delivery.mattermost.**",
+  "roottrail_app.worker_main -> roottrail_delivery.mattermost",
+  "roottrail_app.worker_main -> roottrail_delivery.mattermost.**",
+]
+unmatched_ignore_imports_alerting = "none"
+
+# --- Contract 6 ------------------------------------------------------------------------------
+[[tool.importlinter.contracts]]
 id = "r21-6-layers"
-name = "R21-6/7: package layers, no cycles; investigation, knowledge and delivery are independent peers; nothing below app imports app"
+name = "R21-6: package layers without cycles; investigation, knowledge and delivery are independent peers"
 type = "layers"
 layers = [
   "roottrail_app",
@@ -161,59 +380,62 @@ layers = [
 ]
 
 [[tool.importlinter.contracts]]
-id = "r21-declared-deps"
-name = "Declared package dependencies: knowledge, delivery and llm never import connectors"
+id = "r21-6-declared-deps"
+name = "R21-6: declared package dependencies: knowledge, delivery and llm never import connectors"
 type = "forbidden"
 source_modules = ["roottrail_knowledge", "roottrail_delivery", "roottrail_llm"]
 forbidden_modules = ["roottrail_connectors"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
-id = "r21-declared-deps-delivery"
-name = "Declared package dependencies: delivery never imports llm"
+id = "r21-6-declared-deps-delivery"
+name = "R21-6: declared package dependencies: delivery never imports llm"
 type = "forbidden"
 source_modules = ["roottrail_delivery"]
 forbidden_modules = ["roottrail_llm"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
-id = "r21-5-model-clients"
-name = "R21-5: pydantic_ai and openai are imported only in roottrail_llm; mcp only in roottrail_app"
-type = "forbidden"
-source_modules = [
-  "roottrail_domain", "roottrail_connectors", "roottrail_safety", "roottrail_investigation",
-  "roottrail_knowledge", "roottrail_delivery", "roottrail_app",
+id = "r21-6-no-sub-package-cycles"
+name = "R21-6: no import cycles between sibling sub-packages or modules inside any package"
+type = "acyclic_siblings"
+ancestors = [
+  "roottrail_domain", "roottrail_connectors", "roottrail_safety", "roottrail_llm",
+  "roottrail_investigation", "roottrail_knowledge", "roottrail_delivery", "roottrail_app",
+  "roottrail_eval",
 ]
-forbidden_modules = ["pydantic_ai", "openai"]
-allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
-id = "r21-5-mcp"
-name = "R21-5: mcp is imported only in roottrail_app"
-type = "forbidden"
-source_modules = [
-  "roottrail_domain", "roottrail_connectors", "roottrail_safety", "roottrail_llm",
-  "roottrail_investigation", "roottrail_knowledge", "roottrail_delivery",
-]
-forbidden_modules = ["mcp"]
-allow_indirect_imports = true
+id = "r21-6-llm-layers"
+name = "R21-6: roottrail_llm layers: gateway -> providers -> profiles"
+type = "layers"
+containers = ["roottrail_llm"]
+layers = ["gateway", "providers", "profiles"]
+
+# --- Contract 7 ------------------------------------------------------------------------------
+# The second half (ServiceAccessPolicy implemented only in roottrail_app.security) is a class
+# placement rule, not an import rule; it is reviewed with the security sub-package.
+[[tool.importlinter.contracts]]
+id = "r21-7-app-is-root"
+name = "R21-7: nothing outside roottrail_app imports roottrail_app (roottrail_eval reads its migrations as data only)"
+type = "protected"
+protected_modules = ["roottrail_app"]
+allowed_importers = ["roottrail_app"]
+
+# --- testing and eval ------------------------------------------------------------------------
+[[tool.importlinter.contracts]]
+id = "r21-testing"
+name = "R21: *.testing sub-packages (excluded from wheels) are imported only by other testing sub-packages and roottrail_eval, never by runtime code"
+type = "protected"
+protected_modules = ["**.testing"]
+allowed_importers = ["**.testing", "roottrail_eval"]
 
 [[tool.importlinter.contracts]]
 id = "r21-eval-isolated"
-name = "R21: runtime packages never import roottrail_eval; roottrail_eval imports no roottrail_app code (contract 7)"
-type = "forbidden"
-source_modules = [
-  "roottrail_domain", "roottrail_connectors", "roottrail_safety", "roottrail_llm",
-  "roottrail_investigation", "roottrail_knowledge", "roottrail_delivery", "roottrail_app",
-]
-forbidden_modules = ["roottrail_eval"]
-
-[[tool.importlinter.contracts]]
-id = "r21-7-eval-no-app"
-name = "R21-7: roottrail_eval imports no roottrail_app code (reads packaged migrations as data only)"
-type = "forbidden"
-source_modules = ["roottrail_eval"]
-forbidden_modules = ["roottrail_app"]
+name = "R21: no runtime package imports roottrail_eval"
+type = "protected"
+protected_modules = ["roottrail_eval"]
+allowed_importers = ["roottrail_eval"]
 
 # ---------------------------------------------------------------------------------------------
 # alembic: migrations live in the app package and are packaged into its wheel (T006, T019)

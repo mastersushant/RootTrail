@@ -1,0 +1,93 @@
+{{- /*
+UI (T056): nginx (unprivileged) serving the SPA. Own ServiceAccount without RBAC and without a
+token; no Secrets.
+*/ -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: roottrail-ui
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "ui") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: roottrail-ui
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "ui") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "ui") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.ui.port }}
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: roottrail-ui
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "ui") | nindent 4 }}
+spec:
+  replicas: {{ .Values.ui.replicas }}
+  selector:
+    matchLabels:
+      {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "ui") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "ui") | nindent 8 }}
+    spec:
+      serviceAccountName: roottrail-ui
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "roottrail.podSecurityContext" . | nindent 8 }}
+      {{- with .Values.images.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: ui
+          image: {{ include "roottrail.image" (dict "image" .Values.images.ui "ctx" .) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.ui.port }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.ui.resources | nindent 12 }}
+          securityContext:
+            {{- include "roottrail.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            # nginx writes its pid, temp and cache files; the root file system stays read-only
+            - name: tmp
+              mountPath: /tmp
+            - name: nginx-cache
+              mountPath: /var/cache/nginx
+            - name: nginx-run
+              mountPath: /var/run
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: nginx-cache
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: nginx-run
+          emptyDir:
+            sizeLimit: 1Mi

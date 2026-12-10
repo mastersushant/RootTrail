@@ -6,7 +6,7 @@ All persistent data lives in PostgreSQL (one database, schema `roottrail`) with 
 extension. Schema changes go through Alembic migrations (research R9): revision files in
 `backend/packages/app/migrations/versions/` (one revision per change, linear history; partitions,
 triggers, grants and the hash-chain functions are written as explicit SQL in the revisions), run
-only by the Helm pre-install/pre-upgrade hook Job `roottrail-migrate` (`roottrail-worker job
+only by the Helm post-install/pre-upgrade hook Job `roottrail-migrate` (`roottrail-worker job
 migrate`, i.e. `alembic upgrade head`) under the migration DB role `roottrail_migrator`; the
 application runtime role `roottrail_app` has no DDL rights, and both processes refuse to start
 unless `alembic current` equals `head`. The `vector` extension is created by the CloudNativePG

@@ -1,5 +1,7 @@
-# Default values for the RootTrail chart. Workload templates are added by later tasks; this file
-# holds the shared shape they read. Images are referenced by digest (CI pushes them, T015a).
+# Default values for the RootTrail chart. Images are referenced by digest (CI pushes them, T015a);
+# only global.profile=local may fall back to a tag (kind/k3d, values-local.yaml).
+# Object names are fixed (roottrail-api, roottrail-worker, roottrail-db, ...): install one release
+# per namespace.
 
 global:
   # ROOTTRAIL_PROFILE: local | test | pilot
@@ -10,28 +12,324 @@ images:
   backend:
     repository: roottrail-backend
     digest: ""
+    tag: ""
   ui:
     repository: roottrail-ui
     digest: ""
+    tag: ""
   # Eval image (release-gate hook Job, memory-promotion benchmark CronJob)
   eval:
     repository: roottrail-eval
     digest: ""
+    tag: ""
   pullPolicy: IfNotPresent
+  pullSecrets: []
 
+# Settings passed to roottrail-api and roottrail-worker as environment variables
+# (`roottrail.<group>.<key>` = ROOTTRAIL__<GROUP>__<KEY>; tasks.md "Settings").
+config:
+  env: {}
+
+# OIDC BFF and SSO group -> role mapping for roottrail-api (roottrail.security.*; research R14).
+# The client secret is not a value: key `client-secret` of secrets.oidcClient, read from
+# /var/run/secrets/roottrail/oidc/client-secret.
+security:
+  oidc:
+    issuer: ""
+    clientId: ""
+    # e.g. https://roottrail.internal/auth/callback
+    redirectUri: ""
+  # SSO groups granting each role (rendered as JSON lists)
+  roles:
+    viewer: []
+    operator: []
+    auditor: []
+  # Global actions need OPERATOR plus this group
+  platformOperatorGroup: ""
+
+otel:
+  # OTLP endpoint of the OTel Collector (in-boundary), e.g. http://otel-collector.observability:4317
+  endpoint: ""
+
+# ---------------------------------------------------------------------------------------------
+# Kubernetes Secrets referenced by the workloads (created outside the chart; never stored in the
+# DB). Each is mounted read-only under /var/run/secrets/roottrail/<purpose> and only in the
+# workloads that use it (plan P15, P18; HLD §8.3).
+# ---------------------------------------------------------------------------------------------
+secrets:
+  # roottrail-api only
+  oidcClient: roottrail-oidc
+  webhookTokens: roottrail-webhook-tokens
+  callbackHmac: roottrail-callback-hmac
+  # roottrail-api and roottrail-worker
+  redactionHmac: roottrail-redaction-hmac
+  # Mattermost bot token: roottrail-worker (delivery) and roottrail-api (only the three callback
+  # follow-ups through MattermostCallbackClient, CALLBACK_ONLY guard; plan P18)
+  mattermost: roottrail-mattermost
+  # roottrail-worker only
+  vllm: roottrail-vllm
+  # Read-only connector credentials (ServiceDataSource.connection_ref), worker only:
+  # - purpose: prometheus        # mount directory name (DNS label)
+  #   secretName: roottrail-conn-prometheus
+  connectors: []
+
+# ---------------------------------------------------------------------------------------------
+# PostgreSQL + pgvector via CloudNativePG (plan P1, P5; T054). The CNPG operator is a cluster
+# prerequisite.
+# ---------------------------------------------------------------------------------------------
+database:
+  clusterName: roottrail-db
+  name: roottrail
+  port: 5432
+  # Appended to every database URL, e.g. "?sslmode=verify-full" once TLS is decided (T190a)
+  urlParams: ""
+  # 1 primary + 2 replicas
+  instances: 3
+  # CNPG operand image; the CNPG PostgreSQL images ship the pgvector extension.
+  imageName: ghcr.io/cloudnative-pg/postgresql:16.6
+  storage:
+    size: 20Gi
+    storageClass: ""
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  postgresqlParameters: {}
+  # Managed roles (data-model.md; plan P1, P16). Passwords live in basic-auth Secrets named
+  # <clusterName>-<key>; the chart generates them (alphanumeric, kept across upgrades) unless
+  # existingSecret names one (it must hold URL-safe `username`/`password` keys).
+  roles:
+    migrator:
+      name: roottrail_migrator
+      existingSecret: ""
+    app:
+      name: roottrail_app
+      existingSecret: ""
+    retention:
+      name: roottrail_retention
+      existingSecret: ""
+    gate:
+      name: roottrail_gate
+      existingSecret: ""
+    auditor:
+      name: roottrail_auditor
+      existingSecret: ""
+  # Base backups + WAL archive to in-boundary object storage, retained 35 days (plan P5)
+  backup:
+    enabled: true
+    retentionPolicy: 35d
+    # CNPG six-field cron (seconds first): daily 02:00
+    schedule: "0 0 2 * * *"
+    # e.g. s3://roottrail-backups/roottrail-db (an in-boundary S3-compatible store)
+    destinationPath: ""
+    endpointURL: ""
+    # Secret with ACCESS_KEY_ID and ACCESS_SECRET_KEY
+    s3CredentialsSecret: roottrail-backup-s3
+    # Optional CA bundle Secret for the object store: {name: ..., key: ca.crt}
+    endpointCA: {}
+    wal:
+      compression: gzip
+    data:
+      compression: gzip
+
+# ---------------------------------------------------------------------------------------------
+# Workloads
+# ---------------------------------------------------------------------------------------------
 api:
   replicas: 2
   port: 8080
+  env: {}
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  probes:
+    startup:
+      failureThreshold: 30
+      periodSeconds: 5
+    liveness:
+      periodSeconds: 10
+      failureThreshold: 3
+    readiness:
+      periodSeconds: 5
+      failureThreshold: 3
 
 worker:
   replicas: 1
+  # Internal health + Prometheus metrics listener (headless Service roottrail-worker-metrics)
   healthPort: 9464
+  env: {}
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  terminationGracePeriodSeconds: 60
+  probes:
+    startup:
+      failureThreshold: 30
+      periodSeconds: 5
+    liveness:
+      periodSeconds: 10
+      failureThreshold: 3
+    readiness:
+      periodSeconds: 5
+      failureThreshold: 3
 
-# Model profiles point at the platform-owned shared vLLM service (plan P2); the chart ships no
-# model server. Base URLs must resolve to allowed in-cluster/private CIDRs.
-models:
-  baseUrl: ""
-  profiles: {}
+ui:
+  replicas: 2
+  # nginx (unprivileged) listening port inside the UI image
+  port: 8080
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+
+# Public Ingress: `/` (UI), `/api` and `/auth` (roottrail-api); never `/mcp` (plan P3, P17)
+ingress:
+  public:
+    enabled: true
+    className: ""
+    host: roottrail.internal
+    annotations: {}
+    # Secret with the TLS certificate for the host; empty = no TLS section
+    tlsSecretName: ""
+
+# ---------------------------------------------------------------------------------------------
+# Jobs (shared defaults in templates/_job-defaults.tpl)
+# ---------------------------------------------------------------------------------------------
+jobs:
+  defaults:
+    backoffLimit: 2
+    activeDeadlineSeconds: 1800
+    ttlSecondsAfterFinished: 86400
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+# Alembic migration hook Job roottrail-migrate (plan P4; T055)
+migrate:
+  # The first install runs the Job post-install, because the CNPG cluster and the role Secrets it
+  # connects to are ordinary release resources that a pre-install hook would run before; every
+  # upgrade migrates pre-upgrade, before new pods roll. API and worker refuse to start until the
+  # schema is at the Alembic head.
+  hookEvents: post-install,pre-upgrade
+  # Retries with exponential back-off while the new CNPG cluster comes up on the first install
+  backoffLimit: 8
+  activeDeadlineSeconds: 900
+  # Keep the finished Job so `kubectl get job roottrail-migrate` shows Completed (quickstart §5);
+  # the next upgrade replaces it (hook-delete-policy before-hook-creation).
+  ttlSecondsAfterFinished: ""
+
+# ---------------------------------------------------------------------------------------------
+# Read-only Kubernetes RBAC for roottrail-worker (ServiceAccount roottrail-reader; connector-spi
+# C7: get/list on pods, events, deployments, replicasets, statefulsets, daemonsets, nodes,
+# namespaces; never secrets, no watch/exec/logs). The API, UI and Job ServiceAccounts get none.
+# ---------------------------------------------------------------------------------------------
+rbac:
+  reader:
+    # Namespaces the worker may read (RoleBindings); empty = none
+    namespaces: []
+    # Bind the namespaced read rules cluster-wide instead (ClusterRoleBinding)
+    clusterWide: false
+    # get/list on nodes and namespaces (cluster-scoped; ClusterRoleBinding)
+    clusterScoped: true
+
+# ---------------------------------------------------------------------------------------------
+# NetworkPolicies (T057): default deny for every RootTrail pod, then allow-lists. Each egress
+# target is a list of NetworkPolicyPeers (`to`) plus ports; a target with an empty `to` gets no
+# rule, so its traffic stays denied. Peers must be in-cluster selectors or private CIDRs
+# (0.0.0.0/0 and ::/0 are refused).
+# ---------------------------------------------------------------------------------------------
+networkPolicy:
+  enabled: true
+  dns:
+    to:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kube-system
+        podSelector:
+          matchLabels:
+            k8s-app: kube-dns
+    ports:
+      - {port: 53, protocol: UDP}
+      - {port: 53, protocol: TCP}
+  # Ingress sources
+  ingressController:
+    # Public Ingress controller pods (UI, /api, /auth)
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
+  internalIngressController:
+    # Internal Ingress controller pods (/mcp only, plan P3); may equal the public one
+    from: []
+  monitoring:
+    # Prometheus (ServiceMonitor scraping)
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+  # Ingress policy on the CNPG instances (Postgres only from RootTrail workloads)
+  database:
+    enabled: true
+  # CNPG operator (status and control of the instances)
+  cnpgOperator:
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: cnpg-system
+  # Egress targets
+  egress:
+    # OIDC IdP: token endpoint, JWKS, end-session (roottrail-api; also the /mcp bearer JWKS)
+    idp:
+      to: []
+      ports: [{port: 443, protocol: TCP}]
+    otelCollector:
+      to: []
+      ports: [{port: 4317, protocol: TCP}, {port: 4318, protocol: TCP}]
+    # HTTPS to the Mattermost Service/CIDR (worker: delivery; API: the three callback follow-ups)
+    mattermost:
+      to: []
+      ports: [{port: 443, protocol: TCP}, {port: 8065, protocol: TCP}]
+    # Platform-owned shared vLLM chat + embedding endpoints (plan P2)
+    vllm:
+      to: []
+      ports: [{port: 443, protocol: TCP}, {port: 8000, protocol: TCP}]
+    kubernetesApi:
+      to: []
+      ports: [{port: 443, protocol: TCP}, {port: 6443, protocol: TCP}]
+    prometheus:
+      to: []
+      ports: [{port: 9090, protocol: TCP}, {port: 443, protocol: TCP}]
+    # Elasticsearch / OpenSearch
+    logs:
+      to: []
+      ports: [{port: 9200, protocol: TCP}, {port: 443, protocol: TCP}]
+    git:
+      to: []
+      ports: [{port: 443, protocol: TCP}, {port: 22, protocol: TCP}]
+    # Alertmanager / Grafana silences APIs (acknowledgement poller, R20)
+    alertmanager:
+      to: []
+      ports: [{port: 9093, protocol: TCP}, {port: 3000, protocol: TCP}, {port: 443, protocol: TCP}]
+  # Extra ingress to roottrail-api, e.g. in-cluster Alertmanager posting to the intake directly
+  apiExtraIngressFrom: []
 
 podSecurityContext:
   runAsNonRoot: true
@@ -44,5 +342,6 @@ podSecurityContext:
 containerSecurityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true
+  runAsNonRoot: true
   capabilities:
     drop: ["ALL"]

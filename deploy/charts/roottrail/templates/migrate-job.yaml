@@ -1,0 +1,49 @@
+{{- /*
+Alembic migration hook Job roottrail-migrate (T055; plan P4; research R9): the backend image runs
+`roottrail-worker job migrate` (Alembic `upgrade head`) as roottrail_migrator. The migrator
+Secret is mounted only here. Own ServiceAccount with no Role/RoleBinding and no token; egress to
+Postgres only (networkpolicy.yaml). See values.yaml `migrate.hookEvents` for the install ordering.
+*/ -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: roottrail-migrate
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "migrate") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: roottrail-migrate
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "migrate") | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ .Values.migrate.hookEvents }}
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  {{- include "roottrail.job.spec" (dict "ctx" . "job" .Values.migrate) | nindent 2 }}
+  template:
+    metadata:
+      labels:
+        {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "migrate") | nindent 8 }}
+    spec:
+      {{- include "roottrail.job.podSpec" (dict "ctx" . "serviceAccount" "roottrail-migrate") | nindent 6 }}
+      {{- with .Values.images.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: migrate
+          image: {{ include "roottrail.image" (dict "image" .Values.images.backend "ctx" .) }}
+          {{- include "roottrail.job.container" (dict "ctx" . "job" .Values.migrate) | nindent 10 }}
+          command: ["roottrail-worker", "job", "migrate"]
+          env:
+            - name: ROOTTRAIL_PROFILE
+              value: {{ .Values.global.profile | quote }}
+            {{- include "roottrail.dbUrlEnv" (dict "ctx" . "role" "migrator" "env" "ROOTTRAIL__DB__MIGRATOR_URL") | trim | nindent 12 }}
+          volumeMounts:
+            {{- include "roottrail.job.tmpMount" . | nindent 12 }}
+      volumes:
+        {{- include "roottrail.job.tmpVolume" . | nindent 8 }}

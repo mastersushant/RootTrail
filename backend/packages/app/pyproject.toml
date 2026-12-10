@@ -30,6 +30,8 @@ dependencies = [
   "opentelemetry-instrumentation-sqlalchemy>=0.50b0",
   "opentelemetry-instrumentation-httpx>=0.50b0",
   "pyyaml>=6.0.2",
+  "joserfc>=1.8",
+  "httpx2>=2.18",
 ]
 
 [project.scripts]

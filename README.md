@@ -2,9 +2,9 @@
 
 **An in-boundary AI reliability platform: an evidence-backed root cause for every alert, and better with every incident.**
 
-![status: design](https://img.shields.io/badge/status-design-lightgrey)
-![phase: spec and plan](https://img.shields.io/badge/phase-spec%20%26%20plan-blue)
-![code: none yet](https://img.shields.io/badge/code-none%20yet-lightgrey)
+![status: implementation](https://img.shields.io/badge/status-implementation-blue)
+![phase: foundational](https://img.shields.io/badge/phase-foundational-blue)
+![code: in progress](https://img.shields.io/badge/code-in%20progress-yellow)
 ![license: TBD](https://img.shields.io/badge/license-TBD-lightgrey)
 
 ## What RootTrail is
@@ -19,7 +19,8 @@ vision is in the [Vision PRD](RootTrail%20Vision%20PRD%20Self-Improving%20AI%20R
 
 ## Status
 
-**There is no application code yet.** The repository holds the design for the first feature.
+**Implementation of the first feature has started.** Phase 1 (setup: uv workspace, package
+skeletons, UI workspace, Helm chart skeleton) is done; Phase 2 (foundational) is in progress.
 
 What exists today:
 
@@ -33,8 +34,8 @@ What exists today:
 - The [High-Level Design](docs/hld/HLD.md) **v0.1 (draft)** for architecture and security review,
   with draw.io diagrams.
 
-Implementation has not started. What's next: `/speckit-analyze` (cross-artifact consistency
-check) → `/speckit-implement`.
+Next: the rest of Phase 2 (foundational) with `/speckit-implement`, then the user stories in
+priority order.
 
 ## Architecture at a glance
 
@@ -102,11 +103,11 @@ From the [constitution](.specify/memory/constitution.md):
 | `.claude/skills/` | The `/speckit-*` commands used with Claude Code | Exists |
 | `specs/` | One folder per feature (`001-investigate-mvp/`: spec, plan, research, data model, contracts, quickstart, checklists) | Exists |
 | `docs/hld/` | High-Level Design and `diagrams/` (`.drawio` sources plus exported `.svg`) | Exists |
-| `pyproject.toml`, `uv.lock` | uv workspace root (members `backend/packages/*` and `eval`), shared tool config, lockfile | Planned |
-| `backend/packages/` | Python backend: one package per module (`roottrail_<module>`); Alembic migrations in `app/migrations` | Planned |
-| `ui/` | pnpm workspace: React SPA and generated API client | Planned |
-| `deploy/` | Helm chart (`charts/roottrail`, planned) and local Docker Compose stack (`local/`, exists) | Partly exists |
-| `eval/` | RCA evaluation harness and replay benchmark (separate uv workspace member, never in the runtime image) | Planned |
+| `pyproject.toml`, `uv.lock` | uv workspace root (members `backend/packages/*` and `eval`), shared tool config, lockfile | Exists (Phase 1 skeleton) |
+| `backend/packages/` | Python backend: one package per module (`roottrail_<module>`); Alembic migrations in `app/migrations` | Exists (Phase 1 skeleton) |
+| `ui/` | pnpm workspace: React SPA and generated API client | Exists (Phase 1 skeleton) |
+| `deploy/` | Helm chart (`charts/roottrail`) and local Docker Compose stack (`local/`) | Exists |
+| `eval/` | RCA evaluation harness and replay benchmark (separate uv workspace member, never in the runtime image) | Exists (Phase 1 skeleton) |
 
 ## How we work
 
@@ -140,25 +141,42 @@ Commit both files together.
 
 ## Prerequisites
 
-Nothing needs building yet. The local stack needs only Docker. Once implementation starts you will
-also need:
+The local stack needs only Docker. For the backend and UI you also need:
 
-- **uv**, and **Python 3.13** installed through it: `uv python install 3.13`.
-- **Node.js** (22 LTS or later) and **pnpm** (10.x, via `corepack enable`) for `ui/`.
+- **uv**, and **Python 3.13** installed through it: `uv python install 3.13`, then `uv sync`.
 - **Docker** (Docker Desktop 29.10.1 with WSL 2 on Windows, or Docker Engine/Podman) for
-  testcontainers-python and the local stack.
+  testcontainers-python and the local stack. Check it with the Testcontainers smoke run:
+  `uv run python -m pytest -m integration -k smoke`.
+- **Node.js** (22 LTS or later) and **pnpm** 10.x for `ui/`. Install pnpm with `npm i -g pnpm@10`
+  (Node 26 no longer ships corepack, so `corepack enable` does not work there).
 - **Helm 3** and **kubectl** (plus kind or k3d) for chart validation and a local cluster.
 - An OpenAI-compatible model endpoint (the shared vLLM service, or a small local model for laptops).
 
-Commands, once the code exists:
+**Windows Smart App Control** blocks the unsigned `.exe` launchers that uv puts in
+`.venv\Scripts` (`pytest.exe`, `pyright.exe`, `ruff.exe`, ...). Run the tools as Python modules
+instead: `uv run python -m pytest`, `uv run python -m pyright`, `uv run python -m ruff`, or use the
+poe shortcuts, e.g. `uv run python -m poethepoet check`. The poe tasks are `lint` (ruff check),
+`format` (ruff format; `format-check` only verifies), `typecheck` (pyright strict), `imports`
+(import-linter contracts), `test` (the whole pytest suite, including the Docker-based tests),
+`test-int` (only the `integration` tests) and `check` (lint, format check, typecheck, imports and
+test, as CI runs them). Smart App Control also blocks SQLAlchemy's compiled `*.pyd` extensions;
+after each `uv sync`, run `uv run python -m poethepoet sac-fix` (`scripts/dev/sac_fix.py`), which
+renames them to `*.pyd.sac-blocked` so SQLAlchemy uses its pure-Python fallback (a no-op on other
+operating systems). The same applies to the entry points: `uv run python -m
+roottrail_app.api_main` and `uv run python -m roottrail_app.worker_main` work where
+`uv run roottrail-api` is blocked.
+
+Commands:
 
 ```powershell
 uv python install 3.13
-uv sync                         # create the venv from uv.lock
-uv run pytest                   # tests (add -m integration for the Docker-based ones)
-uv run alembic upgrade head     # migrate the local database (as roottrail_migrator)
-uv run roottrail-api            # API on http://localhost:8080
-uv run roottrail-worker         # investigation worker
+uv sync                                             # create the venv from uv.lock
+uv run python -m pytest -m integration -k smoke     # Docker/Testcontainers smoke run
+uv run python -m poethepoet check                   # lint, format check, typecheck, imports, tests
+uv run python -m alembic upgrade head               # migrate the local database (as roottrail_migrator)
+uv run roottrail-api                                # API on http://localhost:8080
+uv run roottrail-worker                             # investigation worker
+npm i -g pnpm@10
 pnpm -C ui install; pnpm -C ui dev
 ```
 
@@ -207,7 +225,7 @@ are granted.
 
 ## Contributing
 
-The project is in the design phase. Issues and comments on the spec, plan and HLD are welcome.
+The first feature is being implemented. Issues and comments on the spec, plan and HLD are welcome.
 Changes follow the Spec Kit flow above, need peer review, and must comply with the
 [constitution](.specify/memory/constitution.md); changes to credentials, policy, redaction or the
 kill switch also need a security review.

@@ -1,9 +1,86 @@
 # Local cluster (kind/k3d) overrides for the Helm smoke test (quickstart §5).
+# Images are built locally and loaded with `kind load docker-image`, so they are referenced by tag
+# (allowed only with the local profile).
 global:
   profile: local
 
 images:
+  backend:
+    tag: local
+  ui:
+    tag: local
+  eval:
+    tag: local
   pullPolicy: Never
 
 api:
   replicas: 1
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}
+
+worker:
+  replicas: 1
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}
+
+ui:
+  replicas: 1
+
+ingress:
+  public:
+    className: nginx
+    host: roottrail.localtest.me
+
+database:
+  # Single instance is enough on a laptop; the pilot runs 1 primary + 2 replicas.
+  instances: 1
+  storage:
+    size: 2Gi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  # No object store in kind; backups (retention 35d) are validated in the pilot values.
+  backup:
+    enabled: false
+
+rbac:
+  reader:
+    namespaces: [demo]
+
+networkPolicy:
+  egress:
+    otelCollector:
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+    idp:
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: keycloak
+      ports: [{port: 8080, protocol: TCP}, {port: 443, protocol: TCP}]
+    mattermost:
+      to:
+        - ipBlock:
+            cidr: 172.16.0.0/12
+    vllm:
+      to:
+        - ipBlock:
+            cidr: 172.16.0.0/12
+    kubernetesApi:
+      to:
+        - ipBlock:
+            cidr: 172.16.0.0/12
+    prometheus:
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+    logs:
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: logging

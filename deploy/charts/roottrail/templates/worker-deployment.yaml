@@ -1,0 +1,119 @@
+{{- /*
+roottrail-worker (T056; plan P15, P18): investigations from the Postgres queue, /mcp tool calls
+from the worker_call queue and all scheduled work. No Ingress; only the headless metrics Service
+roottrail-worker-metrics (port 9464) for the ServiceMonitor. The only workload that uses the
+read-only ServiceAccount roottrail-reader (rbac.yaml) and mounts the connector Secrets, the vLLM
+API keys and the roottrail_retention DB Secret; also the Mattermost bot token (delivery) and the
+redaction HMAC key.
+*/ -}}
+{{- $secrets := list
+  (list "redaction-hmac" .Values.secrets.redactionHmac)
+  (list "mattermost" .Values.secrets.mattermost)
+  (list "vllm" .Values.secrets.vllm) }}
+{{- range .Values.secrets.connectors }}
+{{- $secrets = append $secrets (list (printf "connector-%s" .purpose) .secretName) }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: roottrail-reader
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "worker") | nindent 4 }}
+# The Kubernetes connector reads with this token (get/list only, rbac.yaml).
+automountServiceAccountToken: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: roottrail-worker-metrics
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "worker") | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "worker") | nindent 4 }}
+  ports:
+    - name: metrics
+      port: {{ .Values.worker.healthPort }}
+      targetPort: metrics
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: roottrail-worker
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "worker") | nindent 4 }}
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels:
+      {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "worker") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "worker") | nindent 8 }}
+    spec:
+      serviceAccountName: roottrail-reader
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- include "roottrail.podSecurityContext" . | nindent 8 }}
+      {{- with .Values.images.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: worker
+          image: {{ include "roottrail.image" (dict "image" .Values.images.backend "ctx" .) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: ["roottrail-worker"]
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.worker.healthPort }}
+              protocol: TCP
+          env:
+            {{- include "roottrail.backendEnv" (dict "ctx" . "service" "roottrail-worker") | trim | nindent 12 }}
+            # The internal health/metrics listener must accept the kubelet probes and scraping
+            - name: ROOTTRAIL__OBSERVABILITY__WORKER_HTTP_HOST
+              value: "0.0.0.0"
+            - name: ROOTTRAIL__OBSERVABILITY__WORKER_HTTP_PORT
+              value: {{ .Values.worker.healthPort | quote }}
+            {{- include "roottrail.dbUrlEnv" (dict "ctx" . "role" "app" "env" "ROOTTRAIL__DB__URL") | trim | nindent 12 }}
+            {{- include "roottrail.dbUrlEnv" (dict "ctx" . "role" "retention" "env" "ROOTTRAIL__DB__RETENTION_URL") | trim | nindent 12 }}
+            {{- range $k, $v := .Values.worker.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: metrics
+            periodSeconds: {{ .Values.worker.probes.startup.periodSeconds }}
+            failureThreshold: {{ .Values.worker.probes.startup.failureThreshold }}
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: metrics
+            periodSeconds: {{ .Values.worker.probes.liveness.periodSeconds }}
+            failureThreshold: {{ .Values.worker.probes.liveness.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: metrics
+            periodSeconds: {{ .Values.worker.probes.readiness.periodSeconds }}
+            failureThreshold: {{ .Values.worker.probes.readiness.failureThreshold }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          securityContext:
+            {{- include "roottrail.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- include "roottrail.secretMounts" (dict "secrets" $secrets) | trim | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+        {{- include "roottrail.secretVolumes" (dict "secrets" $secrets) | trim | nindent 8 }}

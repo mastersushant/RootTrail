@@ -6,8 +6,10 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
   "roottrail-domain",
   "roottrail-safety",
-  "pydantic-ai-slim[openai]>=0.0.20",
-  "openai>=1.58",
+  "pydantic-ai-slim[openai]>=2.80",
+  "openai>=3.66",
+  "httpx2>=2.18",
+  "opentelemetry-api>=1.29",
 ]
 
 [build-system]

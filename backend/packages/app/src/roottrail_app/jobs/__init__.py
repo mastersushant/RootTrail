@@ -5,23 +5,11 @@ operator use `retention`, `kpi-snapshot` and `assist-waiver-expiry`, register a 
 the tasks that implement them (T025, T186a, ...).
 """
 
-import argparse
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping
 
-from roottrail_app.config import Settings
+from roottrail_app.jobs.base import Job
+from roottrail_app.jobs.migrate import MIGRATE_JOB
 
+__all__ = ["JOBS", "Job"]
 
-@dataclass(frozen=True, slots=True)
-class Job:
-    """A one-shot command; `run` returns the process exit code."""
-
-    name: str
-    help: str
-    run: Callable[[Settings, argparse.Namespace], int]
-    configure: Callable[[argparse.ArgumentParser], None] | None = None
-    dev_only_options: tuple[str, ...] = ()
-    """Option destinations (e.g. `clock_offset`) only accepted when the profile is local or test."""
-
-
-JOBS: Mapping[str, Job] = {}
+JOBS: Mapping[str, Job] = {job.name: job for job in (MIGRATE_JOB,)}

@@ -1,0 +1,20 @@
+{{- /*
+Daily CNPG base backup of roottrail-db; with the continuous WAL archive this gives the 35-day
+point-in-time-restore window (retentionPolicy on the Cluster; plan P5, T054). After a restore run
+`roottrail-worker job retention` before serving traffic (docs/runbooks/restore.md, T184).
+*/ -}}
+{{- if .Values.database.backup.enabled }}
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: {{ .Values.database.clusterName }}-daily
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "database") | nindent 4 }}
+spec:
+  schedule: {{ .Values.database.backup.schedule | quote }}
+  backupOwnerReference: self
+  immediate: true
+  method: barmanObjectStore
+  cluster:
+    name: {{ .Values.database.clusterName }}
+{{- end }}

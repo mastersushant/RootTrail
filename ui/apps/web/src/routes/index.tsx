@@ -1,20 +1,9 @@
-import { Outlet, createRootRoute, createRoute } from "@tanstack/react-router";
+import { createRoute } from "@tanstack/react-router";
+
+import { rootRoute } from "./__root";
 
 // Screens (investigations, trace, grading, KPIs, services, kill switch, audit, imports) are added
-// by the user-story tasks; this is the shell they plug into.
-const rootRoute = createRootRoute({
-  component: () => (
-    <>
-      <header>
-        <h1>RootTrail</h1>
-      </header>
-      <main>
-        <Outlet />
-      </main>
-    </>
-  ),
-});
-
+// by the user-story tasks as children of the root route in `__root.tsx`.
 const homeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",

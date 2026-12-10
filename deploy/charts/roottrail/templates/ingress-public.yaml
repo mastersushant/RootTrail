@@ -1,0 +1,52 @@
+{{- /*
+Public Ingress (T056; plan P3, P17): `/` to the UI, `/api` and `/auth` to roottrail-api, on one
+origin. It never routes `/mcp`; that path is only on the internal Ingress (T182).
+*/ -}}
+{{- with .Values.ingress.public }}
+{{- if .enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: roottrail-public
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" $ "component" "ingress") | nindent 4 }}
+  {{- with .annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .tlsSecretName }}
+  tls:
+    - hosts: [{{ .host | quote }}]
+      secretName: {{ .tlsSecretName }}
+  {{- end }}
+  rules:
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: roottrail-api
+                port:
+                  name: http
+          - path: /auth
+            pathType: Prefix
+            backend:
+              service:
+                name: roottrail-api
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: roottrail-ui
+                port:
+                  name: http
+{{- end }}
+{{- end }}
