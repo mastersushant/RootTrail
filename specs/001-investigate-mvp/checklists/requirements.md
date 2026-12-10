@@ -100,7 +100,8 @@
   always run in CI `check`; Job hardening (limits, least-privilege ServiceAccounts); CI waiver file
   for the synthetic suite; silences reader contract coverage (C5/C6 documented N/A).
 - Validation iteration 6 (2026-12-09, after the first analysis re-run): all items pass. Constitution
-  alignment changes, recorded as a proposed clarification pending product-owner confirmation:
+  alignment changes, recorded as an analysis follow-up and confirmed by the product owner on
+  2026-12-10 (spec clarification session 2026-12-10):
   FR-006/SC-005 now allow exactly one approved write action type (RootTrail bot chat messages to a
   service's configured channels, policy-checked and audited) and measure "zero unapproved
   actions"; FR-032 captures every investigation outcome in memory (Principle V), with only entries
@@ -113,4 +114,20 @@
   reminders without a resolver reply in the RCA's own thread (never the incident channel for a
   shadow-mode service). Plan-level: a refuted leader triggers one bounded re-verification and a
   VERIFIED RCA never reports an unverified rank 1 (Principle II, research R1).
+- Validation iteration 8 (2026-12-10, product-owner decisions): all items pass. The approved
+  chat-message write type and "every outcome in memory" are confirmed (no longer pending); FR-043
+  (postmortem attached when grading, redacted, link never fetched, through the FR-042 gate) and
+  FR-044 (shadow → assist accuracy gate of ≥ 50% top-1 over ≥ 20 graded shadow-mode RCAs plus an
+  audited operator reason; ASSIST → SHADOW always allowed) added with US3-5, US4-3/4 and US6-6;
+  minimum budgets (180 s / 30,000 tokens) and the refuted-leader re-verification confirmed
+  (FR-016, FR-013); measurement definitions for SC-004 and SC-009; edge cases for malformed
+  authenticated webhooks, the refused assist switch and postmortem content.
+- Validation iteration 9 (2026-12-10, backend language switch Java → Python, product-owner
+  decision; plan P13, research R25, constitution v1.2.0): all items pass. The spec needed no change
+  beyond a clarification confirming it stays technology-agnostic (no implementation details,
+  frameworks or languages appear in requirements, scenarios or success criteria; re-checked with a
+  search for stack terms). Plan, research, data model, contracts, quickstart and tasks were
+  rewritten for the Python stack (uv workspace `backend/packages/*`, FastAPI, Pydantic AI, SQLAlchemy
+  + Alembic, import-linter, `roottrail-api` and `roottrail-worker` processes); requirement coverage
+  and acceptance scenarios are unchanged.
 - Spec is ready for `/speckit-implement` once the analysis re-run shows no CRITICAL or HIGH issues.

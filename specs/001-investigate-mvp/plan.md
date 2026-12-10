@@ -3,7 +3,7 @@
 **Branch**: `001-investigate-mvp` | **Date**: 2026-12-09 | **Spec**: [spec.md](./spec.md)
 
 **Input**: Feature specification from `/specs/001-investigate-mvp/spec.md` (clarified in sessions
-2026-12-08 and 2026-12-09)
+2026-12-08, 2026-12-09 and 2026-12-10)
 
 **Note**: This template is filled in by the `/speckit-plan` command; its definition describes the execution workflow.
 
@@ -19,23 +19,35 @@ is shown in a React web UI with the full append-only, hash-chained trace. Grades
 incident memory (pgvector), which a one-time redacted import of historical incidents also seeds,
 together with the replay benchmark that gates releases.
 
-Technically: a Java 21 / Spring Boot 3 modular monolith (`api/`, Gradle Kotlin DSL, 8 modules with
-ArchUnit-enforced package boundaries), Spring AI talking to self-hosted open-weight models on the
-platform team's shared in-boundary vLLM service through a per-task model-routing gateway, PostgreSQL +
-pgvector (CloudNativePG cluster in the RootTrail namespace) with Flyway migrations run by a Helm hook Job, Postgres-native queue/kill-switch signalling,
-OpenTelemetry instrumentation, OIDC SSO, Helm charts in `deploy/`, and an RCA evaluation harness in
-`eval/`. Decisions and rejected alternatives are in [research.md](./research.md).
+Technically (backend switched from Java to Python by the product owner on 2026-12-10, research
+R25, decision P13): a Python 3.13 modular monolith in a uv workspace (`backend/packages/<module>`,
+8 member packages with import-linter-enforced boundaries) run as two processes, `roottrail-api`
+(FastAPI on Uvicorn) and `roottrail-worker` (asyncio worker on a Postgres queue); our own explicit
+agent state machine with Pydantic AI for typed structured outputs from self-hosted open-weight
+models on the platform team's shared in-boundary vLLM service through a per-role model gateway;
+PostgreSQL + pgvector (CloudNativePG cluster in the RootTrail namespace) through SQLAlchemy 2
+(async) with Alembic migrations run by a Helm hook Job; Postgres-native queue/kill-switch
+signalling; OpenTelemetry instrumentation; OIDC SSO (Authlib BFF); Helm charts in `deploy/`; and an
+RCA evaluation harness in `eval/` (a separate workspace member). The UI is unchanged: React + Vite +
+TypeScript with an API client generated from `contracts/openapi.yaml`. Decisions and rejected
+alternatives are in [research.md](./research.md).
 
 ## Technical Context
 
-**Language/Version**: Java 21 (backend, agents, MCP, eval harness); TypeScript 5.x strict (UI)
+**Language/Version**: Python 3.13 (backend, agents, MCP, eval harness; installed and pinned by uv,
+`.python-version`); TypeScript 5.x strict (UI)
 
-**Primary Dependencies**: Spring Boot 3.5.x (Web MVC, Security OAuth2 client, Session JDBC,
-Actuator, Validation, JDBC/Data JDBC), Spring AI 1.1.x (OpenAI-compatible chat + embedding clients
-pointed at vLLM, structured output, MCP server starter), Micrometer Tracing + OpenTelemetry OTLP
-exporter, Flyway, pgvector JDBC types, fabric8 Kubernetes client, Eclipse JGit, Jackson +
-networknt json-schema-validator; UI: React 19, Vite, TanStack Query + Router, openapi-typescript
-generated client. Versions pinned in `api/gradle/libs.versions.toml` and `ui/pnpm-lock.yaml`.
+**Primary Dependencies**: FastAPI + Uvicorn (REST, intake webhooks, Mattermost callbacks), Pydantic
+v2 + pydantic-settings (models, validation, configuration), Authlib (OIDC BFF) with server-side
+sessions in Postgres, SQLAlchemy 2 (async) + psycopg 3 + pgvector-python, Alembic, Pydantic AI
+(typed structured output from the OpenAI-compatible vLLM endpoint, tool execution off, JSON Schema
+guided decoding) and the `openai` client (embeddings), both confined to `roottrail_llm`; httpx
+(Prometheus, Alertmanager, Mattermost), elasticsearch-py / opensearch-py, the official `kubernetes`
+client, the git CLI through an allow-listed subprocess wrapper (research R15), the official MCP
+Python SDK (`mcp`), OpenTelemetry Python SDK + FastAPI/SQLAlchemy/httpx instrumentation and OTLP
+exporter, structlog (JSON logs with a redaction processor), jsonschema (import bundle); UI: React
+19, Vite, TanStack Query + Router, openapi-typescript generated client. Versions pinned in the
+committed `uv.lock` (workspace root) and `ui/pnpm-lock.yaml`.
 
 **Storage**: PostgreSQL 16+ with `vector` (pgvector ≥ 0.7, HNSW) for all persistent data (config,
 alerts, investigations, append-only trace, evidence, grades, memory embeddings, benchmark, audit,
@@ -43,18 +55,27 @@ sessions), provisioned in-cluster by the CloudNativePG operator in the RootTrail
 cluster, scheduled backups, pgvector-enabled image; see Platform decisions). Weekly partitions for `trace_step`/`evidence_item` (1-year retention) and monthly partitions
 for `audit_event` (separate audit retention, default 7 years) (R16). No other datastore.
 
-**Testing**: JUnit 5, AssertJ, Testcontainers (PostgreSQL+pgvector, Elasticsearch, OpenSearch, k3s),
-WireMock (Prometheus, vLLM, Alertmanager silences and **Mattermost**: fast, no Docker; plus one
-optional Mattermost Testcontainer smoke test outside `check`), fabric8 mock server, ArchUnit (module and package boundaries, R21), jqwik
-(redaction property tests); connector contract test suite (contracts/connector-spi.md); safety
-test suite (Docker-based safety and integration tests run in `api` `check` in CI; no tag excludes
-them); Vitest + Testing Library and Playwright for UI; RCA evaluation harness in `eval/` (R17).
+**Testing**: pytest + pytest-asyncio, testcontainers-python (PostgreSQL+pgvector, Elasticsearch,
+OpenSearch, k3s; image tags pinned in `roottrail_app.testing.images` and, where the local stack
+runs the same product, identical to `deploy/local/compose.yaml`: `pgvector/pgvector:0.8.0-pg16`,
+Elasticsearch 8.17.0, Mattermost 10.5.1, checked by a test; tasks T004a), respx and
+pytest-httpserver (Prometheus, vLLM, Alertmanager silences and **Mattermost**: fast, no Docker; plus
+one optional Mattermost Testcontainer smoke test outside `check`), k3s Testcontainer for the
+Kubernetes connector, import-linter contracts (package and sub-package boundaries, R21), Hypothesis
+(redaction property tests), ruff (lint + format) and pyright strict; an OpenAPI drift check
+(FastAPI-generated schema vs `contracts/openapi.yaml`); connector contract test suite
+(contracts/connector-spi.md); reusable Chat Delivery SPI contract suite
+(contracts/chat-delivery-spi.md, D1-D8); a nightly concurrency load test (10 concurrent
+investigations, fixture connector, stub model; SC-001); safety test suite (Docker-based safety and
+integration tests run in the backend `check` in CI; no marker excludes them); Vitest + Testing
+Library and Playwright for UI; RCA evaluation harness in `eval/` (R17).
 
 **Target Platform**: Linux containers on our Kubernetes (cloud or on-prem, air-gap capable),
-deployed by Helm; dev on Windows 11 (pwsh, Docker Desktop + WSL 2 - Docker still to be installed).
+deployed by Helm; dev on Windows 11 (pwsh, Docker Desktop 29.10.1 + WSL 2, installed; the local
+stack in `deploy/local/` runs).
 
-**Project Type**: Web service (modular monolith API + workers) with SPA web UI, Helm deployment and
-an offline evaluation harness.
+**Project Type**: Web service (modular monolith built once, run as two processes: `roottrail-api`
+and `roottrail-worker`) with SPA web UI, Helm deployment and an offline evaluation harness.
 
 **Performance Goals**: median alert-to-RCA-posted < 10 min (default investigation budget 8 min wall
 clock, 45 s report reserve); kill switch halts all activity < 10 s (target < 3 s); webhook intake p95
@@ -70,43 +91,47 @@ grades and RCAs; audit events kept for a configurable period (default 7 years, F
 investigations/day; ~50-200 trace steps and ≤ 60 evidence items per investigation (≈ 15M trace rows
 per year worst case); ~10 UI screens; viewer population = engineers on pilot services, each scoped to their services by owning SSO groups (FR-040).
 
-No `NEEDS CLARIFICATION` items remain: the spec clarifications (sessions 2026-12-08 and 2026-12-09)
-are resolved in the spec, and all technical unknowns are resolved in [research.md](./research.md)
-(R1-R22).
+No `NEEDS CLARIFICATION` items remain: the spec clarifications (sessions 2026-12-08, 2026-12-09
+and 2026-12-10) are resolved in the spec, and all technical unknowns are resolved in
+[research.md](./research.md) (R1-R25).
 
 ## Constitution Check
 
 *GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
 
-Evaluated against `.specify/memory/constitution.md` v1.1.0 (amended 2026-12-09: Principle II allows a
-clearly labelled "UNVERIFIED - partial" RCA when verification could not run despite a reserved
-verifier budget).
+Evaluated against `.specify/memory/constitution.md` v1.2.0 (v1.1.0, amended 2026-12-09: Principle II
+allows a clearly labelled "UNVERIFIED - partial" RCA when verification could not run despite a
+reserved verifier budget; v1.2.0, amended 2026-12-10: Engineering Standards stack is Python 3.13 /
+FastAPI / Pydantic AI / uv workspace), and re-checked after the product owner's 2026-12-10 decisions
+(P10-P12: approved chat-message write type confirmed, postmortem attachment FR-043, shadow-to-assist
+accuracy gate FR-044, minimum budgets and refuted-leader re-verification confirmed; P13: Python
+backend).
 
 | # | Gate | Pre-design | Post-design | How the design satisfies it |
 |---|---|---|---|---|
-| I | Runs inside our boundary; no runtime SaaS; self-hosted models via abstraction; assets in our stores | PASS | PASS | All components in our K8s; models served by the platform team's shared in-boundary vLLM service (RootTrail is a client); Mattermost and Alertmanager self-hosted; `llm` module is the only model path (R7, ArchUnit R21); egress NetworkPolicy + base-URL CIDR validation; memory/benchmark/audit in Postgres |
+| I | Runs inside our boundary; no runtime SaaS; self-hosted models via abstraction; assets in our stores | PASS | PASS | All components in our K8s; models served by the platform team's shared in-boundary vLLM service (RootTrail is a client); Mattermost and Alertmanager self-hosted; `roottrail_llm` is the only model path (R7; Pydantic AI and `openai` imports allowed only there, import-linter R21); egress NetworkPolicy + base-URL CIDR validation; memory/benchmark/audit in Postgres |
 | II | Every claim cites evidence; insufficient evidence first-class; confidence + adversarial verification | PASS | PASS | Citation IDs validated mechanically, uncited hypotheses dropped (R1, agent-structured-outputs); `INSUFFICIENT_EVIDENCE` outcome; VERIFY phase with distinct prompt/model route and a verifier budget reserved before GATHER (R1, R5); a refuted leader triggers one bounded re-verification of the new leader, and rank 1 of a VERIFIED RCA is always `supported`/`weakened`, else `INSUFFICIENT_EVIDENCE` (R1 "Refuted leader"); if VERIFY is still skipped (kill switch, hard deadline) the RCA is labelled "UNVERIFIED - partial", confidence capped, excluded from accuracy KPIs and benchmark accuracy (FR-037, II v1.1.0); calibrated confidence (R19) |
-| III | Read-only unless policy grants; autonomy per action/service; instant revocation; policy as code | PASS | PASS | No write tools exist for investigated systems; the only write action type is the bot's chat messages to a service's configured channels (FR-006), granted per service by onboarding and posting mode, checked by a `safety.policy` Mattermost allow-list guard and audited as `EXTERNAL_CALL` `WRITE` with `approved=true` (any other write counts as an unapproved action); the `safety.policy` package validates every query intent against service scope; the acknowledgement poller only reads Alertmanager silences (`GET`, allow-listed, R20); scope and budgets are versioned config (Helm values + audited service config); kill switch revokes instantly (R11). No autonomy is granted in this feature |
+| III | Read-only unless policy grants; autonomy per action/service; instant revocation; policy as code | PASS | PASS | No write tools exist for investigated systems; the only write action type is the bot's chat messages to a service's configured channels (FR-006), granted per service by onboarding and posting mode, checked by a `safety.policy` Mattermost allow-list guard and audited as `EXTERNAL_CALL` `WRITE` with `approved=true` (any other write counts as an unapproved action; confirmed by the product owner 2026-12-10); exposure of RCAs to the incident channel (assist mode) is a per-service grant **justified by measured accuracy**: SHADOW → ASSIST only through the FR-044 accuracy gate (≥ 50% top-1 over ≥ 20 graded shadow-mode RCAs, from stored grades) plus an operator's audited reason, refused (409, `POSTING_MODE_CHANGE_REFUSED`) otherwise, and revocable instantly (ASSIST → SHADOW always allowed) (R24, P11); the `safety.policy` package validates every query intent against service scope; the acknowledgement poller only reads Alertmanager silences (`GET`, allow-listed, R20); scope and budgets are versioned config (Helm values + audited service config); kill switch revokes instantly (R11). No autonomy is granted in this feature |
 | IV | Replay benchmark scores every release; no regression without waiver; KPIs computable from stored data | PASS | PASS | `eval/` harness + synthetic CI suite + in-cluster pilot suite; baseline/waiver recorded in `benchmark_run` (R17), waiver file `eval/baselines/waivers/` for the CI synthetic suite (CODEOWNERS: tech lead and product lead); **release gate**: every release candidate runs the pilot suite (our own past incidents) before promotion to the pilot environment, blocked on regression unless `benchmark_run.waiver` holds authenticated approvals from the configured tech-lead and product-lead groups, and the report is published per release (`/admin/benchmark-runs`, R17); KPI SQL over stored data + monthly snapshots (R20); auto-triage now computable from stored acknowledgement time and source per alert (FR-036) |
-| V | Outcomes, grades, corrections, postmortems captured; provenance; learned artifacts reach production only through the benchmark gate; comparability check | PASS | PASS | Every investigation outcome → `incident_memory_entry` (`INVESTIGATION_OUTCOME`), grades and corrections → `GRADED_INVESTIGATION` entries superseding it (provenance, source_ref) (FR-032); one-time import (R6); **batch promotion gate** (FR-042, R22, P9): new entries are `PENDING` and not retrieved; a scheduled `MEMORY_PROMOTION` replay-benchmark run (default daily) promotes the batch to `ACTIVE` only without regression or with a recorded waiver, else `REJECTED` with a report; retrieval reads `ACTIVE` only; memory leads must be supported by current evidence (R8); learned artifacts limited to memory entries in MVP |
-| VI | OTel for own telemetry; MCP for agent tools; A2A for federation; pluggable connectors | PASS (with justified deviation) | PASS (with justified deviation) | OTel via Micrometer bridge (R10); connector SPI (`connectors.spi`, isolated by ArchUnit) + chat-delivery SPI + alert-intake normaliser; tools published over MCP but invoked in-process internally (see Complexity Tracking #1); A2A not applicable (no federation in this feature) |
+| V | Outcomes, grades, corrections, postmortems captured; provenance; learned artifacts reach production only through the benchmark gate; comparability check | PASS | PASS | Every investigation outcome → `incident_memory_entry` (`INVESTIGATION_OUTCOME`), grades and corrections → `GRADED_INVESTIGATION` entries superseding it (provenance, source_ref) (FR-032); **postmortems**: historical ones through the one-time import (R6), post-launch ones attached by the resolver when grading in the web UI or the Mattermost dialog, redacted, stored on `grade` and carried into a superseding `PENDING` `GRADED_INVESTIGATION` entry (`postmortem_url`/`postmortem_text`; links never fetched) that passes the same promotion gate (FR-043, R23, P10); **batch promotion gate** (FR-042, R22, P9): new entries are `PENDING` and not retrieved; a scheduled `MEMORY_PROMOTION` replay-benchmark run (default daily) promotes the batch to `ACTIVE` only without regression or with a recorded waiver, else `REJECTED` with a report; retrieval reads `ACTIVE` only; memory leads must be supported by current evidence (R8); learned artifacts limited to memory entries in MVP |
+| VI | OTel for own telemetry; MCP for agent tools; A2A for federation; pluggable connectors | PASS (with justified deviation) | PASS (with justified deviation) | OTel Python SDK with FastAPI/SQLAlchemy/httpx instrumentation (R10); connector SPI (`roottrail_connectors.spi`, isolated by import-linter contracts) + chat-delivery SPI + alert-intake normaliser; tools published over MCP but invoked in-process internally (see Complexity Tracking #1); A2A not applicable (no federation in this feature) |
 | VII | Read-only creds + policy; untrusted input isolation; redaction tested; immutable full audit; kill switch; budgets | PASS | PASS | All in the `safety` module, one tested package each: read-only RBAC/tokens + wire-level allow-list guard (connector-spi C7); plan-then-execute isolation + delimited data channel (R2); single redaction choke point with tests (R3); append-only hash-chained `trace_step` + `audit_event`, audit events retained 7 years by default (R10, R16, FR-035); kill switch via LISTEN/NOTIFY < 10 s, failing closed when its state cannot be confirmed (R11, FR-038); reserve-then-settle in-memory budget ledger checkpointed to the investigation row (R5); user-bound single-use Mattermost callbacks (R13, FR-039); per-service access control with a read-all auditor role (R14, FR-040); webhook allow-list, rate limit and per-service hourly cap (R4, FR-041) |
-| ES-Stack | Java 21, Spring Boot 3, Spring AI; TS strict/React/Vite; Postgres+pgvector with versioned migrations; Gradle KTS wrapper + version catalog; pnpm workspace + lockfile; Helm with probes, limits, least-privilege RBAC; model per task via config | PASS | PASS | As fixed; Flyway (R9) in a Helm pre-install/pre-upgrade Job under a dedicated migration DB role, runtime role without DDL; `ui/` is a pnpm workspace; chart includes probes, limits, read-only ServiceAccount, NetworkPolicy; the migrate, import, eval, release-gate, memory-promotion, retention and sampled-audit Jobs also carry resource requests/limits, a non-root securityContext and their own least-privilege ServiceAccount (no Kubernetes API rights, `automountServiceAccountToken: false`, only the Secrets they need) |
-| ES-Testing | Connector contract tests; Testcontainers; eval harness for RCA changes; safety tests every change; regression tests | PASS | PASS | Contract suite C1-C9 (`connectors` test fixtures), incl. the Alertmanager silences reader (C5/C6 N/A, connector-spi.md); Testcontainers for all infra (Docker-based safety tests run in CI `check`, never skipped by a tag); `eval` in CI; safety suite (per `safety` package) and ArchUnit boundary rules in the `api` `check` task (quickstart §3) |
-| ES-Quality | Versioned, documented public interfaces; structured logs w/o secrets; static analysis; justified modules/deps | PASS | PASS | `/api/v1` OpenAPI, Connector SPI v1, Chat Delivery SPI v1, MCP tools v1, import schema v1; JSON logs via logstash encoder with redaction filter; Spotless + Error Prone + ESLint/tsc; 8 modules, each justified in the module table below (simplicity first; no longer a deviation) |
+| ES-Stack | Python 3.13 (strict type checking), FastAPI, Pydantic v2, Pydantic AI behind the model abstraction, official MCP Python SDK; TS strict/React/Vite; Postgres+pgvector with versioned migrations; uv workspace + committed `uv.lock`; pnpm workspace + lockfile; Helm with probes, limits, least-privilege RBAC; model per task via config (constitution v1.2.0) | PASS | PASS | As fixed (P13, R25); Alembic (R9) in a Helm pre-install/pre-upgrade Job under a dedicated migration DB role, runtime role without DDL; `ui/` is a pnpm workspace; chart includes probes, limits, read-only ServiceAccount, NetworkPolicy for both Deployments (`roottrail-api`, `roottrail-worker`); the image is a slim/distroless Python 3.13 image with a uv-built venv, non-root, read-only root file system; the Jobs (Alembic migrate hook; eval, release-gate and memory-promotion benchmark Jobs; the sampled content audit runs as a worker command, not a Job) also carry resource requests/limits, a non-root securityContext and their own least-privilege ServiceAccount (no Kubernetes API rights, `automountServiceAccountToken: false`, only the Secrets they need) |
+| ES-Testing | Connector contract tests; Testcontainers; eval harness for RCA changes; safety tests every change; regression tests | PASS | PASS | Contract suite C1-C9 (`roottrail_connectors.testing`, excluded from the runtime wheel), incl. the Alertmanager silences reader (C5/C6 N/A, connector-spi.md); Chat Delivery SPI contract suite D1-D8 (`roottrail_delivery.testing`); injection corpus over evidence, memory leads, import and postmortem text; testcontainers-python for all infra (Docker-based safety tests run in CI `check`, never skipped by a marker); `eval` in CI; safety suite (per `roottrail_safety` sub-package) and import-linter boundary contracts in the backend `check` (quickstart §3) |
+| ES-Quality | Versioned, documented public interfaces; structured logs w/o secrets; static analysis; justified modules/deps | PASS | PASS | `/api/v1` OpenAPI, Connector SPI v1, Chat Delivery SPI v1, MCP tools v1, import schema v1; JSON logs via structlog with a redaction processor; ruff (lint + format) + pyright strict + import-linter + ESLint/tsc; OpenAPI drift check keeps `/api/v1` contract-first; 8 workspace packages, each justified in the module table below (simplicity first; no longer a deviation) |
 | Workflow | Spec Kit flow; ADRs for significant decisions; security review for credentials/policy/redaction/kill switch | PASS | PASS | ADRs for the decisions already made are written in Phase 1 (tasks T185), before implementation (see below); the whole `safety` module (redaction, policy, budget, kill switch, trace/audit incl. audit retention) and connector credential handling flagged for security & risk partner review; the security review also sets the final audit retention |
 
 **Result**: Gates pass. One justified deviation (MCP in-process invocation) and the separate `eval/`
 build are recorded in Complexity Tracking; the module count (8) is justified in the module table and
 is no longer a deviation. No unjustified violations; no ERROR.
 
-ADRs to write in Phase 1 (the decisions are already made): ADR-001 modular monolith, 8 modules and ArchUnit-enforced
-package boundaries; ADR-002 fixed agent pipeline (plan-then-execute) vs. ReAct; ADR-003
-prompt-injection isolation model; ADR-004 Postgres for queue, kill-switch signalling and append-only trace; ADR-005 Flyway; ADR-006
+ADRs to write in Phase 1 (the decisions are already made): ADR-001 modular monolith, 8 workspace packages and
+import-linter-enforced package boundaries, run as an API and a worker process; ADR-002 fixed agent pipeline (plan-then-execute) vs. ReAct; ADR-003
+prompt-injection isolation model; ADR-004 Postgres for queue, kill-switch signalling and append-only trace; ADR-005 Alembic migrations; ADR-006
 model routing by task role; ADR-007 Mattermost delivery and callback signing; ADR-008 retention by
 partition drop and tombstones, with separate audit-event retention; ADR-009 acknowledgement sources
-for the auto-triage KPI; plus ADR-010 to ADR-019 for FR-037 to FR-042 and platform decisions P1 to
-P9 (see "ADR coverage of later decisions" below).
+for the auto-triage KPI; plus ADR-010 to ADR-022 for FR-037 to FR-044 and decisions P1 to P13 (see
+"ADR coverage of later decisions" below).
 
 ## Project Structure
 
@@ -133,40 +158,63 @@ specs/001-investigate-mvp/
 ### Source Code (repository root)
 
 ```text
-api/                                   # Gradle Kotlin-DSL multi-module build (8 modules), Java 21
-├── settings.gradle.kts
-├── gradle/libs.versions.toml          # version catalog (all dependency versions)
-├── gradlew, gradlew.bat, gradle/wrapper/
-├── build-logic/                       # included build: convention plugins (java, spring, test, spotless, errorprone)
-├── domain/                            # entities, value types, ids, enums, Clock, errors, ports (repositories, ServiceCatalog,
+pyproject.toml                         # uv workspace root (virtual): members backend/packages/*, eval; dev dependency group;
+                                       # shared config for ruff, pyright (strict), pytest (markers integration, load,
+                                       # mattermost_smoke, image), import-linter contracts (R21), alembic (script_location)
+uv.lock                                # committed lockfile: every Python dependency version pinned centrally
+.python-version                        # 3.13 (installed by `uv python install 3.13`)
+
+backend/packages/                      # 8 workspace member packages, Python 3.13; each: pyproject.toml (hatchling),
+│                                      # src/roottrail_<module>/…, tests/; distribution roottrail-<module>
+├── domain/                            # roottrail_domain: model/ (entities, value types, ids, enums; Pydantic v2 / frozen
+│                                      # dataclasses), ports/ (typing.Protocol: repositories, ServiceCatalog,
 │                                      # SimilarIncidentFinder, RcaPublisher, GradeRecorder, SilenceSource,
-│                                      # AcknowledgementRecorder, ServiceAccessPolicy, InvestigationOutcomeSink); no Spring
-├── connectors/                        # packages: spi (Connector SPI v1), prometheus, elasticsearch (ES + OpenSearch),
-│   │                                  # kubernetes (fabric8, read-only), git (JGit mirror, read-only),
+│                                      # AcknowledgementRecorder, ServiceAccessPolicy, InvestigationOutcomeSink,
+│                                      # ShadowAccuracySource), clock, errors; no framework or vendor imports
+├── connectors/                        # roottrail_connectors: spi (Connector SPI v1), prometheus (httpx), elasticsearch
+│   │                                  # (elasticsearch-py + opensearch-py), kubernetes (official client, read-only),
+│   │                                  # git (read-only mirror, allow-listed git CLI subprocess wrapper),
 │   │                                  # alertsource (read-only Alertmanager silences reader for acknowledgements, R20)
-│   └── src/testFixtures/              # ConnectorContractTest + fixture (recorded-evidence connector; eval/tests only, never in the app jar)
-├── safety/                            # the safety boundary; one package each, each with its own tests:
+│   └── src/roottrail_connectors/testing/   # ConnectorContractSuite + FixtureConnector (recorded evidence); excluded from
+│                                      # the wheel, so importable in dev/test/eval only, never in the runtime image
+├── safety/                            # roottrail_safety, the safety boundary; one sub-package each, each with its own tests:
 │                                      # redaction (pipeline, detectors, pseudonymiser, RedactingConnector; R3)
 │                                      # policy (scope validation, read-only guard, PolicyEnforcingConnector; R2, R15)
 │                                      # budget (BudgetLedger; R5), killswitch (KillSwitchState, LISTEN/NOTIFY; R11)
 │                                      # trace (append-only TraceStep + AuditEvent stores, hash chain, OTel helpers,
 │                                      #   TraceRetentionPurger: the only code that purges trace/evidence/audit; R10, R16)
-├── llm/                               # ModelGateway/EmbeddingGateway, per-task routing profiles, Spring AI OpenAI-compatible clients (R7)
-├── investigation/                     # packages: intake (Alertmanager/Grafana normalisers, routing rules), correlation (dedup; R4),
-│                                      # queue (worker, leases; R12), pipeline (state machine R1, prompts/, schemas/, tool
-│                                      # definitions, RCA rendering), catalog (service onboarding, posting mode, audited changes;
-│                                      # FR-022, FR-034), ack (first human acknowledgement; FR-036, R20)
-├── knowledge/                         # packages: memory (embeddings, similar-incident retrieval of ACTIVE entries, promotion
+├── llm/                               # roottrail_llm: ModelGateway/EmbeddingGateway, per-role profiles (planner, analyst,
+│                                      # verifier, summarizer, embedding), Pydantic AI + openai providers (only here; R7)
+├── investigation/                     # roottrail_investigation: intake (Alertmanager/Grafana normalisers, routing rules),
+│                                      # correlation (dedup; R4), queue (leases; R12), query (trace/investigation queries for
+│                                      # the UI), pipeline (explicit state machine R1,
+│                                      # prompts/, schemas/ (Pydantic models), tool definitions, RCA rendering), catalog
+│                                      # (onboarding, posting mode, AssistGate; FR-022, FR-034, FR-044), ack (FR-036, R20)
+├── knowledge/                         # roottrail_knowledge: memory (embeddings, retrieval of ACTIVE entries, promotion
 │                                      # batches and decisions; R8, R22), importer (historical import; R6),
-│                                      # grading (grades, history), kpi (KPI queries, monthly snapshots; R20)
-├── delivery/                          # packages: spi (Chat Delivery SPI v1), mattermost (posting, callbacks, retries, reminders; R13)
-└── app/                               # Spring Boot main + wiring, REST controllers (incl. webhook and Mattermost callback endpoints),
-    │                                  # security (OIDC BFF, roles, ServiceAccessPolicy implementation), MCP server endpoint,
-    │                                  # all Flyway migrations (src/main/resources/db/migration; run only by the migration Job, R9),
-    │                                  # retention job (scheduling; trace/evidence/audit purges via safety.trace), Actuator
-    └── src/test/…                     # ArchUnit boundary rules (R21), Testcontainers end-to-end + safety suites
+│                                      # grading (grades, history, postmortems; FR-043), kpi (KPI queries, snapshots; R20),
+│                                      # benchmark (benchmark cases from graded investigations; R17)
+├── delivery/                          # roottrail_delivery: spi (Chat Delivery SPI v1), mattermost (posting, callbacks,
+│   │                                  # retries, reminders; R13), delivery_service (channel choice from posting mode)
+│   └── src/roottrail_delivery/testing/     # ChatDeliveryContractSuite (D1-D8); excluded from the wheel
+└── app/                               # roottrail_app, composition root; console scripts roottrail-api, roottrail-worker:
+    │                                  # api (FastAPI routers incl. webhook and Mattermost callback endpoints, health),
+    │                                  # security (Authlib OIDC BFF, Postgres-backed sessions, CSRF, roles,
+    │                                  # ServiceAccessPolicy implementation), wiring (builds connector implementations and
+    │                                  # wraps them in the safety decorators), mcp (official MCP Python SDK, /mcp),
+    │                                  # worker (asyncio worker: everything from the queue onward - investigations,
+    │                                  # delivery - plus scheduled retention purge, async import processing, memory-
+    │                                  # promotion bookkeeping, grade reminders, silences polling, KPI snapshots),
+    │                                  # jobs (one-shot commands: migrate for the Helm Job; retention trigger for operators
+    │                                  # and restores, --clock-offset only in local/test),
+    │                                  # config (pydantic-settings, SafetyConfigValidator),
+    │                                  # db (SQLAlchemy 2 async engine, table metadata), observability (OTel, structlog)
+    ├── migrations/                    # Alembic env.py + versions/ (all schema changes; packaged into the wheel; run only by
+    │                                  # the migration Job as roottrail_migrator, R9)
+    ├── src/roottrail_app/testing/     # pinned test images (images.py), Postgres/ES container support; excluded from the wheel
+    └── tests/                         # architecture (import-linter run), contract (OpenAPI drift), integration, safety, perf
 
-ui/                                    # pnpm workspace (React + Vite + TypeScript strict)
+ui/                                    # pnpm workspace (React + Vite + TypeScript strict), unchanged
 ├── pnpm-workspace.yaml
 ├── apps/web/                          # SPA: investigations list/detail/trace, grading, KPIs, services, kill switch, audit, imports
 │   ├── src/{routes,components,features,lib}/
@@ -174,63 +222,87 @@ ui/                                    # pnpm workspace (React + Vite + TypeScri
 └── packages/api-client/               # TypeScript client generated from contracts/openapi.yaml (openapi-typescript)
 
 deploy/
-├── charts/roottrail/                  # roottrail-app Deployment (+ worker settings), ui Deployment (nginx),
-│                                      # migration Job roottrail-migrate (Flyway, pre-install/pre-upgrade hook, migration role),
-│                                      # CNPG Cluster roottrail-db (pgvector image, managed roles, ScheduledBackup),
-│                                      # retention CronJob, import Job, eval Job, release-gate hook Job, memory-promotion CronJob (each with
-│                                      # limits and a least-privilege ServiceAccount), NetworkPolicies, read-only RBAC, Secrets refs,
+│   (Dockerfiles live next to their code: backend/Dockerfile (python:3.13-slim or distroless/Chainguard Python 3.13 runtime,
+│                                      # venv built by `uv sync --frozen --no-dev --no-editable --package roottrail-app`,
+│                                      # non-root, read-only root FS), eval/Dockerfile (roottrail-eval image: workspace
+│                                      # sources + `uv sync --frozen --no-dev --package roottrail-eval`, editable, so the
+│                                      # `testing/` fixtures are available to the harness), ui/apps/web/Dockerfile
+├── charts/roottrail/                  # Deployments roottrail-api (FastAPI) and roottrail-worker (asyncio worker), ui (nginx);
+│                                      # migration Job roottrail-migrate (`roottrail-worker job migrate`: Alembic,
+│                                      # pre-install/pre-upgrade hook, migration role), CNPG Cluster roottrail-db (pgvector
+│                                      # image, managed roles, ScheduledBackup), eval Job, release-gate hook Job and
+│                                      # memory-promotion benchmark CronJob (roottrail-eval image) (each Job with limits and a
+│                                      # least-privilege ServiceAccount); no retention or import Job (both run in the worker);
+│                                      # NetworkPolicies, read-only RBAC, Secrets refs,
 │                                      # public Ingress (UI, /api, /oauth2) + internal Ingress (/mcp only),
 │                                      # ServiceMonitor, values-local.yaml / values-pilot.yaml; no vLLM (platform-owned)
-└── local/                             # compose.yaml for dev stack (postgres, keycloak, mattermost, prometheus, opensearch,
-                                       # alertmanager, demo app, otel-collector, optional vllm-cpu) + faults/ scripts
+└── local/                             # compose.yaml dev stack, running (deploy/local/README.md): postgres 16 + pgvector 0.8.0,
+                                       # podinfo demo + loadgen/faultgen, prometheus, alertmanager, elasticsearch 8.17.0
+                                       # (not OpenSearch) + fluent-bit, grafana, mattermost; scripts/ (up, down, bootstrap,
+                                       # trigger-fault). Not yet: Keycloak dev IdP, OTel Collector, model profile (T014a)
 
-eval/                                  # separate Gradle build (composite: includeBuild("../api"))
-├── harness/                           # replay runner, scorers, baseline compare + waiver check, report writer, pilot and
-│                                      # memory-promotion suites (R17, R22)
+eval/                                  # workspace member roottrail-eval (roottrail_eval); never installed in the runtime image
+├── src/roottrail_eval/                # replay runner, scorers, baseline compare + waiver check, report writer, pilot and
+│                                      # memory-promotion suites (R17, R22); CLI roottrail-eval
 ├── cases/synthetic/                   # committed synthetic benchmark cases + injection corpus + sample import bundle
 └── baselines/                         # per-release baseline metrics + waivers/<release>.yaml (pilot suite results live in Postgres)
 ```
 
-**Structure Decision**: Monorepo with four top-level areas as fixed by the brief: `api/` (one
-deployable Spring Boot app built from 8 Gradle modules), `ui/` (pnpm workspace), `deploy/` (Helm +
-local stack) and `eval/` (benchmark harness, separate composite build). The backend is a **modular
-monolith**: one deployable keeps operations simple for a 3-5 service pilot. Gradle modules give the
-compile-time direction; package boundaries inside modules are enforced by ArchUnit tests in `check`
-(research R21), which replaces the isolation the previous 18-module layout gave: vendor code stays
-out of the core (Principle VI) and the security-critical code is one module, `safety`, whose
-packages (`redaction`, `policy`, `budget`, `killswitch`, `trace`) each keep their own tests for
-focused review. Dependency direction (Gradle, no cycles): `app → all`;
+**Structure Decision**: Monorepo with four top-level areas: `backend/` (one modular monolith built
+from 8 uv workspace packages and deployed as one image that runs as two processes), `ui/` (pnpm
+workspace), `deploy/` (Helm, Dockerfiles and the local stack) and `eval/` (benchmark harness, a
+separate workspace member). The backend is a **modular monolith**: one codebase and one image keep
+operations simple for a 3-5 service pilot, while the API (`roottrail-api`) and the investigation
+worker (`roottrail-worker`) run as separate Deployments so investigations never compete with
+webhook intake latency and the API never runs investigations (research R12, R25). Process split:
+`roottrail-api` serves the UI/API, MCP and Mattermost callbacks and runs intake and
+deduplication/correlation (under the per-service advisory lock) in the intake transaction, which
+enqueues the investigation; `roottrail-worker` runs everything from the queue onward (plan,
+gather, hypothesise, verify, report, deliver) plus the scheduled retention purge (with a separate
+`roottrail_retention` connection pool used only by `TraceRetentionPurger`), asynchronous
+processing of uploaded import bundles, memory-promotion bookkeeping, grade reminders, Alertmanager
+silences polling and KPI snapshots. Kubernetes Jobs are only the Alembic migration hook Job and the
+eval Jobs. Workspace
+packages give the declared dependency direction (each `pyproject.toml` lists only its allowed
+RootTrail dependencies); package and sub-package boundaries are enforced by import-linter contracts
+in `check` (research R21), together with pyright strict. Vendor code stays out of the core
+(Principle VI) and the security-critical code is one package, `roottrail_safety`, whose
+sub-packages (`redaction`, `policy`, `budget`, `killswitch`, `trace`) each keep their own tests
+for focused review. Dependency direction (no cycles): `app → all`;
 `investigation → {llm, safety, connectors (spi only), domain}`; `knowledge → {llm, safety, domain}`;
 `delivery → {safety, domain}`; `llm → {safety, domain}`; `safety → {connectors (spi only), domain}`;
-`connectors → domain`. Nothing but `app` depends on `app`: per-service access control is the `domain` port
-`ServiceAccessPolicy`, implemented in `app.security` and used by `investigation`, `knowledge` and
-`delivery` (ArchUnit rule 7, R21). `investigation` and `knowledge` are peers that meet only through `domain` ports; connector
-implementations and `delivery.mattermost` are referenced only by `app` wiring (ArchUnit): `app`
-creates the connector implementation beans and wraps each in the `safety` decorators (redaction,
-tracing, policy guard incl. budget and kill switch), which themselves see only `connectors.spi`.
+`connectors → domain`. Nothing but `app` imports `app`: per-service access control is the `domain`
+port `ServiceAccessPolicy`, implemented in `roottrail_app.security` and used by `investigation`,
+`knowledge` and `delivery` (import-linter contract 7, R21). `investigation` and `knowledge` are
+peers that meet only through `domain` ports; connector implementations and
+`roottrail_delivery.mattermost` are imported only by `roottrail_app.wiring`: `safety` depends only
+on `connectors.spi`, and only `app` constructs the connector implementations and wraps each in the
+`safety` decorators (redaction, tracing, policy guard incl. budget and kill switch) (contract 3).
 
 ### Module justification (Engineering Standards: "new modules MUST be justified")
 
-| Module | Responsibility | Why it is a separate module |
+| Package | Responsibility | Why it is a separate package |
 |---|---|---|
-| domain | Entities, value types, ports | No framework or vendor deps at compile time; every module depends on it, so it breaks cycles |
-| connectors | Connector SPI + Prometheus, ES/OpenSearch, Kubernetes, Git, Alertmanager-silences packages; fixture + contract tests in `testFixtures` | Vendor client libraries stay out of the core (VI); contract suite targets the clean `spi` package; `testFixtures` keeps the fixture connector off the production classpath while `eval/` reuses it |
-| safety | Redaction, policy/read-only guard, budgets, kill switch, append-only trace and audit | The safety boundary (VII): one module for security-and-risk review (Workflow), with a test suite per package |
-| llm | Model gateway and per-task routing | The model abstraction the constitution requires (I); confines Spring AI model clients |
-| investigation | Intake, dedup/correlation, queue, pipeline state machine, service catalog, acknowledgement tracking | Core workflow; compiles without vendor or chat code |
-| knowledge | Incident memory, historical import, grading, KPIs | Learning loop (IV, V); reused by `eval/`; independent of the pipeline |
-| delivery | Chat Delivery SPI + Mattermost | Chat-delivery interface required by FR-020 so Slack/Teams can be added later |
-| app | Spring Boot wiring, REST, security/OIDC, MCP endpoint, all Flyway migration scripts (run by the Helm migration Job, not at app start), retention job | Composition root; the only place connector implementations are referenced, created and wrapped in the `safety` decorators |
+| roottrail-domain | Entities, value types, ports | No framework or vendor imports; every package depends on it, so it breaks cycles |
+| roottrail-connectors | Connector SPI + Prometheus, ES/OpenSearch, Kubernetes, Git, Alertmanager-silences sub-packages; fixture + contract suite in `testing/` | Vendor client libraries stay out of the core (VI); contract suite targets the clean `spi`; `testing/` is excluded from the wheel so the fixture connector never reaches the runtime image while `eval/` and tests reuse it |
+| roottrail-safety | Redaction, policy/read-only guard, budgets, kill switch, append-only trace and audit | The safety boundary (VII): one package for security-and-risk review (Workflow), with a test suite per sub-package |
+| roottrail-llm | Model gateway and per-role routing | The model abstraction the constitution requires (I); confines Pydantic AI and the `openai` client |
+| roottrail-investigation | Intake, dedup/correlation, queue, pipeline state machine, service catalog incl. assist gate, acknowledgement tracking | Core workflow; imports no vendor or chat code |
+| roottrail-knowledge | Incident memory, historical import, grading (incl. postmortems), KPIs | Learning loop (IV, V); reused by `eval/`; independent of the pipeline |
+| roottrail-delivery | Chat Delivery SPI + Mattermost | Chat-delivery interface required by FR-020 so Slack/Teams can be added later |
+| roottrail-app | FastAPI app, worker process, wiring, security/OIDC, MCP endpoint, Alembic migrations (run by the Helm migration Job, not at start), one-shot jobs | Composition root and the two entrypoints; the only place connector implementations are imported, constructed and wrapped in the `safety` decorators |
 
 ## Phase 0: Research (complete)
 
 See [research.md](./research.md). Resolved: agent loop (R1), prompt-injection isolation (R2),
 redaction (R3), alert fingerprint and correlation (R4), budget enforcement (R5), historical import
-format (R6), model routing (R7), embeddings and retrieval (R8), migration tool = Flyway (R9),
+format (R6), model routing (R7), embeddings and retrieval (R8), migration tool = Alembic (R9),
 immutable trace + OTel (R10), kill switch (R11), queue (R12), Mattermost delivery (R13), auth (R14),
 connectors + contract tests (R15), retention incl. separate audit retention (R16), evaluation harness
 (R17), MCP usage (R18), confidence calibration (R19), KPI computation incl. acknowledgement sources
-(R20), backend module layout and ArchUnit boundaries (R21), incident-memory promotion gate (R22).
+(R20), backend package layout and import-linter boundaries (R21), incident-memory promotion gate (R22),
+postmortem attachment when grading (R23), shadow-to-assist accuracy gate (R24), backend language
+switch Java → Python (R25).
 
 ## Phase 1: Design (complete)
 
@@ -246,15 +318,15 @@ connectors + contract tests (R15), retention incl. separate audit retention (R16
   action/dialog callbacks, me); Connector SPI v1 (incl. the read-only Alertmanager silences
   allow-list and its contract-test coverage); Chat Delivery SPI v1; agent structured
   outputs; MCP tools; historical import schema v1.
-- **Quickstart**: [quickstart.md](./quickstart.md) - prerequisites (incl. Docker, not yet installed),
-  local stack, CI gates and validation scenarios V1-V19 mapped to stories/FRs.
+- **Quickstart**: [quickstart.md](./quickstart.md) - prerequisites (Docker Desktop 29.10.1 installed,
+  local stack running), local stack, CI gates and validation scenarios V1-V21 mapped to stories/FRs.
 - **Agent context update**: this Spec Kit version's `/speckit-plan` skill defines no agent-context
   update step and the repo has no `update-agent-context` script, so none was run.
 
 ### Post-design Constitution Check
 
 Re-evaluated after Phase 1 (column "Post-design" above) and again after the product owner's
-2026-12-09 decisions (8 backend modules with ArchUnit boundaries, acknowledgement definition for
+2026-12-09 decisions (8 backend modules with enforced package boundaries, acknowledgement definition for
 SC-002, separate audit retention): all gates PASS. The module collapse removes the former module
 count deviation (now justified in the module table under ES-Quality); the acknowledgement poller adds
 only a read-only, allow-listed, audited call to Alertmanager (III, VII); the longer audit retention
@@ -266,27 +338,42 @@ VII; the platform-owned vLLM stays inside the boundary (I). Re-checked after dec
 promotion gate, FR-042): Principle V's rule that learned artifacts reach production only through
 the benchmark gate is now met for similar-incident examples (pending entries are never retrieved;
 promotion needs a non-regressing `MEMORY_PROMOTION` run or a recorded tech-lead and product-lead
-waiver, IV), so row V is PASS without a deviation. All gates PASS. Remaining deviations:
-Complexity Tracking #1-#2.
+waiver, IV), so row V is PASS without a deviation. Re-checked after the 2026-12-10 decisions
+(P10-P12): Principle V's postmortem capture now also covers postmortems written after launch
+(FR-043, attached when grading and gated by FR-042), and Principle III's "autonomy justified by
+measured accuracy" now governs the one exposure step this feature has, shadow → assist (FR-044
+accuracy gate from stored grades, operator reason, audited, instantly revocable); rows III and V
+are PASS without a deviation. Re-checked after P13 (Python backend, constitution v1.2.0): the
+ES-Stack and ES-Quality rows now resolve against the Python stack (uv workspace, ruff, pyright
+strict, import-linter); Principles I-VII are met by the same design, with the module boundaries
+enforced by import-linter contracts instead of ArchUnit (R21, R25). All gates PASS. Remaining
+deviations: Complexity Tracking #1-#2.
 
-## Platform, deployment and scope decisions (product owner, 2026-12-09)
+## Platform, deployment and scope decisions (product owner, 2026-12-09 and 2026-12-10)
 
 P1-P5 change no functional requirement (FR-019 "inference within our environment" still holds), so
 they are recorded only here; P5 adds a backup note to FR-026/SC-011. P6-P9 are also recorded as
 spec clarifications (session 2026-12-09) because they change scope or add requirements
-(FR-037 to FR-042).
+(FR-037 to FR-042); P10-P12 (product owner, 2026-12-10) are recorded as spec clarifications
+(session 2026-12-10) and add FR-043 and FR-044. P13 (Python backend, 2026-12-10) changes no
+requirement; it is recorded here, in research R25 and constitution v1.2.0, with a one-line spec
+clarification confirming that the spec stays technology-agnostic.
 
 | # | Decision | Consequences in this plan |
 |---|---|---|
-| P1 | **PostgreSQL + pgvector is provisioned in-cluster by the CloudNativePG (CNPG) operator** in the RootTrail namespace: HA cluster (1 primary + 2 replicas), scheduled backups, pgvector-enabled image | The chart contains a CNPG `Cluster` (`roottrail-db`) and `ScheduledBackup`; the operator itself is a cluster prerequisite. The DB roles `roottrail_migrator` (DDL, schema owner, used only by the migration Job), `roottrail_app` (runtime, DML only, no DDL) and `roottrail_retention` (partition drop/purge) are CNPG managed roles with credentials in CNPG-generated Secrets (R9, R10, R16) |
+| P1 | **PostgreSQL + pgvector is provisioned in-cluster by the CloudNativePG (CNPG) operator** in the RootTrail namespace: HA cluster (1 primary + 2 replicas), scheduled backups, pgvector-enabled image | The chart contains a CNPG `Cluster` (`roottrail-db`) and `ScheduledBackup`; the operator itself is a cluster prerequisite. The DB roles `roottrail_migrator` (DDL, schema owner, used only by the migration Job), `roottrail_app` (runtime, DML only, no DDL), `roottrail_retention` (partition drop/purge, used only by the worker's `TraceRetentionPurger` pool) and `roottrail_gate` (CREATEDB for the release-gate scratch databases only, no rights on the `roottrail` database) are CNPG managed roles with credentials in CNPG-generated Secrets (R9, R10, R16) |
 | P2 | **vLLM is owned and run by the platform team** as a shared in-boundary inference service | RootTrail is a client: per-role model profiles (R7) point at the platform service with RootTrail-specific API keys and per-role quotas. The RootTrail chart ships no vLLM and no GPU workloads. GPU sizing and serving capacity are a platform-team dependency (risk 5) |
 | P3 | **`/mcp` is exposed only through an internal Ingress** (no internet exposure) | A separate internal Ingress routes only `/mcp`; the public Ingress does not route it. Clients present an OIDC access token from the org IdP carrying the operator role (R14, R18, contracts/mcp-tools.md) |
-| P4 | **Migrations run only in a Helm pre-install/pre-upgrade hook Job** (`roottrail-migrate`, the app image in migrate-only mode), never at app start; all scripts in `api/app/src/main/resources/db/migration` | Replicas start with Flyway disabled and only validate the schema version; the runtime role has no DDL rights (R9) |
-| P5 | **Backup retention is 35 days**: CNPG base backups plus the WAL archive (PITR window) | Purged content persists in backups for at most 35 days after the 1-year purge (spec FR-026, SC-011; R10, R16). A point-in-time restore re-runs `RetentionJob` before serving traffic |
+| P4 | **Migrations run only in a Helm pre-install/pre-upgrade hook Job** (`roottrail-migrate`, the backend image running `roottrail-worker job migrate`, i.e. Alembic `upgrade head`), never at process start; all revisions in `backend/packages/app/migrations/versions/` | `roottrail-api` and `roottrail-worker` replicas never migrate and only validate the schema version; the runtime role has no DDL rights (R9) |
+| P5 | **Backup retention is 35 days**: CNPG base backups plus the WAL archive (PITR window) | Purged content persists in backups for at most 35 days after the 1-year purge (spec FR-026, SC-011; R10, R16). A point-in-time restore re-runs the retention purge (`roottrail-worker job retention`) before serving traffic |
 | P6 | **ServiceNow stays out of scope for 001**; it becomes the planned follow-on feature **002** (ServiceNow INC read as an alert source, RCA posted as a work note, read-only otherwise), targeted to land before pilot week 13 | Dependency: 002 builds on this feature's alert-intake normaliser (FR-002) and the `ChatDelivery`-style delivery SPI pattern; 001 must keep both interfaces stable. The 002 work-note write is the first write to an *investigated* (ITSM) system and needs its own policy grant (Principle III) and security review; in 001 the only write is the approved chat-message action type (FR-006), policy-checked and audited. 002 is not specified here |
 | P7 | **Security hardening is in the MVP** (spec FR-038 to FR-041): fail-closed kill switch, anti-replay user-bound Mattermost callbacks, per-service access control with an auditor role, webhook allow-list, rate limit and per-service hourly cap | Research R4, R11, R13, R14; data-model `service.owning_groups`, `service.max_investigations_per_hour`, `alert.intake_disposition=CAPPED`, `callback_nonce`; openapi auth notes; audit actions `CALLBACK_REJECTED` (Mattermost) and `WEBHOOK_AUTH_REJECTED` (intake) |
 | P8 | **Verifier budget reserved; unverified RCAs labelled** (spec FR-037, constitution v1.1.0) | Research R1, R5, R17, R19, R20; data-model `investigation.verification_status`, `excluded_from_accuracy` |
 | P9 | **Batch promotion gate for incident memory** (spec FR-042, constitution Principle V; also a spec clarification) | Research R22; data-model `incident_memory_entry.status`/`promotion_batch_id`/`promoted_at`/`supersedes_entry_id`, `memory_promotion_batch`, `benchmark_run.suite=MEMORY_PROMOTION`; Helm CronJob `roottrail-memory-promotion` running the `eval/` harness (default daily); openapi `/admin/memory-batches` incl. waiver; audit action `MEMORY_PROMOTION_DECIDED`; similar-incident leads may lag by about one cycle |
+| P10 | **Post-launch postmortems are attached when grading** (spec FR-043, constitution Principle V; product owner 2026-12-10) | Research R23; data-model `grade.postmortem_url`/`postmortem_text`, `incident_memory_entry.postmortem_url`/`postmortem_text`; openapi `GradeRequest`/`Grade` postmortem fields and Mattermost dialog `postmortem_url`/`postmortem_text` (≤ 3,000 characters); redaction before storage; link stored, never fetched (no new egress); a superseding `PENDING` memory entry through the FR-042 gate; `postmortemAttached` flag in grade audit events; tasks T131a, T138a, T140a, T146a, T170a; quickstart V20 |
+| P11 | **Shadow → assist accuracy gate** (spec FR-044, constitution Principle III; product owner 2026-12-10) | Research R24; `domain` port `ShadowAccuracySource` implemented by `knowledge.kpi`; `investigation.catalog.AssistGate`; config `roottrail.posting-mode.assist-gate.{min-top1-accuracy,min-graded,lookback-days}` (0.50 / 20 / 90 d; pilot floor 0.50 / 20); openapi 409 with `AssistGateStatus` and `GET /services/{key}/assist-gate`; audit actions `POSTING_MODE_CHANGED` (with reason and gate figures) and `POSTING_MODE_CHANGE_REFUSED`; ASSIST → SHADOW always allowed; tasks T149a, T150a, T152a, T144a; quickstart V21 |
+| P12 | **Minimum budgets and refuted-leader re-verification confirmed** (spec FR-013, FR-016; product owner 2026-12-10) | Minimum budget 180 s wall clock and 30,000 tokens with the default reserves (reserves + 45 s, reserves + 10,000 tokens) validated on every service change (T073, T119); one extra verification pass on the new leader when the leader is refuted, bounded by the remaining verifier reserve and the deadline, else `INSUFFICIENT_EVIDENCE` (R1, T064, T087, T088) |
+| P13 | **Backend implemented in Python instead of Java** (product owner 2026-12-10; constitution v1.2.0) | Research R25 and the technology choices in R1-R24; Python 3.13 uv workspace with 8 packages (`backend/packages/<module>`, `roottrail_<module>`) and `eval/` as a separate member; FastAPI + Pydantic v2, own state machine + Pydantic AI (tool execution off) confined to `roottrail_llm`, SQLAlchemy 2 async + psycopg 3 + pgvector-python, Alembic, Authlib BFF, OTel Python SDK; import-linter replaces ArchUnit; two Deployments `roottrail-api` and `roottrail-worker` replace the single app Deployment; Jobs only for migration and eval; tasks rewritten for the Python layout; UI, API contract, data model semantics and behaviour unchanged |
 
 ## Open risks and questions for the product owner
 
@@ -320,7 +407,8 @@ spec clarifications (session 2026-12-09) because they change scope or add requir
     to the clicking user); this is accepted, and the acknowledgement time is the Confirm press. Closed;
     grading rate (SC-008) is still watched in shadow mode.
 11. **Owning-group data**: per-service access control (FR-040) needs each pilot service's SSO groups
-    and an IdP group claim in the token; missing groups block onboarding (`owning_groups` required).
+    and an IdP group claim in the token; a service can be saved without groups while it is being
+    onboarded, but missing groups block enabling it (`owning_groups` required for `enabled`).
 12. **Encryption at rest and TLS in transit (security open item S2)**: not yet decided. Open
     questions: TLS for every in-cluster hop (Ingress → app, app → CNPG Postgres, app → platform vLLM,
     app → connectors, Mattermost, OTel Collector) or a service mesh; encryption at rest for the CNPG
@@ -330,8 +418,15 @@ spec clarifications (session 2026-12-09) because they change scope or add requir
 13. **Similar-incident lag** - **DECIDED (product owner, 2026-12-09, P9)**: new memory entries are
     retrieved only after the next promotion run, so leads lag grades and imports by up to about one
     benchmark cycle (default daily). A regressing batch stays out of retrieval until a waiver.
+14. **Assist gate for low-volume services** (new with P11): a service with few alerts may take months
+    to reach 20 graded shadow-mode RCAs (look-back 90 days), and FR-044 has no override, so it stays
+    in shadow mode. Open product question: accept that, or add a recorded tech-lead and product-lead
+    waiver for the gate (as for benchmark regressions, Principle IV).
+15. **Postmortem links are not fetched** (P10): only the link and any pasted text are stored, so
+    memory reflects a postmortem only as far as the resolver pastes its text (≤ 3,000 characters
+    from Mattermost, ≤ 20,000 from the web UI).
 
-### Decided defaults (product owner, 2026-12-09; configurable, tuned in shadow mode)
+### Decided defaults (product owner, 2026-12-09 and 2026-12-10; configurable, tuned in shadow mode)
 
 | Default | Value | Config key / field | Requirement | Research |
 |---|---|---|---|---|
@@ -340,7 +435,11 @@ spec clarifications (session 2026-12-09) because they change scope or add requir
 | Confidence cap for "UNVERIFIED - partial" RCAs | 0.49 (band at most LOW) | `roottrail.verification.unverified-confidence-cap` | FR-037 | R19 |
 | Kill-switch fail-closed staleness limit | 6 s (must be < 10 s, FR-017) | `roottrail.kill-switch.max-staleness` | FR-038 | R11 |
 | Verifier reserve | 90 s wall clock + 12,000 tokens (+ the verifier's falsification tool calls) | `roottrail.budget.verifier-reserve.{seconds,tokens}`; copied into `investigation.budget_snapshot` | FR-037 | R5 |
-| Memory promotion run | daily (cron `0 0 2 * * *`), regression tolerance 0.0 | `roottrail.memory.promotion.{schedule,tolerance}` | FR-042 | R22 |
+| Memory promotion run | daily (cron `0 2 * * *`), regression tolerance 0.0 | `roottrail.memory.promotion.{schedule,tolerance}` | FR-042 | R22 |
+| Minimum service budget (confirmed 2026-12-10) | 180 s wall clock, 30,000 tokens (reserves + 45 s, reserves + 10,000 tokens) | `Service.budget_wall_clock_s`, `Service.budget_max_tokens` floors | FR-016 | R5 |
+| Refuted-leader re-verification (confirmed 2026-12-10) | one extra pass, bounded by the remaining verifier reserve and the deadline | (behaviour, no key) | FR-012, FR-013 | R1 |
+| Shadow → assist accuracy gate (2026-12-10) | top-1 ≥ 0.50 over ≥ 20 graded shadow-mode RCAs in 90 days; pilot floor 0.50 / 20 | `roottrail.posting-mode.assist-gate.{min-top1-accuracy,min-graded,lookback-days}` | FR-044 | R24 |
+| Alert-storm definition for SC-009 | ≥ 20 notifications in a 10-minute window | `roottrail.kpi.storm.{window,min-notifications}` | SC-009 | R20 |
 
 ### Tracked follow-ups (decided, not open risks)
 
@@ -350,22 +449,27 @@ spec clarifications (session 2026-12-09) because they change scope or add requir
   shared Postgres-backed limit (R4). Owner: tech lead; trigger: any increase of app replicas beyond
   the pilot values or onboarding beyond the pilot services.
 
-### ADR coverage of later decisions (FR-037 to FR-042, P1 to P9)
+### ADR coverage of later decisions (FR-037 to FR-044, P1 to P12)
 
-In addition to ADR-001 to ADR-009 above, the following ADRs record the 2026-12-09 decisions:
+In addition to ADR-001 to ADR-009 above, the following ADRs record the 2026-12-09 and 2026-12-10
+decisions:
 
 | ADR | Decision | Covers |
 |---|---|---|
 | ADR-010 | PostgreSQL + pgvector as an in-namespace CloudNativePG cluster, CNPG-managed roles (migrator, app, retention); migrations only in the Helm hook Job | P1, P4 (extends ADR-005) |
 | ADR-011 | Platform-owned shared vLLM; RootTrail is a client with per-role profiles, API keys and quotas; no vLLM in the chart | P2 (extends ADR-006) |
 | ADR-012 | `/mcp` only on an internal Ingress with OIDC bearer tokens (operator role) | P3, R18 |
-| ADR-013 | Backup retention 35 days (base backups + WAL/PITR) and re-running `RetentionJob` after restores | P5, FR-026, SC-011 (extends ADR-008) |
+| ADR-013 | Backup retention 35 days (base backups + WAL/PITR) and re-running the retention purge after restores | P5, FR-026, SC-011 (extends ADR-008) |
 | ADR-014 | Verifier reserve before GATHER; "UNVERIFIED - partial" label, confidence cap, KPI/benchmark exclusion | P8, FR-037, constitution II v1.1.0 |
 | ADR-015 | Fail-closed kill switch with a staleness limit | P7, FR-038 (extends ADR-004) |
 | ADR-016 | User-bound, single-use Mattermost callbacks; two-click Acknowledge/Useful/Not useful | P7, FR-039 (extends ADR-007) |
 | ADR-017 | Per-service access control from SSO owning groups; read-all auditor role | P7, FR-040, FR-027 |
 | ADR-018 | Intake hardening: source allow-list, per-source rate limit (per replica, FU-1), per-service hourly cap with `CAPPED` | P7, FR-041 |
 | ADR-019 | Batch promotion gate for incident memory: `PENDING` → scheduled `MEMORY_PROMOTION` benchmark → `ACTIVE`/`REJECTED`, waiver, retrieval of `ACTIVE` only | P9, FR-042, constitution IV and V |
+| ADR-020 | Post-launch postmortems attached when grading (web UI and Mattermost dialog), redacted, stored on the grade, carried into a superseding pending memory entry through the promotion gate; links stored, never fetched | P10, FR-043, constitution V (extends ADR-019) |
+| ADR-021 | Shadow → assist accuracy gate from stored grades (≥ 50% top-1 over ≥ 20 graded shadow-mode RCAs, configurable upwards) plus an audited operator reason; refusals audited; ASSIST → SHADOW always allowed | P11, FR-044, FR-022, constitution III |
+| ADR-022 | Python backend: Python 3.13 uv workspace (8 packages + eval), FastAPI, Pydantic AI + own state machine, SQLAlchemy/Alembic, import-linter boundaries, API and worker as two processes; alternatives Java/Spring (previous plan), Go, TypeScript/Node rejected | P13, R25, constitution v1.2.0 (supersedes the technology parts of ADR-001, ADR-005, ADR-006) |
+| - | Minimum budgets and refuted-leader re-verification | P12: confirmed defaults recorded in ADR-014 (verifier reserve) and ADR-002 (pipeline); no new ADR |
 | - | ServiceNow deferred to feature 002 | P6: scope decision recorded as a spec clarification; no ADR |
 
 ## Complexity Tracking
@@ -375,8 +479,12 @@ In addition to ADR-001 to ADR-009 above, the following ADRs record the 2026-12-0
 | Violation | Why Needed | Simpler Alternative Rejected Because |
 |-----------|------------|-------------------------------------|
 | #1 Principle VI: internal pipeline invokes the MCP-defined tools in-process instead of through an MCP client | Keeps the planner → policy → executor boundary deterministic and inside one transaction/trace; avoids a network self-loop inside the 8-min budget. Tools are still defined once and published over MCP (`/mcp`) with identical policy/redaction/budget enforcement, so other agents consume them via MCP | Self-MCP-client adds latency and a failure mode without adding safety (same policy path); no MCP at all would violate Principle VI for external consumers |
-| #2 `eval/` is a separate Gradle build (composite) rather than an `api/` module | Benchmark harness and its case data have a different lifecycle (scheduled in-cluster runs, internal data) and must never ship in the app image | An `api/` module risks benchmark code on the production classpath; the fixture connector it uses comes from the `connectors` module's `testFixtures`, never the main jar |
+| #2 `eval/` is a separate uv workspace member (`roottrail-eval`, own `roottrail-eval` image) rather than a `backend/packages/` runtime package | Benchmark harness and its case data have a different lifecycle (scheduled in-cluster runs, internal data) and must never ship in the runtime image | A runtime package risks benchmark code in the runtime image; the fixture connector it uses comes from `roottrail_connectors.testing`, which is excluded from the wheel, so it is never in the runtime image either. `roottrail-eval` depends on `roottrail-app` only as data (the packaged Alembic revisions, read through `importlib.resources` for the release-gate scratch database) and imports no `roottrail_app` code (import-linter contract 7) |
 
-The former deviation "~18 Gradle modules in `api/`" was removed on 2026-12-09: the backend now has 8
-modules (see module justification table and research R21), with package boundaries enforced by
-ArchUnit instead of extra modules.
+The former deviation "~18 build modules" was removed on 2026-12-09: the backend has 8 modules, now 8
+uv workspace packages (see module justification table and research R21), with package boundaries
+enforced by import-linter contracts instead of extra modules. The 2026-12-10 switch of the backend
+to Python (P13, R25) adds no deviation: it follows constitution v1.2.0. The split into two processes
+(`roottrail-api`, `roottrail-worker`) from one image is not a new module or service in the sense of
+Engineering Standards "Quality": it is one codebase with two entrypoints, justified in the
+Structure Decision.

@@ -4,11 +4,12 @@ info:
   version: 1.0.0
   description: |
     Public REST interface of RootTrail Investigate MVP (feature 001-investigate-mvp).
-    Versioned by URL prefix `/api/v1`. All endpoints are served by the `app` deployable.
+    Versioned by URL prefix `/api/v1`. All endpoints are served by the `roottrail-api`
+    process (FastAPI); the worker serves no HTTP API.
 
     Authentication:
-    - `sso` (session cookie from OIDC login, research R14) with roles VIEWER, OPERATOR and AUDITOR.
-      State-changing calls also need the `X-XSRF-TOKEN` header.
+    - `sso` (server-side session cookie from OIDC login via the BFF, research R14) with roles VIEWER,
+      OPERATOR and AUDITOR. State-changing calls also need the `X-CSRF-Token` header.
     - `webhookToken`: per alert source bearer token (intake only), plus a per-source network
       allow-list (403) and rate limit (429) (FR-041, research R4). Failed authentication and
       non-allow-listed callers are audited as WEBHOOK_AUTH_REJECTED (Mattermost callback failures
@@ -48,7 +49,7 @@ paths:
     post:
       tags: [intake]
       summary: Receive an Alertmanager webhook (FR-001)
-      description: Alertmanager webhook_config payload, version "4". Returns 202 once alerts are recorded; investigation starts asynchronously. A re-fire with a known alert key updates the existing alert (notificationCount, last-seen time, status) instead of creating a new one and never opens a second investigation (research R4). Authentication failures (401) and callers outside the allow-list (403) are audited as WEBHOOK_AUTH_REJECTED.
+      description: Alertmanager webhook_config payload, version "4". Returns 202 once alerts are recorded; investigation starts asynchronously. A re-fire with a known alert key updates the existing alert (notificationCount, last-seen time, status) instead of creating a new one and never opens a second investigation (research R4). Authentication failures (401) and callers outside the allow-list (403) are audited as WEBHOOK_AUTH_REJECTED. A malformed payload from an authenticated, allow-listed source (invalid JSON, schema violation, more than 1000 alerts) gets 400 and an oversized body 413; nothing is recorded or investigated, the rejection is logged and counted in metrics, and it is not audited (spec edge cases).
       security: [{ webhookToken: [] }]
       parameters:
         - $ref: '#/components/parameters/SourceInstance'
@@ -68,7 +69,7 @@ paths:
     post:
       tags: [intake]
       summary: Receive a Grafana unified alerting webhook (FR-001)
-      description: Same deduplication and authentication-failure auditing (WEBHOOK_AUTH_REJECTED) as the Alertmanager intake.
+      description: Same deduplication, authentication-failure auditing (WEBHOOK_AUTH_REJECTED) and malformed-payload handling (400/413, logged and counted, not audited) as the Alertmanager intake.
       security: [{ webhookToken: [] }]
       parameters:
         - $ref: '#/components/parameters/SourceInstance'
@@ -82,6 +83,7 @@ paths:
         '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { description: 'Caller address not in the source allow-list (FR-041); audited', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '413': { $ref: '#/components/responses/Problem' }
         '429': { description: 'Per-source rate limit exceeded (FR-041); Retry-After header set', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
 
   /api/v1/investigations:
@@ -164,7 +166,7 @@ paths:
     post:
       tags: [grading]
       summary: Record or change a grade from the web UI (FR-028, US3-1, US3-4)
-      description: VIEWER or OPERATOR who belongs to one of the service's owning groups may grade (FR-040); AUDITOR may not (403). A new grade supersedes the previous one; history is kept (audited as GRADE_RECORDED for the first grade, GRADE_CHANGED for later ones).
+      description: VIEWER or OPERATOR who belongs to one of the service's owning groups may grade (FR-040); AUDITOR may not (403). A new grade supersedes the previous one; history is kept (audited as GRADE_RECORDED for the first grade, GRADE_CHANGED for later ones, with a postmortemAttached flag and never postmortem content). An optional postmortem (postmortemUrl and/or postmortemText) is redacted before storage, stored with the grade, and creates a superseding PENDING incident memory entry that reaches retrieval only after promotion (FR-042, FR-043); RootTrail never fetches the link.
       parameters: [ { $ref: '#/components/parameters/Id' } ]
       requestBody:
         required: true
@@ -296,7 +298,16 @@ paths:
   /api/v1/services/{key}/posting-mode:
     put:
       tags: [services]
-      summary: Switch shadow/assist (FR-022, US4-2) - OPERATOR, audited
+      summary: Switch shadow/assist (FR-022, FR-044, US4-2 to US4-4) - OPERATOR, audited
+      description: |
+        SHADOW → ASSIST is applied only if the assist gate is met (FR-044): top-1 accuracy of the
+        service's graded RCAs delivered in shadow mode (UNVERIFIED - partial excluded) at least
+        `roottrail.posting-mode.assist-gate.min-top1-accuracy` (default 0.50) over at least
+        `min-graded` (default 20) graded RCAs within `lookback-days` (default 90), computed from
+        stored grades at request time. Otherwise 409 with the gate figures, the mode is unchanged and
+        a POSTING_MODE_CHANGE_REFUSED audit event is written. ASSIST → SHADOW is always applied.
+        Every applied change writes POSTING_MODE_CHANGED with the reason (and, for SHADOW → ASSIST,
+        the gate figures).
       parameters: [ { $ref: '#/components/parameters/ServiceKey' } ]
       requestBody:
         required: true
@@ -312,7 +323,28 @@ paths:
         '200':
           content: { application/json: { schema: { $ref: '#/components/schemas/Service' } } }
           description: OK
+        '409':
+          description: 'Assist gate not met (FR-044); mode unchanged; refusal audited'
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - type: object
+                    required: [assistGate]
+                    properties:
+                      assistGate: { $ref: '#/components/schemas/AssistGateStatus' }
         '422': { description: 'ASSIST requested without incident channel', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+  /api/v1/services/{key}/assist-gate:
+    get:
+      tags: [services]
+      summary: Current shadow-to-assist accuracy gate status of a service (FR-044) - VIEWER, OPERATOR, AUDITOR of the service
+      parameters: [ { $ref: '#/components/parameters/ServiceKey' } ]
+      responses:
+        '200':
+          content: { application/json: { schema: { $ref: '#/components/schemas/AssistGateStatus' } } }
+          description: OK
+        '404': { $ref: '#/components/responses/Problem' }
 
   /api/v1/kill-switch:
     get:
@@ -510,7 +542,7 @@ paths:
             schema: { $ref: '#/components/schemas/MattermostDialogSubmission' }
       responses:
         '200':
-          description: Empty body on success, or `{"errors": {field: message}}` for validation errors (Mattermost dialog protocol)
+          description: 'Empty body on success, or `{"errors": {field: message}}` for validation errors (Mattermost dialog protocol)'
 
   /api/v1/me:
     get:
@@ -535,7 +567,7 @@ components:
       type: apiKey
       in: cookie
       name: SESSION
-      description: Session established by OIDC login at /oauth2/authorization/oidc
+      description: Server-side session (Postgres) established by OIDC login (Authorization Code + PKCE, Authlib BFF) at /oauth2/authorization/oidc; HttpOnly, Secure, SameSite=Lax
     webhookToken:
       type: http
       scheme: bearer
@@ -591,7 +623,8 @@ components:
         instance: { type: string }
     InvestigationStatus:
       type: string
-      enum: [QUEUED, RUNNING, REPORTING, COMPLETED, HALTED, FAILED, NOT_INVESTIGATED, PURGED]
+      description: 'data-model Investigation.status. RECEIVED is transient (an alert group being recorded); NOT_INVESTIGATED carries notInvestigatedReason'
+      enum: [RECEIVED, QUEUED, RUNNING, REPORTING, COMPLETED, HALTED, FAILED, NOT_INVESTIGATED, PURGED]
     Outcome:
       type: string
       enum: [RCA, INSUFFICIENT_EVIDENCE, PARTIAL_BUDGET, FAILED]
@@ -617,6 +650,7 @@ components:
         alertCount: { type: integer }
         severity: { type: string }
         status: { $ref: '#/components/schemas/InvestigationStatus' }
+        notInvestigatedReason: { type: [string, 'null'], enum: [STOPPED, CAPPED, null], description: 'Set only for status NOT_INVESTIGATED: shown as "not investigated (stopped)" or "not investigated (capped)" (FR-017, FR-038, FR-041)' }
         outcome: { oneOf: [ { $ref: '#/components/schemas/Outcome' }, { type: 'null' } ] }
         verificationStatus: { type: [string, 'null'], enum: [VERIFIED, UNVERIFIED_KILL_SWITCH, UNVERIFIED_DEADLINE, NOT_APPLICABLE, null], description: 'UNVERIFIED_* = shown as "UNVERIFIED - partial", confidence capped, excluded from accuracy KPIs (FR-037)' }
         topHypothesis: { type: [string, 'null'] }
@@ -699,6 +733,8 @@ components:
         similarity: { type: number }
         matchingFeatures: { type: array, items: { type: string } }
         disposition: { type: string, enum: [SUPPORTED_BY_EVIDENCE, CONTRADICTED, NOT_ASSESSED] }
+        postmortemLink: { type: [string, 'null'], format: uri, description: 'Postmortem link attached when grading (FR-043) or from the import; never fetched by RootTrail' }
+        hasPostmortemText: { type: boolean, description: 'A redacted postmortem text informed this lead (shown on the memory entry, not in the RCA)' }
     TraceStep:
       type: object
       properties:
@@ -761,6 +797,8 @@ components:
         actualRootCause: { type: string, maxLength: 4000, description: Required unless verdict is CORRECT }
         actualCategory: { type: string, enum: [DEPLOY, CONFIG, CAPACITY, DEPENDENCY, INFRASTRUCTURE, DATA, CODE, OTHER] }
         usefulness: { type: string, enum: [USEFUL, NOT_USEFUL] }
+        postmortemUrl: { type: string, format: uri, maxLength: 2048, pattern: '^https?://', description: 'Optional postmortem link (FR-043); stored and shown, never fetched' }
+        postmortemText: { type: string, maxLength: 20000, description: 'Optional postmortem text (FR-043); redacted before storage; untrusted data' }
     Grade:
       description: A grade history row. Usefulness-only rows (Mattermost Useful/Not useful) have a null verdict (data-model Grade).
       type: object
@@ -774,6 +812,20 @@ components:
         channel: { type: string, enum: [MATTERMOST, WEB] }
         createdAt: { type: string, format: date-time }
         supersedes: { type: [string, 'null'], format: uuid }
+        postmortemUrl: { type: [string, 'null'], format: uri, maxLength: 2048 }
+        postmortemText: { type: [string, 'null'], maxLength: 20000, description: Redacted (FR-043) }
+    AssistGateStatus:
+      type: object
+      description: Shadow-to-assist accuracy gate of one service (FR-044), computed from stored grades at request time
+      required: [met, top1Accuracy, gradedCount, requiredTop1Accuracy, requiredGraded, lookbackDays]
+      properties:
+        met: { type: boolean }
+        top1Accuracy: { type: [number, 'null'], description: 'Top-1 accuracy of graded RCAs delivered in shadow mode within the look-back; UNVERIFIED - partial excluded; null when none are graded' }
+        gradedCount: { type: integer }
+        requiredTop1Accuracy: { type: number, description: 'roottrail.posting-mode.assist-gate.min-top1-accuracy (default 0.50)' }
+        requiredGraded: { type: integer, description: 'roottrail.posting-mode.assist-gate.min-graded (default 20)' }
+        lookbackDays: { type: integer, description: 'roottrail.posting-mode.assist-gate.lookback-days (default 90)' }
+        computedAt: { type: string, format: date-time }
     KpiSet:
       type: object
       properties:
@@ -792,6 +844,8 @@ components:
         unapprovedActions: { type: integer }
         blockedAttempts: { type: integer }
         gradingRateWithin7Days: { type: [number, 'null'] }
+        stormWindows: { type: integer, description: 'Alert-storm windows in the period (SC-009; roottrail.kpi.storm.*)' }
+        stormInvestigationRatio: { type: [number, 'null'], description: 'Investigations opened for alerts first received in storm windows ÷ notifications of those alerts (SC-009 target ≤ 0.5); null without storms' }
     Service:
       allOf:
         - $ref: '#/components/schemas/ServiceWrite'
@@ -802,7 +856,8 @@ components:
             killSwitchActive: { type: boolean }
     ServiceWrite:
       type: object
-      required: [key, displayName, postingMode, shadowChannel, dataSources, routingRules, budget, owningGroups]
+      description: 'enabled=true (onboarding complete, alerts investigated) requires at least one METRICS and one LOGS data source and at least one owning group, else 422 (data-model Service.enabled, Service.owning_groups); a disabled service may be saved without owning groups while it is being onboarded'
+      required: [key, displayName, postingMode, shadowChannel, dataSources, routingRules, budget]
       properties:
         key: { type: string, pattern: '^[a-z0-9-]{2,63}$' }
         displayName: { type: string }
@@ -848,7 +903,8 @@ components:
         confidenceThreshold: { type: number, default: 0.5, minimum: 0.1, maximum: 0.95 }
         lookbackTelemetryMinutes: { type: integer, default: 60 }
         lookbackChangesHours: { type: integer, default: 24 }
-        owningGroups: { type: array, minItems: 1, items: { type: string }, description: 'SSO groups whose members may view, grade and (OPERATOR) configure this service (FR-040)' }
+        owningGroups: { type: array, items: { type: string }, default: [], description: 'SSO groups whose members may view, grade and (OPERATOR) configure this service (FR-040); at least one required when enabled is true' }
+        enabled: { type: boolean, default: false, description: 'Onboarding complete; see the schema description for the conditions (FR-034, FR-040)' }
         maxInvestigationsPerHour: { type: integer, default: 20, minimum: 1, maximum: 200, description: 'Hourly cap on started investigations; excess alerts are CAPPED (FR-041)' }
     KillSwitch:
       type: object
@@ -870,6 +926,7 @@ components:
           description: >-
             Open string (new values may be added without a version bump). Values defined in
             data-model.md (AuditEvent): SERVICE_CREATED, SERVICE_UPDATED, POSTING_MODE_CHANGED,
+            POSTING_MODE_CHANGE_REFUSED (assist gate not met, FR-044),
             KILL_SWITCH_ACTIVATED, KILL_SWITCH_RELEASED, IMPORT_RUN, RETENTION_PURGE, EXTERNAL_CALL,
             EXTERNAL_CALL_BLOCKED, GRADE_RECORDED, GRADE_CHANGED, CALLBACK_REJECTED (Mattermost
             callback), WEBHOOK_AUTH_REJECTED (intake token or allow-list failure),
@@ -1035,4 +1092,6 @@ components:
             actual_root_cause: { type: string }
             actual_category: { type: string }
             usefulness: { type: string, enum: [USEFUL, NOT_USEFUL] }
+            postmortem_url: { type: string, maxLength: 2048, description: 'Optional postmortem link (FR-043); http/https only; never fetched' }
+            postmortem_text: { type: string, maxLength: 3000, description: 'Optional postmortem text (FR-043; Mattermost textarea limit; longer text via the web UI); redacted before storage' }
         cancelled: { type: boolean }

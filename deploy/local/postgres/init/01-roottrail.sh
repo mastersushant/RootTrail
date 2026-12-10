@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs once, on first start of an empty data volume (docker-entrypoint-initdb.d).
 # LOCAL-ONLY passwords come from deploy/local/.env.
-#  - roottrail_migrator : DDL rights in database "roottrail" (Flyway / migrate-only mode)
+#  - roottrail_migrator : DDL rights in database "roottrail" (Alembic migrations only)
 #  - roottrail_app      : runtime role, CONNECT only; DML is granted by the migrations (no DDL)
 #  - roottrail_retention: partition drop/purge role; grants also come from the migrations
 #  - mmuser / mattermost: Mattermost's own database on the same server

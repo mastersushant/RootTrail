@@ -1,5 +1,24 @@
 <!--
 Sync Impact Report
+- Version change: 1.1.0 -> 1.2.0 (MINOR: materially changed guidance in Engineering Standards; no
+  principle added, removed or redefined)
+- Amended 2026-12-10 (product owner decision, feature 001-investigate-mvp, research R25):
+  - Engineering Standards / Stack: backend, agents and MCP move from Java 21 / Spring Boot 3 /
+    Spring AI to Python 3.13 (FastAPI, Pydantic v2, Pydantic AI for typed model outputs behind the
+    model abstraction, official MCP Python SDK); build from Gradle (Kotlin DSL wrapper, version
+    catalog) to a uv workspace with a committed uv.lock; versioned migrations now Alembic.
+  - Engineering Standards / Quality: static analysis and formatting gates now name Python (ruff,
+    pyright strict, import-linter module boundaries) and TypeScript.
+  - Principles I-VII unchanged; UI stack (TypeScript strict, React, Vite, pnpm) unchanged.
+- Templates: .specify/templates/* not modified; plan-template "Constitution Check" ES-Stack gate
+  resolves against the new stack.
+- Dependent artifacts updated: specs/001-investigate-mvp/spec.md (clarification only),
+  plan.md (Technical Context, Constitution Check, structure, Complexity Tracking), research.md
+  (R1-R24 technology choices, new R25), data-model.md, contracts/*, quickstart.md, tasks.md,
+  checklists/requirements.md, docs/hld/HLD.md, README.md.
+- Follow-up TODOs: none
+
+Previous report (1.1.0):
 - Version change: 1.0.0 -> 1.1.0 (MINOR: materially expanded guidance in Principle II; no principle
   removed or redefined)
 - Amended 2026-12-09 (product owner decision, feature 001-investigate-mvp):
@@ -130,13 +149,15 @@ Rationale: an unsafe or manipulated agent in production is the risk that ends th
 
 ### Stack (MUST unless amended)
 
-- **Backend, agents, MCP**: Java 21, Spring Boot 3, Spring AI.
+- **Backend, agents, MCP**: Python 3.13 (typed, checked by a strict type checker), FastAPI,
+  Pydantic v2; model calls through a typed structured-output library (Pydantic AI) confined to the
+  model abstraction; MCP via the official MCP Python SDK.
 - **UI**: TypeScript (strict mode), React, Vite.
 - **Data**: PostgreSQL with pgvector for relational, trace and incident-memory data; schema
   changes MUST go through versioned migrations.
-- **Build**: Gradle (Kotlin DSL) via the committed wrapper for JVM modules; pnpm workspaces for
-  the frontend monorepo. Dependency versions MUST be centrally managed (version catalog /
-  lockfile).
+- **Build**: a uv workspace (Python version pinned, installed by uv) for the backend packages;
+  pnpm workspaces for the frontend monorepo. Dependency versions MUST be centrally managed
+  (committed uv.lock / pnpm lockfile).
 - **Deployment**: Helm charts on Kubernetes; every deployable unit MUST ship a chart, health
   probes, resource limits and least-privilege RBAC.
 - **Models**: self-hosted open-weight LLMs (e.g. vLLM) behind a model abstraction. Callers MUST
@@ -158,7 +179,8 @@ Rationale: an unsafe or manipulated agent in production is the risk that ends th
 
 - Public interfaces (REST, MCP tools, connector SPI) MUST be versioned and documented.
 - Structured logging only; no secrets or unredacted payloads in logs.
-- Static analysis and formatting checks MUST pass in CI for Java and TypeScript.
+- Static analysis, type checking and formatting checks MUST pass in CI for Python (lint, format,
+  strict type check, module-boundary contracts) and TypeScript.
 - Simplicity first: new modules, services or dependencies MUST be justified in the plan.
 
 ## Development Workflow
@@ -184,4 +206,4 @@ Rationale: an unsafe or manipulated agent in production is the risk that ends th
   deviations block merge.
 - Compliance is reviewed at every plan, every PR, and in a quarterly constitution review.
 
-**Version**: 1.1.0 | **Ratified**: 2026-12-08 | **Last Amended**: 2026-12-09
+**Version**: 1.2.0 | **Ratified**: 2026-12-08 | **Last Amended**: 2026-12-10

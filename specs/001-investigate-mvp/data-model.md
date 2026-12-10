@@ -3,12 +3,27 @@
 **Feature**: `001-investigate-mvp` | **Date**: 2026-12-09 | **Plan**: [plan.md](./plan.md)
 
 All persistent data lives in PostgreSQL (one database, schema `roottrail`) with the `vector`
-extension. Schema changes go through Flyway migrations (research R9), which live in the `app`
-module and run only in the Helm pre-install/pre-upgrade migration Job under the migration DB role;
-the application runtime role has no DDL rights. IDs are UUIDv7 (time-ordered)
+extension. Schema changes go through Alembic migrations (research R9): revision files in
+`backend/packages/app/migrations/versions/` (one revision per change, linear history; partitions,
+triggers, grants and the hash-chain functions are written as explicit SQL in the revisions), run
+only by the Helm pre-install/pre-upgrade hook Job `roottrail-migrate` (`roottrail-worker job
+migrate`, i.e. `alembic upgrade head`) under the migration DB role `roottrail_migrator`; the
+application runtime role `roottrail_app` has no DDL rights, and both processes refuse to start
+unless `alembic current` equals `head`. IDs are UUIDv7 (time-ordered)
 unless noted. All timestamps are `timestamptz` in UTC. "Redacted" means the content passed the
 redaction pipeline (R3) before it was written; no column holds unredacted alert, evidence, prompt or
 import content.
+
+**Python mapping** (SQLAlchemy 2 async + psycopg 3 + pgvector-python; table metadata in
+`roottrail_app.db`, domain types in `roottrail_domain.model`): `uuid` → `uuid.UUID`; `timestamptz` →
+timezone-aware `datetime` (UTC; naive datetimes are rejected); `int`/`smallint` → `int`;
+`numeric` → `decimal.Decimal`; `text`/`char(n)` → `str`; `bool` → `bool`; `jsonb` → Pydantic model
+or `dict` serialised with Pydantic; `text[]` → `list[str]`; enums → Python `StrEnum` mapped to Postgres
+enum types (or `text` + `CHECK` where values are expected to grow); `vector(1024)` →
+`pgvector.sqlalchemy.Vector(1024)`. Writes run in explicit SQLAlchemy `AsyncSession` transactions
+(`async with session.begin():`), one per unit of work. The server-side login session table used by the
+OIDC BFF (Authlib) is owned by `roottrail_app.security`, created by the same Alembic migrations, and
+is not a domain entity.
 
 Legend for **Mutability**: `append-only` = application role has INSERT/SELECT only, an UPDATE/DELETE
 trigger raises, rows are removed only by the retention role (R10, R16); `mutable` = normal CRUD with
@@ -48,11 +63,11 @@ KpiSnapshot (monthly aggregates, kept)
 | id | uuid | PK |
 | key | text | unique, `^[a-z0-9-]{2,63}$` |
 | display_name | text | required |
-| posting_mode | enum `SHADOW`,`ASSIST` | default `SHADOW` (FR-022, US4) |
+| posting_mode | enum `SHADOW`,`ASSIST` | default `SHADOW` (FR-022, US4); `SHADOW` → `ASSIST` only through the assist gate (FR-044: shadow-mode top-1 accuracy ≥ `roottrail.posting-mode.assist-gate.min-top1-accuracy` over ≥ `roottrail.posting-mode.assist-gate.min-graded` graded RCAs, plus an operator reason), otherwise refused (`POSTING_MODE_CHANGE_REFUSED` audit); `ASSIST` → `SHADOW` always allowed; every change needs a reason and writes `POSTING_MODE_CHANGED` |
 | shadow_channel_ref | text | Mattermost channel id of the private channel; required |
 | incident_channel_ref | text | Mattermost channel id; required before mode `ASSIST` |
-| budget_wall_clock_s | int | default 480 (8 min), 180-900, and at least verifier + report reserve seconds (default 135 s) + 45 s; validated at onboarding and on every update |
-| budget_max_tokens | int | required; at least verifier + report reserve tokens (default 20,000) + 10,000; validated at onboarding and on every update |
+| budget_wall_clock_s | int | default 480 (8 min), 180-900, and at least verifier + report reserve seconds (default 135 s) + 45 s (minimum 180 s confirmed by the product owner on 2026-12-10, FR-016); validated at onboarding and on every update |
+| budget_max_tokens | int | required; at least verifier + report reserve tokens (default 20,000) + 10,000, i.e. 30,000 with the default reserves (confirmed by the product owner on 2026-12-10, FR-016); validated at onboarding and on every update |
 | budget_max_tool_calls | int | > 0, required |
 | budget_max_rounds | int | default 3, 1-5 |
 | correlation_window_s | int | default 600 |
@@ -60,7 +75,7 @@ KpiSnapshot (monthly aggregates, kept)
 | lookback_telemetry_min | int | default 60 |
 | lookback_changes_h | int | default 24 |
 | redaction_profile | jsonb | extra denied keys / locale PII rules |
-| owning_groups | text[] | SSO group names (from the OIDC group claim) whose members may view, grade and (operators) configure this service (FR-040); at least one required to set `enabled` |
+| owning_groups | text[] | SSO group names (from the OIDC group claim) whose members may view, grade and (operators) configure this service (FR-040); optional while the service is being onboarded (may be empty), at least one required to set `enabled` (and while it stays enabled) |
 | max_investigations_per_hour | int | default 20, 1-200; alerts beyond it in a rolling hour are recorded and correlated but not investigated (`CAPPED`, FR-041) |
 | enabled | bool | onboarding complete |
 | version | int | optimistic lock; every change writes an AuditEvent with before/after |
@@ -77,8 +92,8 @@ KpiSnapshot (monthly aggregates, kept)
 | scope | jsonb | allow-list: metric label matchers; index patterns; cluster + namespaces + label selector; repo URL + branches + paths |
 | link_template | text | template to build source links (Grafana Explore, Dashboards, repo UI) |
 
-Validation: at least one `METRICS` and one `LOGS` source to set `enabled`; `scope` is what the policy
-package of the `safety` module checks every query intent against (R2).
+Validation: at least one `METRICS` and one `LOGS` source to set `enabled`; `scope` is what
+`roottrail_safety.policy` checks every query intent against (R2).
 
 ### AlertRoutingRule (mutable, kept)
 
@@ -95,7 +110,10 @@ package of the `safety` module checks every query intent against (R2).
 
 Accepted by the product owner on 2026-12-09 as configurable defaults, tuned in shadow mode (plan.md
 "Decided defaults"). Per-service values live on `Service`; the others are Helm values validated at
-startup.
+startup. The `roottrail.*` keys keep their names as pydantic-settings settings in
+`roottrail_app.config` (validated by `SafetyConfigValidator`); as environment variables they use
+upper case with `__` as the nesting separator and `_` for `-`, e.g.
+`roottrail.posting-mode.assist-gate.min-graded` = `ROOTTRAIL__POSTING_MODE__ASSIST_GATE__MIN_GRADED`.
 
 | Key | Default | Rule | Requirement |
 |---|---|---|---|
@@ -107,8 +125,13 @@ startup.
 | `roottrail.budget.report-reserve.seconds` / `.tokens` | 45 s / 8,000 | > 0 | FR-016 |
 | `roottrail.benchmark.waiver.approver-groups` | `tech-lead`, `product-lead` SSO groups | two distinct groups; a waiver needs one authenticated approval from each, by two different users | FR-042, Principle IV |
 | `roottrail.retention.audit-days` | 2557 (7 years) | ≥ 365 | FR-035 |
-| `roottrail.memory.promotion.schedule` | daily (cron `0 0 2 * * *`) | valid cron; at most every hour | FR-042 |
+| `roottrail.memory.promotion.schedule` | daily (cron `0 2 * * *`) | valid cron; at most every hour | FR-042 |
 | `roottrail.memory.promotion.tolerance` | 0.0 per agreed metric | 0.0-0.05; a drop larger than this on top-1, top-3, citation validity or injection pass rate is a regression | FR-042 |
+| `roottrail.posting-mode.assist-gate.min-top1-accuracy` | 0.50 | 0.50-1.00 (values below 0.50 are accepted only in the `local` and `test` profiles); top-1 accuracy of the service's graded shadow-mode RCAs, KPI definition (FR-031), `excluded_from_accuracy` rows skipped | FR-044 |
+| `roottrail.posting-mode.assist-gate.min-graded` | 20 | 20-1000 (values below 20 are accepted only in the `local` and `test` profiles); graded shadow-mode RCAs needed | FR-044 |
+| `roottrail.posting-mode.assist-gate.lookback-days` | 90 | 7-365; only RCAs delivered in shadow mode within this window count | FR-044 |
+| `roottrail.kpi.storm.window` / `.min-notifications` | 10 min / 20 | > 0; defines an alert storm for the SC-009 storm ratio | SC-009 |
+| `roottrail.budget.minimum.seconds` / `.tokens` | reserves + 45 s (180 s) / reserves + 10,000 (30,000) | derived from the reserves; floor of every `Service` budget | FR-016 |
 
 ## Runtime entities
 
@@ -120,6 +143,7 @@ startup.
 | service_id | uuid | FK |
 | status | enum | see state machine |
 | outcome | enum `RCA`,`INSUFFICIENT_EVIDENCE`,`PARTIAL_BUDGET`,`FAILED`, null | set on completion |
+| not_investigated_reason | enum `STOPPED`,`CAPPED`, null | set only with `status=NOT_INVESTIGATED`: an alert group of an onboarded service that was recorded but not investigated because the kill switch was active or unconfirmed (`STOPPED`, FR-017, FR-038) or the hourly cap was reached (`CAPPED`, FR-041); such an investigation is created in `RECEIVED` and moves straight to `NOT_INVESTIGATED`, is never queued, and appears in the list with its reason. Alerts for services that are not onboarded get no investigation (`Alert.investigation_id` null, `Alert.intake_disposition=NOT_ONBOARDED`) |
 | verification_status | enum `VERIFIED`,`UNVERIFIED_KILL_SWITCH`,`UNVERIFIED_DEADLINE`,`NOT_APPLICABLE`, null | FR-037: `UNVERIFIED_*` = the verifier pass was skipped; the RCA is labelled "UNVERIFIED - partial", every `score_adjusted` is capped at `roottrail.verification.unverified-confidence-cap` (default 0.49, i.e. at most a "low" band), and `excluded_from_accuracy` is set. The reporting threshold (FR-013) is applied to the score before the cap, so an unverified RCA with a hypothesis above threshold keeps `outcome=RCA` (or `PARTIAL_BUDGET`) and lists its capped hypotheses. `NOT_APPLICABLE` for `INSUFFICIENT_EVIDENCE` with no hypothesis |
 | excluded_from_accuracy | bool | true when `verification_status` is `UNVERIFIED_*`; top-1 accuracy (SC-003), KPI snapshots and benchmark accuracy skip these (FR-037) |
 | severity_rank | smallint | from highest-severity member alert; queue order |
@@ -135,7 +159,7 @@ startup.
 | follow_up_of | uuid | FK Investigation (late higher-severity alert, R4) |
 | model_routing_version | text | config hash of model routes/prompts in force (replay) |
 | otel_trace_id | text | link to OTel trace |
-| acknowledged_at / ack_source / acknowledged_by | timestamptz / enum / text | earliest human acknowledgement over member alerts (FR-036, R20): `min(alert.acknowledged_at)`, with that alert's `ack_source` and actor; maintained by `AckTracker` (`investigation.ack`), shown in the UI |
+| acknowledged_at / ack_source / acknowledged_by | timestamptz / enum / text | earliest human acknowledgement over member alerts (FR-036, R20): `min(alert.acknowledged_at)`, with that alert's `ack_source` and actor; maintained by `AckTracker` (`roottrail_investigation.ack`), shown in the UI |
 | human_action_at / human_action_source / human_action_by | timestamptz / enum / text | earliest investigation-level human acknowledgement: `MATTERMOST_ACKNOWLEDGE` or `ROOTTRAIL_ACTION`; set once (first wins); propagated to member alerts |
 | resolver | text | user identity for grade reminders (FR-029): set from `acknowledged_by` (or `human_action_by`) when that is an SSO or Mattermost identity, never from a free-text silence `createdBy`; null → the reminder is a reply in the RCA's own thread (the shadow channel for SHADOW services, never the incident channel) |
 | reminder_sent_at | timestamptz | FR-029: at most once |
@@ -144,7 +168,7 @@ startup.
 **State machine**:
 
 ```text
-           ┌──────────── kill switch / not onboarded ──────────────┐
+           ┌──────── kill switch (STOPPED) / hourly cap (CAPPED) ──┐
 RECEIVED ──► QUEUED ──► RUNNING ──► REPORTING ──► COMPLETED          ▼
               │           │  │                       │       NOT_INVESTIGATED (reason)
               │           │  └─ budget exhausted ────┘ (outcome PARTIAL_BUDGET)
@@ -154,9 +178,10 @@ RECEIVED ──► QUEUED ──► RUNNING ──► REPORTING ──► COMPLE
 COMPLETED | HALTED | FAILED ──(365 d)──► PURGED (tombstone: ids, service, timestamps, outcome, KPI fields incl. acknowledged_at/ack_source)
 ```
 
-`NOT_INVESTIGATED` reasons: `SERVICE_NOT_ONBOARDED`, `STOPPED` (kill switch active, or its state
+`NOT_INVESTIGATED` reasons (`Investigation.not_investigated_reason`): `STOPPED` (kill switch active, or its state
 unconfirmed so the worker fails closed, at intake; FR-038), `CAPPED` (service's hourly investigation
-cap reached, FR-041). `INVALID_PAYLOAD`, failed authentication, rate-limited and non-allow-listed
+cap reached, FR-041). An alert for a service that is not onboarded is recorded with
+`intake_disposition=NOT_ONBOARDED` and no investigation (FR-003); it is listed by `GET /alerts`. `INVALID_PAYLOAD`, failed authentication, rate-limited and non-allow-listed
 calls are not investigations (rejected at intake; failed authentication and non-allow-listed calls
 are audited as `WEBHOOK_AUTH_REJECTED`).
 
@@ -180,6 +205,7 @@ an activated kill switch: → `HALTED` (reason `KILL_SWITCH_UNCONFIRMED`).
 | status | enum `FIRING`,`RESOLVED` | |
 | starts_at / ends_at | timestamptz | from source |
 | first_received_at / last_seen_at | timestamptz | |
+| dedup_open | bool | `true` on insert; cleared by the grouper once the alert's investigation has ended more than `Service.correlation_window_s` ago, or, for an alert without an investigation (`NOT_ONBOARDED`, unrouted), once `last_seen_at` is more than the correlation window (default 600 s) in the past, so a later notification after onboarding opens a new alert row; the partial unique index `alert (alert_key) WHERE dedup_open` enforces the canonical dedup scope of `alert_key` (R4) |
 | notification_count | int | dedup counter: number of webhook notifications received for this `alert_key` (1 on insert, +1 per re-fire/repeat notification; a re-fire updates this row, never inserts a new one, R4) |
 | source_url | text | generatorURL / Grafana panel link |
 | membership | enum `PRIMARY`,`CORRELATED`,`LATE` | |
@@ -285,7 +311,7 @@ latest attempt (FR-023).
 usefulness-only row), `actual_root_cause` (human-entered text, passed through the redaction
 pipeline (R3) before it is stored; max 4,000 characters; required when verdict ≠ `CORRECT`), `actual_category`, `top1_correct` (derived:
 verdict=`CORRECT`), `usefulness` (`USEFUL`,`NOT_USEFUL`, nullable), `grader` (SSO subject),
-`channel` (`MATTERMOST`,`WEB`), `created_at`, `supersedes_id`. A grade is accepted only from a
+`channel` (`MATTERMOST`,`WEB`), `created_at`, `supersedes_id`, `postmortem_url` (nullable; `http`/`https` URL, max 2,048 characters, query string and fragment passed through the redaction pipeline; stored and shown, never fetched by RootTrail; FR-043), `postmortem_text` (nullable; human-entered or pasted postmortem, passed through the redaction pipeline (R3) before it is stored; max 20,000 characters from the web UI, max 3,000 from the Mattermost dialog; untrusted data, FR-008, FR-043). A postmortem may be attached on any verdict row (not on a usefulness-only row); re-grading with a postmortem attaches one later. A grade is accepted only from a
 user whose SSO groups include one of the service's `owning_groups` (FR-040); auditors cannot grade. Latest row per investigation is used
 for KPIs (FR-030). **Usefulness-only rows** (Mattermost **Useful**/**Not useful** Confirm) carry
 `usefulness` and a null `verdict`: the latest grade for accuracy KPIs is the latest row with a
@@ -312,6 +338,7 @@ with usefulness metadata only.
 | resolution | text | redacted |
 | source_ref | text | import `sourceSystem:sourceId` or investigation URL |
 | signature_text | text | canonical text embedded (R8) |
+| postmortem_url / postmortem_text | text / text | nullable; from the latest grade with a postmortem (`Grade.postmortem_url`, `Grade.postmortem_text`, already redacted) for `GRADED_INVESTIGATION` entries, or from the import (`HistoricalIncident.postmortem`, link from `HistoricalIncident.links`) for `IMPORTED` entries; null for `INVESTIGATION_OUTCOME` entries. The text is included in `signature_text` (truncated to the embedding input limit) and offered to the pipeline only inside the data channel as untrusted data (R2, FR-008, FR-043) |
 | hypotheses | jsonb | redacted summary of the ranked hypotheses (claim, category, score, verifier verdict, cited labels) for `INVESTIGATION_OUTCOME` and `GRADED_INVESTIGATION` entries; null for `IMPORTED` |
 | embedding | vector(1024) | HNSW `vector_cosine_ops`; nullable: `INVESTIGATION_OUTCOME` entries are not embedded (never retrieved) until a grade supersedes them |
 | embedding_model | text | re-embed on change |
@@ -323,7 +350,9 @@ with usefulness metadata only.
 | created_at / updated_at | | `updated_at` changes only for status transitions and re-embedding |
 
 Created when an investigation ends (`INVESTIGATION_OUTCOME`), when it receives or changes a grade
-(FR-032) or on import (FR-033), always as
+(FR-032), when a postmortem is attached with a grade (FR-043: a new `GRADED_INVESTIGATION` entry
+carrying the postmortem, superseding the previous entry for that investigation) or on import
+(FR-033), always as
 `PENDING` in the currently `OPEN` MemoryPromotionBatch. The content of an `ACTIVE` entry is never
 edited in place: a grade change, or an import re-run with changed content, writes a new `PENDING`
 entry with `supersedes_entry_id`; the old entry stays `ACTIVE` (and retrievable) until the new one is
@@ -394,7 +423,7 @@ published). Result: `run_id`, `case_id`, `top1_match`, `top3_match`, `outcome`, 
 
 `id`, `occurred_at` (partition key), `actor` (SSO subject, Mattermost user id, alert source name or
 `system`), `actor_role` (`VIEWER`,`OPERATOR`,`AUDITOR`, null for machines), `action`
-(`SERVICE_CREATED`, `SERVICE_UPDATED`, `POSTING_MODE_CHANGED`, `KILL_SWITCH_ACTIVATED`,
+(`SERVICE_CREATED`, `SERVICE_UPDATED`, `POSTING_MODE_CHANGED`, `POSTING_MODE_CHANGE_REFUSED`, `KILL_SWITCH_ACTIVATED`,
 `KILL_SWITCH_RELEASED`, `IMPORT_RUN`, `RETENTION_PURGE`, `EXTERNAL_CALL`, `EXTERNAL_CALL_BLOCKED`,
 `GRADE_RECORDED`, `GRADE_CHANGED`, `CALLBACK_REJECTED`, `WEBHOOK_AUTH_REJECTED`,
 `MEMORY_PROMOTION_DECIDED`, `LOGIN`), `target_type`/`target_id`,
@@ -409,9 +438,10 @@ for the service, or a direct message to the investigation's resolver (grade remi
 |---|---|
 | Service onboarding (FR-035; `POST /services`) | `SERVICE_CREATED` |
 | Service configuration change incl. data sources, routing rules, budgets, thresholds (FR-035; `PUT /services/{key}`) | `SERVICE_UPDATED` |
-| Posting-mode change (FR-022, FR-035; `PUT /services/{key}/posting-mode`) | `POSTING_MODE_CHANGED` |
+| Posting-mode change (FR-022, FR-035, FR-044; `PUT /services/{key}/posting-mode`); before/after mode, reason and, for `SHADOW` → `ASSIST`, the gate figures (top-1 accuracy, graded count, thresholds, look-back) | `POSTING_MODE_CHANGED` |
+| Switch to `ASSIST` refused because the accuracy gate is not met (FR-044; `409` on `PUT /services/{key}/posting-mode`); requested mode, reason and gate figures | `POSTING_MODE_CHANGE_REFUSED` |
 | Kill-switch activation / release, global or per service (FR-017, FR-035) | `KILL_SWITCH_ACTIVATED` / `KILL_SWITCH_RELEASED` |
-| First grade of an investigation, from web UI or Mattermost (FR-028, FR-035) | `GRADE_RECORDED` |
+| First grade of an investigation, from web UI or Mattermost (FR-028, FR-035), incl. a `postmortemAttached` flag (FR-043) | `GRADE_RECORDED` |
 | A later grade that supersedes an earlier one (FR-030, FR-035; US3-4) | `GRADE_CHANGED` (before/after = previous and new grade id, verdict, usefulness) |
 | Historical import run, dry run or real (FR-033, FR-035) | `IMPORT_RUN` |
 | Retention purge: 1-year row/partition purge and audit-partition drop (FR-026, FR-035, R16) | `RETENTION_PURGE` |
@@ -424,19 +454,22 @@ for the service, or a direct message to the investigation's resolver (grade remi
 
 **Content rule (FR-035)**: audit events outlive the 1-year data, so they hold metadata only:
 configuration before/after for services, routing rules, posting mode and kill switch; for
-`GRADE_RECORDED`/`GRADE_CHANGED` the grade id(s), verdict, usefulness, grader and channel, never
-`actual_root_cause` text; for `EXTERNAL_CALL*` the connector, operation (method + path template or
+`GRADE_RECORDED`/`GRADE_CHANGED` the grade id(s), verdict, usefulness, grader, channel and whether a
+postmortem was attached, never `actual_root_cause` or postmortem text or link; for
+`POSTING_MODE_CHANGED`/`POSTING_MODE_CHANGE_REFUSED` the modes, reason and gate figures; for `EXTERNAL_CALL*` the connector, operation (method + path template or
 k8s verb/kind), target data source and classification, never query results; for `IMPORT_RUN` the run
 id, manifest and counts, never incident content; for `CALLBACK_REJECTED` the endpoint, callback
 action and reason (`SIGNATURE_INVALID`, `SIGNATURE_EXPIRED`, `NONCE_REUSED`, `USER_MISMATCH`); for
 `WEBHOOK_AUTH_REJECTED` the endpoint, source instance, reason (`TOKEN_INVALID`,
 `SOURCE_NOT_ALLOWED`) and caller address; never the request body. For `MEMORY_PROMOTION_DECIDED`
-the batch id, decision, regression flag, metric deltas and approvers, never memory content. Enforced by typed audit-event builders in `safety` (no
-free-form payloads) and a test.
+the batch id, decision, regression flag, metric deltas and approvers, never memory content. Enforced by typed audit-event builders in `roottrail_safety.trace`
+(no free-form payloads) and a test.
 
 **Retention and purge (FR-035, R16)**: range-partitioned **monthly** on `occurred_at`, independent
-of the trace/evidence partitions. The daily `RetentionJob` (scheduled in `app`, executing every
-`trace_step`/`evidence_item`/`audit_event` purge through `safety.trace`, research R21 rule 4) drops `audit_event` partitions whose
+of the trace/evidence partitions. The daily retention task (scheduled inside `roottrail-worker`, no separate
+Kubernetes job, using a separate small connection pool as the `roottrail_retention` role and executing
+every `trace_step`/`evidence_item`/`audit_event` purge through
+`roottrail_safety.trace.TraceRetentionPurger`, research R21 rule 4) drops `audit_event` partitions whose
 upper bound is older than `roottrail.retention.audit-days` (default 2557 = 7 years; configuration
 rejects values below the 365-day data retention). Before dropping, it writes a `RETENTION_PURGE`
 audit event recording the dropped range, row count and the `hash` of the last dropped row, which
@@ -452,7 +485,11 @@ investigations with `excluded_from_accuracy = false`, FR-037), `graded_count`, `
 `capped_alerts`,
 `usefulness_rate`, `cost_per_investigation`, `unapproved_actions` (audit events `EXTERNAL_CALL`
 with `classification=WRITE` and `approved=false`), `blocked_attempts`,
-`grading_rate_7d`. Computed monthly and before retention purges (R16, R20).
+`grading_rate_7d`, `storm_windows`, `storm_notifications`, `storm_investigations` and
+`storm_investigation_ratio` (SC-009: storm windows as defined by `roottrail.kpi.storm.*`; ratio =
+investigations opened, excluding `NOT_INVESTIGATED`, for alerts first received in storm windows ÷
+the sum of `Alert.notification_count` of those alerts; a 10-minute window is a storm window when
+the alerts first received in it carry at least `min-notifications` notifications). Computed monthly and before retention purges (R16, R20).
 
 ## Indexes (non-exhaustive)
 

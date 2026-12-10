@@ -1,12 +1,17 @@
 # Contract: MCP tools v1 (read-only investigation tools)
 
-**Module**: `api/investigation` (tool definitions), `api/app` (MCP server endpoint) | Research: R18
+**Packages**: `roottrail_investigation.pipeline` (tool definitions: name, Pydantic input model,
+output model), `roottrail_app.mcp` (MCP server endpoint) | Research: R18
 
 The same `ToolDefinition`s are (a) the allowed `tool` values in a `QueryPlan` executed in-process by
-the investigation executor and (b) published as MCP tools over Streamable HTTP at `/mcp` for other
-in-boundary agents. `/mcp` is exposed only through an internal Ingress (no internet exposure), and
+the investigation executor and (b) published as MCP tools for other in-boundary agents. The MCP
+server is built with the official MCP Python SDK (`mcp`; imported only in `roottrail_app.mcp`), using
+the Streamable HTTP transport mounted in the FastAPI app of the `roottrail-api` process at `/mcp`;
+each tool's input JSON Schema is the `model_json_schema()` of its Pydantic input model.
+`/mcp` is exposed only through an internal Ingress (no internet exposure), and
 every request must carry an OIDC access token (`Authorization: Bearer`) from the org IdP with the
-operator role; otherwise 401/403 (research R14). All calls pass through the same policy, redaction,
+operator role, validated by `roottrail_app.security` before the MCP handler runs; otherwise
+401/403 (research R14). All calls pass through the same policy, redaction,
 trace and budget path; MCP callers must supply an `investigationId` they are authorised for, or a
 `serviceKey` with an ad-hoc budget (default 20 tool calls / 10 min). There are **no write tools**.
 
@@ -22,7 +27,7 @@ trace and budget path; MCP callers must supply an `investigationId` they are aut
 
 Constraints shared by all tools: `start/end/since` must be within the service's look-back caps;
 `dataSource/cluster/namespace/indexPattern/repo` must be in the service scope; results are capped
-and redacted; errors map to the connector exception types in [connector-spi.md](./connector-spi.md).
+and redacted; errors map to the `ConnectorError` subclasses in [connector-spi.md](./connector-spi.md).
 
 Versioning: tool names are stable; breaking input changes add a `.v2` suffix and keep `v1` for one
 release.

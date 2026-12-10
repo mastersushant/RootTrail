@@ -27,23 +27,29 @@ What exists today:
   standards, workflow).
 - The **Investigate MVP** (feature `001-investigate-mvp`): a clarified [spec](specs/001-investigate-mvp/spec.md),
   an [implementation plan](specs/001-investigate-mvp/plan.md), research, a data model,
-  [contracts](specs/001-investigate-mvp/contracts/) and a quickstart/validation guide.
+  [contracts](specs/001-investigate-mvp/contracts/), a quickstart/validation guide and
+  [tasks](specs/001-investigate-mvp/tasks.md), all updated for the Python backend on 2026-12-10.
+- A local dev stack in `deploy/local/` (Docker Compose) that runs today.
 - The [High-Level Design](docs/hld/HLD.md) **v0.1 (draft)** for architecture and security review,
   with draw.io diagrams.
 
-What's next: `/speckit-tasks` (generate `tasks.md`) → `/speckit-analyze` (cross-artifact
-consistency check) → `/speckit-implement`.
+Implementation has not started. What's next: `/speckit-analyze` (cross-artifact consistency
+check) → `/speckit-implement`.
 
 ## Architecture at a glance
 
 ![RootTrail system context](docs/hld/diagrams/01-system-context.svg)
 
-- **Backend**: one deployable **Java 21 / Spring Boot 3 / Spring AI** modular monolith (`api/`),
-  built from **8 Gradle modules** (domain, connectors, safety, llm, investigation, knowledge,
-  delivery, app) with package boundaries enforced by ArchUnit tests.
+- **Backend**: one **Python 3.13** modular monolith in a **uv workspace** (`backend/packages/`),
+  built from **8 packages** (domain, connectors, safety, llm, investigation, knowledge, delivery,
+  app) with boundaries enforced by import-linter contracts. **FastAPI** for the API, **Pydantic AI**
+  for typed model output (driven by our own state machine), **SQLAlchemy 2** and **Alembic** for the
+  database. One image runs as two processes: `roottrail-api` (never runs investigations) and
+  `roottrail-worker` (the investigation queue and all scheduled work). Switched from Java/Spring by
+  the product owner on 2026-12-10 (research R25).
 - **UI**: React + Vite + TypeScript (strict) SPA in a pnpm workspace (`ui/`), behind OIDC SSO.
 - **Data**: PostgreSQL + pgvector as the only datastore, run in-cluster by the **CloudNativePG**
-  operator; Flyway migrations.
+  operator; Alembic migrations, run only by a Helm hook Job.
 - **Models**: self-hosted open-weight models on the platform team's **shared in-boundary vLLM**
   service (OpenAI-compatible), reached only through the `llm` gateway with per-task routing.
 - **Integrations**: alert intake from **Alertmanager and Grafana webhooks**; **read-only**
@@ -96,10 +102,11 @@ From the [constitution](.specify/memory/constitution.md):
 | `.claude/skills/` | The `/speckit-*` commands used with Claude Code | Exists |
 | `specs/` | One folder per feature (`001-investigate-mvp/`: spec, plan, research, data model, contracts, quickstart, checklists) | Exists |
 | `docs/hld/` | High-Level Design and `diagrams/` (`.drawio` sources plus exported `.svg`) | Exists |
-| `api/` | Gradle (Kotlin DSL) multi-module Spring Boot backend | Planned |
+| `pyproject.toml`, `uv.lock` | uv workspace root (members `backend/packages/*` and `eval`), shared tool config, lockfile | Planned |
+| `backend/packages/` | Python backend: one package per module (`roottrail_<module>`); Alembic migrations in `app/migrations` | Planned |
 | `ui/` | pnpm workspace: React SPA and generated API client | Planned |
-| `deploy/` | Helm chart (`charts/roottrail`) and local Docker Compose stack (`local/`) | Planned |
-| `eval/` | RCA evaluation harness and replay benchmark (separate composite Gradle build) | Planned |
+| `deploy/` | Helm chart (`charts/roottrail`, planned) and local Docker Compose stack (`local/`, exists) | Partly exists |
+| `eval/` | RCA evaluation harness and replay benchmark (separate uv workspace member, never in the runtime image) | Planned |
 
 ## How we work
 
@@ -114,7 +121,7 @@ defined in `.claude/skills/`:
 | Plan | `/speckit-plan` | `plan.md`, `research.md`, `data-model.md`, `contracts/`, `quickstart.md` |
 | Tasks | `/speckit-tasks` | `tasks.md` |
 | Analyze | `/speckit-analyze` | Read-only consistency report (no files changed) |
-| Implement | `/speckit-implement` | Code in `api/`, `ui/`, `deploy/`, `eval/` |
+| Implement | `/speckit-implement` | Code in `backend/`, `ui/`, `deploy/`, `eval/` |
 
 `/speckit-checklist` writes requirement-quality checklists to `specs/NNN-feature/checklists/`.
 Every plan includes a Constitution Check, and significant decisions are recorded as ADRs.
@@ -131,18 +138,32 @@ Start-Process -FilePath "C:\Program Files\draw.io\draw.io.exe" -Wait -NoNewWindo
 
 Commit both files together.
 
-## Prerequisites (planned)
+## Prerequisites
 
-Nothing needs building yet. Once implementation starts you will need:
+Nothing needs building yet. The local stack needs only Docker. Once implementation starts you will
+also need:
 
-- **JDK 21**; Gradle runs through the committed wrapper (`gradlew` / `gradlew.bat`), no global install.
+- **uv**, and **Python 3.13** installed through it: `uv python install 3.13`.
 - **Node.js** (22 LTS or later) and **pnpm** (10.x, via `corepack enable`) for `ui/`.
-- **Docker** (Docker Desktop with WSL 2 on Windows, or Docker Engine/Podman) for Testcontainers
-  and the local stack.
+- **Docker** (Docker Desktop 29.10.1 with WSL 2 on Windows, or Docker Engine/Podman) for
+  testcontainers-python and the local stack.
 - **Helm 3** and **kubectl** (plus kind or k3d) for chart validation and a local cluster.
 - An OpenAI-compatible model endpoint (the shared vLLM service, or a small local model for laptops).
 
-The run and validation steps are in
+Commands, once the code exists:
+
+```powershell
+uv python install 3.13
+uv sync                         # create the venv from uv.lock
+uv run pytest                   # tests (add -m integration for the Docker-based ones)
+uv run alembic upgrade head     # migrate the local database (as roottrail_migrator)
+uv run roottrail-api            # API on http://localhost:8080
+uv run roottrail-worker         # investigation worker
+pnpm -C ui install; pnpm -C ui dev
+```
+
+The local stack starts with `pwsh deploy/local/scripts/up.ps1` (see
+[deploy/local/README.md](deploy/local/README.md)). The run and validation steps are in
 [specs/001-investigate-mvp/quickstart.md](specs/001-investigate-mvp/quickstart.md).
 
 ## Roadmap
@@ -173,7 +194,7 @@ alert source and the RCA posted as a work note. See [HLD §11](docs/hld/HLD.md#1
 | Constitution (v1.1.0) | [.specify/memory/constitution.md](.specify/memory/constitution.md) |
 | Feature spec (001) | [specs/001-investigate-mvp/spec.md](specs/001-investigate-mvp/spec.md) |
 | Implementation plan | [specs/001-investigate-mvp/plan.md](specs/001-investigate-mvp/plan.md) |
-| Research (R1-R21) | [specs/001-investigate-mvp/research.md](specs/001-investigate-mvp/research.md) |
+| Research (R1-R25) | [specs/001-investigate-mvp/research.md](specs/001-investigate-mvp/research.md) |
 | Data model | [specs/001-investigate-mvp/data-model.md](specs/001-investigate-mvp/data-model.md) |
 | Contracts (OpenAPI, SPIs, MCP tools, import schema) | [specs/001-investigate-mvp/contracts/](specs/001-investigate-mvp/contracts/) |
 | Quickstart and validation guide | [specs/001-investigate-mvp/quickstart.md](specs/001-investigate-mvp/quickstart.md) |

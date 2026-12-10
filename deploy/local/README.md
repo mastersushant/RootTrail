@@ -37,7 +37,7 @@ have memory limits that add up to about 5.3 GB.
 | PostgreSQL 16 + pgvector 0.8.0 | `localhost:5432`, db `roottrail` | `postgres` / `local-only-postgres`, `roottrail_migrator` / `local-only-migrator`, `roottrail_app` / `local-only-app`, `roottrail_retention` / `local-only-retention` |
 
 JDBC for RootTrail: `jdbc:postgresql://localhost:5432/roottrail`. Use `roottrail_migrator` for
-Flyway (migrate-only mode) and `roottrail_app` at runtime.
+Alembic (`uv run alembic upgrade head`, migrate-only) and `roottrail_app` at runtime.
 
 ## What's in it
 

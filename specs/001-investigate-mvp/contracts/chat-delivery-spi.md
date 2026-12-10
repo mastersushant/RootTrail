@@ -1,49 +1,79 @@
 # Contract: Chat Delivery SPI v1 and Mattermost message format
 
-**Module**: `api/delivery` (packages `spi` and `mattermost`) | **Version**: `1.0` | Spec: FR-020 to
-FR-023, FR-028, FR-029, FR-036, FR-037, FR-039, FR-040 | Research: R13, R14, R20, R21
+**Package**: `backend/packages/delivery` (`roottrail-delivery`; sub-packages `roottrail_delivery.spi`
+and `roottrail_delivery.mattermost`) | **Version**: `1.0` | Spec: FR-020 to
+FR-023, FR-028, FR-029, FR-036, FR-037, FR-039, FR-040, FR-043 | Research: R13, R14, R20, R21
 
-The investigation core produces a channel-agnostic `RcaMessage`; the delivery module chooses the
+The investigation core produces a channel-agnostic `RcaMessage`; the delivery package chooses the
 channel from the service's posting mode at delivery time and calls the `ChatDelivery`
 implementation. Mattermost is the only implementation at MVP; Slack/Teams implementations can be
 added later without changing the core (FR-020).
 
 ## Interface
 
-```java
-public interface ChatDelivery {
-    String platform();                                           // "mattermost"
-    DeliveryReceipt post(ChannelRef channel, RcaMessage message) throws DeliveryException;
-    DeliveryReceipt update(DeliveryReceipt original, RcaMessage message) throws DeliveryException;
-    DeliveryReceipt reply(DeliveryReceipt root, String markdown) throws DeliveryException;  // late alerts, auto-resolved
-    void sendDirect(UserRef user, String markdown) throws DeliveryException;                // grade reminder (FR-029)
-}
+```python
+# roottrail_delivery/spi/ (abridged; FrozenModel = pydantic BaseModel, frozen=True, extra="forbid")
+class ChatDelivery(Protocol):
+    @property
+    def platform(self) -> str: ...                                           # "mattermost"
+    async def post(self, channel: ChannelRef, message: RcaMessage) -> DeliveryReceipt: ...
+    async def update(self, original: DeliveryReceipt, message: RcaMessage) -> DeliveryReceipt: ...
+    async def reply(self, root: DeliveryReceipt, markdown: str) -> DeliveryReceipt: ...  # late alerts, auto-resolved
+    async def send_direct(self, user: UserRef, markdown: str) -> None: ...             # grade reminder (FR-029)
+    # every method raises DeliveryError subclasses only
 
-public record RcaMessage(UUID investigationId, String serviceKey, PostingMode mode,
-        List<AlertLine> alerts, Outcome outcome, List<HypothesisLine> topHypotheses /* ≤3 */,
-        List<EvidenceLink> keyEvidence, List<String> nextSteps, List<SimilarIncidentLine> similar,
-        List<String> limitations, VerificationStatus verification /* VERIFIED | UNVERIFIED_* | NOT_APPLICABLE */,
-        URI investigationUrl, List<InteractiveAction> actions) {}
+class DeliveryReceipt(FrozenModel):
+    platform: str
+    channel: ChannelRef
+    post_id: str                                     # platform post id
+    root_id: str | None = None                       # thread root for replies
 
-public enum InteractiveAction { ACKNOWLEDGE, GRADE_CORRECT, GRADE_PARTIAL, GRADE_WRONG, USEFUL, NOT_USEFUL }
+class RcaMessage(FrozenModel):
+    investigation_id: uuid.UUID
+    service_key: str
+    mode: PostingMode
+    alerts: tuple[AlertLine, ...]
+    outcome: Outcome
+    top_hypotheses: Annotated[tuple[HypothesisLine, ...], Field(max_length=3)]
+    key_evidence: tuple[EvidenceLink, ...]
+    next_steps: tuple[str, ...]
+    similar: tuple[SimilarIncidentLine, ...]
+    limitations: tuple[str, ...]
+    verification: VerificationStatus                 # VERIFIED | UNVERIFIED_* | NOT_APPLICABLE
+    investigation_url: AnyUrl
+    actions: tuple[InteractiveAction, ...]
 
-public sealed class DeliveryException extends Exception permits Retryable, Permanent {}
+class InteractiveAction(StrEnum):
+    ACKNOWLEDGE = "ACKNOWLEDGE"; GRADE_CORRECT = "GRADE_CORRECT"; GRADE_PARTIAL = "GRADE_PARTIAL"
+    GRADE_WRONG = "GRADE_WRONG"; USEFUL = "USEFUL"; NOT_USEFUL = "NOT_USEFUL"
+
+class DeliveryError(Exception): ...                  # base; never carries the bot token (D4)
+class Retryable(DeliveryError):
+    retry_after: float | None                        # seconds, from 429 Retry-After
+class Permanent(DeliveryError): ...
 ```
 
-`Retryable` (5xx, timeouts, 429) is retried with exponential backoff 5 s → 5 min, max 12 attempts;
-`Permanent` (403 bot not in channel, 404 channel) fails immediately with a visible status (FR-023).
+`Retryable` and `Permanent` are the only concrete subclasses (the closed set; other exceptions are
+wrapped with `raise ... from None`). `Retryable` (5xx, timeouts, 429) is retried with exponential
+backoff 5 s → 5 min, max 12 attempts; `Permanent` (403 bot not in channel, 404 channel) fails
+immediately with a visible status (FR-023).
 
 Inbound grading callbacks are normalised by the platform adapter into
-`GradeCommand(investigationId, verdict?, actualCause?, category?, usefulness?, platformUserId,
-channel=MATTERMOST)` only after the user-bound, single-use callback checks below have passed and the
-resolved SSO identity belongs to one of the service's owning groups (FR-040) and passed through the `domain` port `GradeRecorder` to the `grading` package
-of the `knowledge` module, so grading logic is platform-agnostic. The **Acknowledge** button is
-normalised into `AcknowledgeCommand(investigationId, platformUserId, at)` and recorded by the `ack`
-package of `investigation` with source `MATTERMOST_ACKNOWLEDGE`; grade and usefulness actions also
+`GradeCommand(investigation_id, verdict=None, actual_cause=None, category=None, usefulness=None,
+postmortem_url=None, postmortem_text=None, platform_user_id, channel=MATTERMOST)` (frozen Pydantic
+model) only after the user-bound, single-use callback checks below have passed and the
+resolved SSO identity belongs to one of the service's owning groups (FR-040), and passed through the
+`roottrail_domain.ports` protocol `GradeRecorder` to `roottrail_knowledge.grading`, so grading logic
+is platform-agnostic. The **Acknowledge** button is normalised into
+`AcknowledgeCommand(investigation_id, platform_user_id, at)` (`at`: timezone-aware `datetime`) and
+recorded by `roottrail_investigation.ack` with source `MATTERMOST_ACKNOWLEDGE`; grade and usefulness actions also
 count as a human acknowledgement (`ROOTTRAIL_ACTION`). Each alert keeps the earliest acknowledgement
 (FR-036, research R20).
 
 ## Mattermost mapping
+
+`roottrail_delivery.mattermost` calls the Mattermost REST API v4 with an async httpx client, every
+request passing through the injected `ChatWriteGuard`.
 
 | Concern | Mattermost API |
 |---|---|
@@ -73,7 +103,11 @@ Buttons: [Acknowledge] [Correct] [Partially correct] [Wrong] [Useful] [Not usefu
 ```
 
 Buttons on the channel post are **openers** and change nothing by themselves. Grade buttons open
-the dialog (verdict preselected; actual cause required unless Correct; usefulness optional);
+the dialog (verdict preselected; actual cause required unless Correct; usefulness optional;
+optional postmortem link (`text` element, subtype `url`, max 2,048) and postmortem text
+(`textarea`, max 3,000 characters, Mattermost's limit; longer postmortems are attached in the web
+UI) (FR-043); the postmortem is redacted by `GradeService` before storage and the link is never
+fetched);
 **Acknowledge**, **Useful** and **Not useful** answer with an ephemeral confirmation post, visible
 only to the clicking user, with one **Confirm** button. The dialog submission or the Confirm press is
 the state-changing callback (FR-039).
@@ -98,3 +132,23 @@ rejected and audited the same way. The nonce is created only when the state-chan
 to the clicking user (dialog opened or ephemeral **Confirm** sent); channel-post openers carry no
 nonce. (Intake webhook failures are audited separately as `WEBHOOK_AUTH_REJECTED`.) The callback URL must be reachable from Mattermost; Mattermost
 config `ServiceSettings.AllowedUntrustedInternalConnections` must include the RootTrail host.
+
+## Contract tests (reusable SPI suite)
+
+Every `ChatDelivery` implementation MUST pass the reusable pytest base class `ChatDeliveryContractSuite`
+in `backend/packages/delivery/src/roottrail_delivery/testing/contract.py` (task T091a; the `testing`
+sub-package is excluded from the wheel), in the same way connectors pass `ConnectorContractSuite`
+(connector-spi.md). The Mattermost implementation's test subclasses it with respx stubbing the
+Mattermost API (T067); a future Slack or Teams adapter subclasses it against its own stub. The suite
+covers:
+
+| # | Guarantee |
+|---|---|
+| D1 | `post` returns a `DeliveryReceipt` with the platform's post id; the message carries outcome, top hypotheses with confidence, evidence links, next steps, similar incidents (with postmortem link when present), limitations and the investigation link (FR-021) |
+| D2 | `update` and `reply` address the original post / thread from the receipt |
+| D3 | `send_direct` targets only the given user (grade reminder, FR-029) |
+| D4 | Error mapping: 5xx, timeouts and 429 → `Retryable` (429 honours `Retry-After`); 403/404 → `Permanent`; no secret (bot token) in exception messages |
+| D5 | Rendering: `[SHADOW]` tag in shadow mode; the "UNVERIFIED - partial" label for `UNVERIFIED_*`; insufficient-evidence and partial-budget layouts |
+| D6 | Interactive actions: every action button carries an opener context only (no nonce); the state-changing step is user-bound and single-use (FR-039) |
+| D7 | Every outbound call goes through the injected write guard (`ChatWriteGuard`); a call it refuses (`ReadOnlyViolation`) performs no request and surfaces as `Permanent` |
+| D8 | Cancellation: a cancelled task (`asyncio` cancellation or `asyncio.timeout` expiry) raises promptly and leaves no partial post recorded as delivered |
