@@ -39,3 +39,6 @@ playwright-report/
 .env.*
 *.pem
 *.key
+
+# Jupyter notebook checkpoints (notebooks/)
+.ipynb_checkpoints/
