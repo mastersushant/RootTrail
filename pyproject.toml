@@ -37,6 +37,14 @@ dev = [
   "import-linter>=2.1",
   "poethepoet>=0.30",
 ]
+# Onboarding course in notebooks/ (uv sync --group notebooks).
+notebooks = [
+  "jupyterlab>=4.3",
+  "ipykernel>=6.29",
+  "nbclient>=0.10",
+  "nbformat>=5.10",
+  "matplotlib>=3.9",
+]
 
 [tool.uv.sources]
 roottrail-domain = { workspace = true }
@@ -162,6 +170,10 @@ cmd = "python -m pytest -m integration"
 [tool.poe.tasks.sac-fix]
 help = "Windows only: rename SQLAlchemy's compiled *.pyd files that Smart App Control blocks (run after uv sync)"
 cmd = "python scripts/dev/sac_fix.py"
+
+[tool.poe.tasks.notebooks]
+help = "Execute the offline onboarding notebooks"
+cmd = "python scripts/dev/run_notebooks.py"
 
 [tool.poe.tasks.check]
 help = "Everything CI check runs for the backend: lint, format check, types, imports, tests"

@@ -74,6 +74,21 @@ jobs:
           path: ui/apps/web/playwright-report
           retention-days: 7
 
+  notebooks:
+    name: onboarding notebooks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv python install 3.13
+      - run: uv sync --frozen --group notebooks
+      - name: Commit check and offline notebook execution (no network, Docker or model)
+        run: uv run python -m poethepoet notebooks
+
   # The synthetic eval suite step (`uv run --package roottrail-eval roottrail-eval run --suite
   # synthetic`, report as artifact, fails on regression without a waiver) is added once the
   # harness exists (T095/T096); it is non-blocking until then.
