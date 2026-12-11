@@ -141,7 +141,7 @@ def upgrade() -> None:
             source_url text,
             membership text CHECK (membership IN ('PRIMARY', 'CORRELATED', 'LATE')),
             intake_disposition text NOT NULL CHECK (intake_disposition IN (
-                'INVESTIGATED', 'NOT_ONBOARDED', 'STOPPED', 'CAPPED'
+                'INVESTIGATED', 'NOT_ONBOARDED', 'STOPPED', 'CAPPED', 'RATE_LIMITED'
             )),
             silenced_at timestamptz,
             silence_ref text,
@@ -155,11 +155,14 @@ def upgrade() -> None:
                     WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'WARNING' THEN 3
                     WHEN 'INFO' THEN 4 ELSE 5 END
             ),
-            -- Not onboarded (incl. unrouted) alerts get no investigation; every other disposition
-            -- belongs to an investigation of an onboarded service (FR-003).
+            -- Not onboarded (incl. unrouted) alerts get no investigation, nor do rate-limited ones
+            -- (alert-source flood guard, service set); every other disposition belongs to an
+            -- investigation of an onboarded service (FR-003).
             CONSTRAINT alert_disposition_matches_investigation CHECK (
                 (intake_disposition = 'NOT_ONBOARDED' AND investigation_id IS NULL)
-                OR (intake_disposition <> 'NOT_ONBOARDED'
+                OR (intake_disposition = 'RATE_LIMITED'
+                    AND investigation_id IS NULL AND service_id IS NOT NULL)
+                OR (intake_disposition NOT IN ('NOT_ONBOARDED', 'RATE_LIMITED')
                     AND investigation_id IS NOT NULL AND service_id IS NOT NULL)
             ),
             CONSTRAINT alert_membership_with_investigation CHECK (
@@ -177,6 +180,11 @@ def upgrade() -> None:
     )
     op.execute(
         "CREATE INDEX alert_service_received_idx ON roottrail.alert (service_id, first_received_at)"
+    )
+    # Per-source flood guard: new investigations per rolling hour (security review M3).
+    op.execute(
+        "CREATE INDEX alert_source_primary_idx "
+        "ON roottrail.alert (source_instance, first_received_at) WHERE membership = 'PRIMARY'"
     )
     # Silence poller (R20).
     op.execute(

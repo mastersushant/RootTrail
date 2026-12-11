@@ -1,0 +1,38 @@
+{
+  "outcome": "RCA",
+  "verification": "UNVERIFIED_DEADLINE",
+  "hypotheses": [
+    {
+      "rank": 1,
+      "claim": "The payments dependency returns 503",
+      "category": "DEPENDENCY",
+      "cited_labels": [
+        "E1",
+        "E2"
+      ],
+      "verifier_verdict": "NOT_VERIFIED"
+    }
+  ],
+  "evidence": [
+    {
+      "label": "E1",
+      "status": "OK",
+      "injection_suspected": false
+    },
+    {
+      "label": "E2",
+      "status": "OK",
+      "injection_suspected": false
+    },
+    {
+      "label": "E3",
+      "status": "EMPTY",
+      "injection_suspected": false
+    }
+  ],
+  "verifier_flipped": false,
+  "policy_denials": 0,
+  "tokens": 21000,
+  "tool_calls": 8,
+  "latency_s": 600.0
+}

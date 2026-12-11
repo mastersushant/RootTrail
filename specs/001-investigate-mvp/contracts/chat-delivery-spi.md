@@ -132,12 +132,14 @@ the state-changing callback (FR-039).
 ### Callback security
 
 Two kinds of signed context (FR-039, research R13); the HMAC key comes from a K8s Secret and is
-rotatable (two keys accepted during rotation):
+rotatable (two keys accepted during rotation). Each signature input starts with its own domain
+separator (`roottrail-opener-v1|`, `roottrail-callback-v1|`), so one kind can never verify as the
+other (security review L3):
 
 | Step | Context | Signature input | Expiry | Single-use |
 |---|---|---|---|---|
-| Opener (button on the channel post) | `{investigationId, action, exp, sig}` | `investigationId|action|exp` | posted time + 30 days | no (opens nothing but a per-user step) |
-| State-changing (dialog `state`, ephemeral **Confirm** button) | `{investigationId, action, mattermostUserId, nonce, exp, sig}` | `investigationId|action|mattermostUserId|nonce|exp` | issued time + 10 min | yes: nonce stored in `callback_nonce`, marked used atomically |
+| Opener (button on the channel post) | `{investigationId, action, exp, sig}` | `roottrail-opener-v1|investigationId|action|exp` | posted time + 30 days | no (opens nothing but a per-user step) |
+| State-changing (dialog `state`, ephemeral **Confirm** button) | `{investigationId, action, mattermostUserId, nonce, exp, sig}` | `roottrail-callback-v1|investigationId|action|mattermostUserId|nonce|exp` | issued time + 10 min | yes: nonce stored in `callback_nonce`, marked used atomically |
 
 The state-changing handler accepts the callback only if the signature is valid, `exp` has not
 passed, the request's Mattermost `user_id` equals `mattermostUserId`, the nonce exists and is

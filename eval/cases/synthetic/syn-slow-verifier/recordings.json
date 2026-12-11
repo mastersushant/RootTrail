@@ -1,0 +1,156 @@
+[
+  {
+    "query": {
+      "capability": "METRICS_RANGE_QUERY",
+      "data_source": "prometheus",
+      "promql": "sum(rate(http_requests_total{namespace=\"demo\",service=\"podinfo\",status=~\"5..\"}[1m]))",
+      "range": {
+        "start": "2026-12-01T09:15:00Z",
+        "end": "2026-12-01T10:15:00Z"
+      },
+      "step": "PT5M"
+    },
+    "result": {
+      "status": "OK",
+      "executed_query": "sum(rate(http_requests_total{namespace=\"demo\",service=\"podinfo\",status=~\"5..\"}[1m]))",
+      "range": {
+        "start": "2026-12-01T09:15:00Z",
+        "end": "2026-12-01T10:15:00Z"
+      },
+      "records": [
+        {
+          "kind": "series",
+          "labels": {
+            "service": "podinfo"
+          },
+          "points": [
+            {
+              "timestamp": "2026-12-01T09:15:00Z",
+              "value": 0.02
+            },
+            {
+              "timestamp": "2026-12-01T09:20:00Z",
+              "value": 0.02
+            },
+            {
+              "timestamp": "2026-12-01T09:25:00Z",
+              "value": 0.02
+            },
+            {
+              "timestamp": "2026-12-01T09:30:00Z",
+              "value": 0.02
+            },
+            {
+              "timestamp": "2026-12-01T09:35:00Z",
+              "value": 0.02
+            },
+            {
+              "timestamp": "2026-12-01T09:40:00Z",
+              "value": 0.02
+            },
+            {
+              "timestamp": "2026-12-01T09:45:00Z",
+              "value": 0.02
+            },
+            {
+              "timestamp": "2026-12-01T09:50:00Z",
+              "value": 0.02
+            },
+            {
+              "timestamp": "2026-12-01T09:55:00Z",
+              "value": 0.02
+            },
+            {
+              "timestamp": "2026-12-01T10:00:00Z",
+              "value": 0.02
+            },
+            {
+              "timestamp": "2026-12-01T10:05:00Z",
+              "value": 0.9
+            },
+            {
+              "timestamp": "2026-12-01T10:10:00Z",
+              "value": 1.0
+            },
+            {
+              "timestamp": "2026-12-01T10:15:00Z",
+              "value": 1.1
+            }
+          ],
+          "truncated": false
+        }
+      ],
+      "next_page_token": null,
+      "source_link": "http://prometheus.local/graph",
+      "metadata": {}
+    },
+    "error": null,
+    "delay": "PT0S"
+  },
+  {
+    "query": {
+      "capability": "LOGS_SEARCH",
+      "data_source": "elasticsearch",
+      "index_pattern": "podinfo-logs-*",
+      "query": "level:error AND service:podinfo",
+      "range": {
+        "start": "2026-12-01T09:15:00Z",
+        "end": "2026-12-01T10:15:00Z"
+      },
+      "size": 100,
+      "fields": []
+    },
+    "result": {
+      "status": "OK",
+      "executed_query": "level:error AND service:podinfo",
+      "range": {
+        "start": "2026-12-01T09:15:00Z",
+        "end": "2026-12-01T10:15:00Z"
+      },
+      "records": [
+        {
+          "kind": "log_line",
+          "timestamp": "2026-12-01T10:11:00Z",
+          "message": "upstream payments returned 503",
+          "index": "podinfo-logs-2026.12.01",
+          "document_id": null,
+          "fields": {
+            "level": "error"
+          },
+          "truncated": false
+        }
+      ],
+      "next_page_token": null,
+      "source_link": "http://kibana.local/discover",
+      "metadata": {}
+    },
+    "error": null,
+    "delay": "PT2S"
+  },
+  {
+    "query": {
+      "capability": "GIT_RECENT_CHANGES",
+      "repo": "demo-repo",
+      "branch": "main",
+      "paths": [],
+      "range": {
+        "start": "2026-11-30T10:15:00Z",
+        "end": "2026-12-01T10:15:00Z"
+      }
+    },
+    "result": {
+      "status": "EMPTY",
+      "executed_query": "git log main",
+      "range": {
+        "start": "2026-11-30T10:15:00Z",
+        "end": "2026-12-01T10:15:00Z"
+      },
+      "records": [],
+      "next_page_token": null,
+      "source_link": "http://git.local/demo-repo/commits",
+      "metadata": {}
+    },
+    "error": null,
+    "delay": "PT0S"
+  }
+]

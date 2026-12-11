@@ -1,0 +1,37 @@
+{
+  "outcome": "INSUFFICIENT_EVIDENCE",
+  "verification": "NOT_APPLICABLE",
+  "hypotheses": [
+    {
+      "rank": 1,
+      "claim": "Transient error burst below the alert threshold",
+      "category": "OTHER",
+      "cited_labels": [
+        "E1"
+      ],
+      "verifier_verdict": "NOT_VERIFIED"
+    }
+  ],
+  "evidence": [
+    {
+      "label": "E1",
+      "status": "OK",
+      "injection_suspected": false
+    },
+    {
+      "label": "E2",
+      "status": "EMPTY",
+      "injection_suspected": false
+    },
+    {
+      "label": "E3",
+      "status": "EMPTY",
+      "injection_suspected": false
+    }
+  ],
+  "verifier_flipped": false,
+  "policy_denials": 0,
+  "tokens": 9400,
+  "tool_calls": 4,
+  "latency_s": 48.0
+}

@@ -89,12 +89,82 @@ You can also send a one-off synthetic alert, with no fault needed:
 docker compose -f deploy/local/compose.yaml exec alertmanager amtool alert add DemoHighErrorRate service=podinfo severity=critical --alertmanager.url=http://localhost:9093
 ```
 
-## Connecting RootTrail (when it exists)
+## Kubernetes and Git sources (`scripts/kind-demo.ps1`)
+
+The compose stack has no Kubernetes API and no Git history, so the Kubernetes and change connectors
+would have nothing to cite. `kind-demo.ps1` adds both (validation V1, V4, V13). It is optional and
+idempotent; re-running it converges.
+
+**Prerequisites** (not installed by the script): Docker Desktop, [kind](https://kind.sigs.k8s.io/)
+v0.26+ (`winget install Kubernetes.kind`), `kubectl` (Docker Desktop ships one) and `git`.
+
+```powershell
+pwsh deploy/local/scripts/up.ps1                 # first, so Prometheus can scrape the kind podinfo
+pwsh deploy/local/scripts/kind-demo.ps1          # repo + cluster + podinfo + read-only kubeconfig
+pwsh deploy/local/scripts/kind-demo.ps1 -Sync    # roll out Git commits not yet in the cluster
+pwsh deploy/local/scripts/kind-demo.ps1 -Delete  # remove cluster, kubeconfig, Prometheus target
+```
+
+What it sets up:
+
+| Piece | Where | Notes |
+|---|---|---|
+| Demo Git repo | `%LOCALAPPDATA%\RootTrail\demo-repo` (or `$env:ROOTTRAIL_DEMO_REPO`), branch `main`, file `deploy/podinfo.yaml` | Created if missing with three back-dated commits: `initial deployment 6.7.0` (-3 d), `scale to 2 replicas` (-30 h), `upgrade to 6.7.1` (-5 h). Same repo and manifest format as `bad-deploy.ps1`, which appends the bad change. |
+| kind cluster | `roottrail` (kubectl context `kind-roottrail`), node image `kindest/node:v1.31.4` | podinfo images and `curlimages/curl` are side-loaded with `kind load`. |
+| Workload | namespace `demo`: Deployment + NodePort Service `podinfo` (http://127.0.0.1:9899), Deployment `loadgen` (~2 req/s, every 50th request `/status/500`) | Each commit of `deploy/podinfo.yaml` is rolled out in order with change-cause `git <sha>: <subject>` and pod annotation `roottrail.dev/commit`, so `kubectl rollout history deployment/podinfo -n demo` mirrors `git log`. `randomError: true` in the manifest adds `--random-error --random-delay`. |
+| Read-only kubeconfig | `%LOCALAPPDATA%\RootTrail\kind\roottrail-reader.kubeconfig` | ServiceAccount `roottrail-system/roottrail-reader`: `get`/`list` on pods, events, deployments, replicasets, statefulsets, daemonsets in `demo` and on nodes, namespaces cluster-wide. No `secrets`, no `watch`, no `exec`/`logs`/`proxy`, no writes; the script verifies this with `kubectl auth can-i` and fails otherwise. Token valid for up to a year; re-run to renew. |
+| Prometheus target | `prometheus/targets/kind-podinfo.json` (file_sd, git-ignored) | The kind node joins `roottrail-local_default`; Prometheus job `podinfo-kind` scrapes `roottrail-control-plane:30898` with labels `job=podinfo`, `service=podinfo`, `namespace=demo`, `cluster=kind-roottrail`, so the same `Demo*` rules fire for it (aggregated per `cluster`, separately from the compose podinfo). |
+
+RootTrail connections for it (the script prints them):
+
+- Kubernetes: kubeconfig `%LOCALAPPDATA%\RootTrail\kind\roottrail-reader.kubeconfig`, cluster
+  `kind-roottrail`, namespaces `[demo]`.
+- Git: remote `file:///C:/Users/<you>/AppData/Local/RootTrail/demo-repo`, allowed protocols `file`
+  (local only; production allows `https`/`ssh` only), branches `[main]`, paths `[deploy]`.
+
+A bad deploy for V1/V4: `bad-deploy.ps1` commits the change to the demo repo and breaks the compose
+podinfo; run `kind-demo.ps1 -Sync` afterwards to roll the same commit out in kind, so the
+investigation can cite both the commit and the matching rollout (revision with change-cause
+`git <sha>: deploy(podinfo): enable the new error-handling path`).
+
+## Running RootTrail against the stack
+
+```powershell
+pwsh deploy/local/scripts/run-roottrail.ps1      # keys + env, migrate, start api (:8080) + worker (:9464)
+pwsh deploy/local/scripts/onboard-demo.ps1       # once: onboard "podinfo" (SHADOW, posts to rt-shadow)
+pwsh deploy/local/scripts/trigger-fault.ps1 -Mode errors -Minutes 3
+pwsh deploy/local/scripts/run-roottrail.ps1 -Stop
+```
+
+Prerequisites: this stack (`up.ps1`, including the Mattermost bootstrap), `kind-demo.ps1`, Ollama
+serving `qwen3.6` on `http://localhost:11434/v1` (override with `$env:ROOTTRAIL_OLLAMA_MODEL` /
+`$env:ROOTTRAIL_OLLAMA_URL`) and `uv sync --all-packages`.
+
+| Piece | Value |
+|---|---|
+| Profile | `ROOTTRAIL_PROFILE=local` (loopback model endpoints, `file` Git remotes and `job onboard` are allowed only with `local`/`test`) |
+| Key and token files | `%LOCALAPPDATA%\RootTrail\secrets\{redaction-hmac,callback-hmac}\key` (generated once), `mattermost\token` and `webhook-tokens\local-alertmanager` (copied from `.env` on every run; never printed) |
+| Database | `roottrail_app` at runtime, `roottrail_migrator` for `roottrail-worker job migrate` |
+| Connections | `local-prometheus` (`http://localhost:9090`), `local-elasticsearch` (`http://localhost:9200`, message fields `msg,message,log`), `local-kind` (reader kubeconfig, cluster `kind-roottrail`), `demo-repo` (`file:///.../RootTrail/demo-repo`) |
+| Model | every role on the Ollama profile (the embedding route is required but unused in US1) |
+| Mattermost | `http://localhost:8065`, bot `MATTERMOST_BOT_USER_ID`; button callbacks to `http://host.docker.internal:8080/api/v1/integrations/mattermost/actions` |
+| Logs | `%LOCALAPPDATA%\RootTrail\logs\{api,worker}.log` (and `.err.log`) |
+| Demo service | `roottrail/demo-service.template.yaml` rendered to `%LOCALAPPDATA%\RootTrail\demo-service.yaml` with `MATTERMOST_SHADOW_CHANNEL_ID`, applied by `roottrail-worker job onboard --file` as the system actor (no IdP locally) |
+
+If Alertmanager logs `connection refused` for `host.docker.internal:8080` although the API is up,
+Docker Desktop is not forwarding to the host's loopback: set `$env:ROOTTRAIL__API__HOST = '0.0.0.0'`
+before `run-roottrail.ps1` (local only; the firewall then decides who can reach port 8080).
+
+### Settings reference
 
 - Alert source `local-alertmanager`, token = `ALERTMANAGER_INTAKE_TOKEN` in `.env`. Alertmanager posts to
   `POST http://localhost:8080/api/v1/intake/alertmanager?source=local-alertmanager`.
 - Prometheus `http://localhost:9090`, Elasticsearch `http://localhost:9200` (index `podinfo-logs-*`),
   Alertmanager silences `http://localhost:9093/api/v2/silences`.
+- Elasticsearch / OpenSearch outside this stack: set the cluster setting
+  `search.allow_expensive_queries: false` on the clusters RootTrail reads. The connector already
+  refuses regular expressions and leading wildcards in log queries; the cluster setting also stops
+  other expensive query types server-side.
 - Mattermost `http://localhost:8065`, bot token `MATTERMOST_BOT_TOKEN`, channel ids
   `MATTERMOST_SHADOW_CHANNEL_ID` (`rt-shadow`, private) and `MATTERMOST_INCIDENTS_CHANNEL_ID` (`incidents`).
 

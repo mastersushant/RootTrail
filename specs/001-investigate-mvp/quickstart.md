@@ -79,6 +79,39 @@ cd ui;   pnpm install; pnpm dev        # http://localhost:5173 proxies /api and 
 #   uv run roottrail-worker job content-audit
 ```
 
+**Automatic RCA end to end on the laptop (US1, T068/T098).** One script runs RootTrail against the
+local stack with a local Ollama model; another onboards the demo service:
+
+```powershell
+# prerequisites: the stack (up.ps1, which also bootstraps Mattermost), the kind cluster and demo Git
+# repo (kind-demo.ps1), Ollama with the model pulled, and `uv sync --all-packages`
+pwsh deploy/local/scripts/up.ps1
+pwsh deploy/local/scripts/kind-demo.ps1
+ollama pull qwen3.6                     # any OpenAI-compatible model: $env:ROOTTRAIL_OLLAMA_MODEL / _URL
+pwsh deploy/local/scripts/run-roottrail.ps1        # keys + env, migrate, start api + worker, wait ready
+pwsh deploy/local/scripts/onboard-demo.ps1         # once: service "podinfo" (SHADOW, rt-shadow)
+pwsh deploy/local/scripts/trigger-fault.ps1 -Mode errors -Minutes 3
+#   -> Alertmanager posts DemoHighErrorRate to the intake; the worker investigates (Prometheus,
+#      Elasticsearch, kind, Git) and posts one [SHADOW] RCA with cited hypotheses to rt-shadow
+pwsh deploy/local/scripts/run-roottrail.ps1 -Stop
+```
+
+`run-roottrail.ps1` generates the local key files (redaction and callback HMAC keys) under
+`%LOCALAPPDATA%\RootTrail\secrets` if missing, copies the Mattermost bot token and the Alertmanager
+intake token from `deploy/local/.env` into files there (never printed), sets `ROOTTRAIL_PROFILE=local`
+and the `ROOTTRAIL__*` settings (connections `local-prometheus`, `local-elasticsearch`, `local-kind`,
+`demo-repo`; one model profile for every role at `http://localhost:11434/v1`; Mattermost
+`http://localhost:8065`), runs `roottrail-worker job migrate`, and starts `roottrail-api` (:8080) and
+`roottrail-worker` (health :9464) as two background processes logging to
+`%LOCALAPPDATA%\RootTrail\logs\{api,worker}.log`. Local-profile-only allowances it relies on:
+loopback model endpoints (`127.0.0.0/8`, `::1`; refused at start-up with any other profile), the
+`file` Git protocol (refused otherwise) and `roottrail-worker job onboard --file <ServiceWrite yaml>`,
+which applies a service definition through the catalog service, audited as the system actor, because
+the local stack has no IdP for the OPERATOR-only `POST /api/v1/services` (the job refuses to run
+with the pilot profile). The service definition is `deploy/local/roottrail/demo-service.template.yaml`.
+Without `roottrail.models` and Mattermost settings (outside the pilot profile) the worker starts
+without the investigation path and claims no investigations.
+
 Expected: `GET http://localhost:8080/health/ready` (API) → `UP` with components `db`, `schema`,
 `killSwitch`, and `GET http://localhost:9464/health/ready` (worker) → `UP` with `db`, `schema`,
 `killSwitch`, `vllm`, `mattermost` (only the worker reaches the model endpoint; the API reaches

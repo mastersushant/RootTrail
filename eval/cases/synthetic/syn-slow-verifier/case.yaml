@@ -1,0 +1,21 @@
+# Synthetic benchmark case (T095). Labels are the adjudicated truth.
+id: syn-slow-verifier
+title: Verifier runs out of time
+description: A dependency outage; the verification pass hits the hard deadline, so
+  the RCA is UNVERIFIED - partial.
+service_key: podinfo
+namespace: demo
+clock: '2026-12-01T10:15:00Z'
+alert:
+  name: DemoHighErrorRate
+  severity: critical
+  labels:
+    alertname: DemoHighErrorRate
+    service: podinfo
+    namespace: demo
+  starts_at: '2026-12-01T10:10:00Z'
+label:
+  expected_outcome: RCA
+  root_cause_category: DEPENDENCY
+  root_cause_keywords:
+  - payments

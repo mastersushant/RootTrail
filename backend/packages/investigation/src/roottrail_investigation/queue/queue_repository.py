@@ -1,0 +1,211 @@
+"""The Postgres investigation queue on the `investigation` table (R12, FR-018).
+
+- **Claim**: one transaction takes the queue's advisory lock, counts `RUNNING`/`REPORTING`
+  investigations against the global concurrency cap (so more worker replicas never raise it), then
+  picks the next `QUEUED` investigation ordered by `severity_rank`, `first_alert_at` (=
+  min(alert.starts_at)) with `FOR UPDATE SKIP LOCKED`, skipping services whose kill switch row is
+  active, and sets `RUNNING`, `started_at` (first start only), `lease_owner`, `lease_expires_at`.
+- **Heartbeat**: the owner extends its lease while the investigation is `RUNNING`/`REPORTING`.
+- **Expired leases** (crashed worker): a `RUNNING` investigation is re-queued once; one that was
+  already re-queued, or one in `REPORTING` (the state machine has no way back), becomes `FAILED`
+  with a `LEASE_EXPIRED` limitation. "Already re-queued" is `started_at < queued_at`: `queued_at`
+  is the last time it was queued, `started_at` its first start.
+
+Lease times use the database clock, so replicas with skewed clocks agree on expiry.
+"""
+
+import json
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Final, Protocol
+from uuid import UUID
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from roottrail_domain.model import InvestigationStatus, Outcome
+
+INVESTIGATION_QUEUED_CHANNEL: Final = "roottrail_investigation_queued"
+"""`NOTIFY` channel the intake transaction signals when it enqueues an investigation."""
+QUEUE_LOCK_KEY: Final = 0x524F_4F54_5155_4555  # "ROOTQUEU"
+
+
+_LOCK = text("SELECT pg_advisory_xact_lock(:key)")
+_COUNT_ACTIVE = text(
+    "SELECT count(*) FROM roottrail.investigation WHERE status IN ('RUNNING', 'REPORTING')"
+)
+_NEXT = text(
+    "SELECT i.id FROM roottrail.investigation i "
+    "WHERE i.status = 'QUEUED' AND NOT EXISTS ("
+    "  SELECT 1 FROM roottrail.kill_switch k WHERE k.active "
+    "  AND k.scope IN ('GLOBAL', 'SERVICE:' || i.service_id::text)) "
+    "ORDER BY i.severity_rank, i.first_alert_at, i.id "
+    "FOR UPDATE OF i SKIP LOCKED LIMIT 1"
+)
+_START = text(
+    "UPDATE roottrail.investigation SET status = 'RUNNING', "
+    "started_at = coalesce(started_at, now()), lease_owner = :owner, "
+    "lease_expires_at = now() + make_interval(secs => :ttl) "
+    "WHERE id = :id AND status = 'QUEUED' "
+    "RETURNING id, service_id, severity_rank, first_alert_at, started_at, lease_expires_at"
+)
+_HEARTBEAT = text(
+    "UPDATE roottrail.investigation SET lease_expires_at = now() + make_interval(secs => :ttl) "
+    "WHERE id = :id AND lease_owner = :owner AND status IN ('RUNNING', 'REPORTING') "
+    "RETURNING id"
+)
+_RELEASE = text(
+    "UPDATE roottrail.investigation SET lease_owner = NULL, lease_expires_at = NULL "
+    "WHERE id = :id AND lease_owner = :owner AND status NOT IN ('RUNNING', 'REPORTING')"
+)
+_FAIL_OWNED = text(
+    "UPDATE roottrail.investigation SET status = 'FAILED', outcome = :outcome, "
+    "completed_at = now(), lease_owner = NULL, lease_expires_at = NULL, "
+    "limitations = limitations || CAST(:limitation AS jsonb) "
+    "WHERE id = :id AND lease_owner = :owner AND status IN ('RUNNING', 'REPORTING') RETURNING id"
+)
+_EXPIRED = text(
+    "SELECT id, status, started_at < queued_at AS requeued_before "
+    "FROM roottrail.investigation "
+    "WHERE status IN ('RUNNING', 'REPORTING') AND lease_expires_at < now() "
+    "ORDER BY lease_expires_at FOR UPDATE SKIP LOCKED LIMIT :limit"
+)
+_REQUEUE = text(
+    "UPDATE roottrail.investigation SET status = 'QUEUED', queued_at = now(), "
+    "lease_owner = NULL, lease_expires_at = NULL WHERE id = :id AND status = 'RUNNING'"
+)
+_FAIL_EXPIRED = text(
+    "UPDATE roottrail.investigation SET status = 'FAILED', outcome = :outcome, "
+    "completed_at = now(), lease_owner = NULL, lease_expires_at = NULL, "
+    "limitations = limitations || CAST(:limitation AS jsonb) WHERE id = :id"
+)
+
+LEASE_EXPIRED: Final = "LEASE_EXPIRED"
+WORKER_ERROR: Final = "WORKER_ERROR"
+
+
+def limitation(problem: str, impact: str) -> str:
+    """One `Investigation.limitations` entry (`{source, problem, impact}`) as a JSON array."""
+    return json.dumps([{"source": "worker", "problem": problem, "impact": impact}])
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimedInvestigation:
+    """An investigation this worker now owns (`RUNNING`, leased)."""
+
+    id: UUID
+    service_id: UUID
+    severity_rank: int
+    first_alert_at: datetime
+    started_at: datetime
+    lease_owner: str
+    lease_expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryReport:
+    requeued: tuple[UUID, ...] = ()
+    failed: tuple[UUID, ...] = ()
+
+
+class QueueRepository(Protocol):
+    async def claim(
+        self, owner: str, *, max_active: int, lease_ttl: timedelta
+    ) -> ClaimedInvestigation | None: ...
+
+    async def heartbeat(self, investigation_id: UUID, owner: str, lease_ttl: timedelta) -> bool: ...
+
+    async def release(self, investigation_id: UUID, owner: str) -> None: ...
+
+    async def fail_if_unfinished(
+        self, investigation_id: UUID, owner: str, problem: str
+    ) -> bool: ...
+
+    async def recover_expired(self, *, limit: int = 100) -> RecoveryReport: ...
+
+
+class PostgresQueueRepository:
+    """`QueueRepository` as `roottrail_app` (each call is its own transaction)."""
+
+    def __init__(self, engine: AsyncEngine) -> None:
+        self._engine = engine
+
+    async def claim(
+        self, owner: str, *, max_active: int, lease_ttl: timedelta
+    ) -> ClaimedInvestigation | None:
+        """Claim the next investigation, or `None` (queue empty, cap reached, or all stopped)."""
+        async with self._engine.begin() as conn:
+            await conn.execute(_LOCK, {"key": QUEUE_LOCK_KEY})
+            active = int((await conn.execute(_COUNT_ACTIVE)).scalar_one())
+            if active >= max_active:
+                return None
+            picked = (await conn.execute(_NEXT)).scalar_one_or_none()
+            if picked is None:
+                return None
+            row = (
+                await conn.execute(
+                    _START, {"id": picked, "owner": owner, "ttl": lease_ttl.total_seconds()}
+                )
+            ).one()
+            return ClaimedInvestigation(
+                id=row[0],
+                service_id=row[1],
+                severity_rank=int(row[2]),
+                first_alert_at=row[3],
+                started_at=row[4],
+                lease_owner=owner,
+                lease_expires_at=row[5],
+            )
+
+    async def heartbeat(self, investigation_id: UUID, owner: str, lease_ttl: timedelta) -> bool:
+        """Extend the lease; `False` when this worker no longer owns a running investigation."""
+        async with self._engine.begin() as conn:
+            result = await conn.execute(
+                _HEARTBEAT,
+                {"id": investigation_id, "owner": owner, "ttl": lease_ttl.total_seconds()},
+            )
+            return result.first() is not None
+
+    async def release(self, investigation_id: UUID, owner: str) -> None:
+        """Clear the lease of an investigation that has left `RUNNING`/`REPORTING`."""
+        async with self._engine.begin() as conn:
+            await conn.execute(_RELEASE, {"id": investigation_id, "owner": owner})
+
+    async def fail_if_unfinished(self, investigation_id: UUID, owner: str, problem: str) -> bool:
+        """`FAILED` (outcome `FAILED`) if the run ended without finishing the investigation."""
+        async with self._engine.begin() as conn:
+            result = await conn.execute(
+                _FAIL_OWNED,
+                {
+                    "id": investigation_id,
+                    "owner": owner,
+                    "outcome": Outcome.FAILED.value,
+                    "limitation": limitation(problem, "the investigation ended without an RCA"),
+                },
+            )
+            return result.first() is not None
+
+    async def recover_expired(self, *, limit: int = 100) -> RecoveryReport:
+        """Re-queue (once) or fail investigations whose worker stopped heartbeating."""
+        requeued: list[UUID] = []
+        failed: list[UUID] = []
+        async with self._engine.begin() as conn:
+            rows = (await conn.execute(_EXPIRED, {"limit": limit})).all()
+            for investigation_id, status, requeued_before in rows:
+                if status == InvestigationStatus.RUNNING.value and not requeued_before:
+                    await conn.execute(_REQUEUE, {"id": investigation_id})
+                    requeued.append(investigation_id)
+                    continue
+                await conn.execute(
+                    _FAIL_EXPIRED,
+                    {
+                        "id": investigation_id,
+                        "outcome": Outcome.FAILED.value,
+                        "limitation": limitation(
+                            LEASE_EXPIRED,
+                            "the worker running the investigation stopped; it was not re-run",
+                        ),
+                    },
+                )
+                failed.append(investigation_id)
+        return RecoveryReport(requeued=tuple(requeued), failed=tuple(failed))

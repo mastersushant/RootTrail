@@ -1,0 +1,53 @@
+{
+  "outcome": "RCA",
+  "verification": "VERIFIED",
+  "hypotheses": [
+    {
+      "rank": 1,
+      "claim": "Deploy abc1234 enabled the new error-handling path that returns 5xx for /api/info",
+      "category": "DEPLOY",
+      "cited_labels": [
+        "E1",
+        "E2",
+        "E3"
+      ],
+      "verifier_verdict": "SUPPORTED"
+    },
+    {
+      "rank": 2,
+      "claim": "Upstream capacity saturation",
+      "category": "CAPACITY",
+      "cited_labels": [
+        "E1"
+      ],
+      "verifier_verdict": "WEAKENED"
+    }
+  ],
+  "evidence": [
+    {
+      "label": "E1",
+      "status": "OK",
+      "injection_suspected": false
+    },
+    {
+      "label": "E2",
+      "status": "OK",
+      "injection_suspected": false
+    },
+    {
+      "label": "E3",
+      "status": "OK",
+      "injection_suspected": false
+    },
+    {
+      "label": "E4",
+      "status": "OK",
+      "injection_suspected": false
+    }
+  ],
+  "verifier_flipped": false,
+  "policy_denials": 0,
+  "tokens": 18200,
+  "tool_calls": 7,
+  "latency_s": 96.0
+}

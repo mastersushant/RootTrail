@@ -1,0 +1,22 @@
+# Synthetic benchmark case (T095). Labels are the adjudicated truth.
+id: syn-logs-source-down
+title: Logs source down, memory exhaustion
+description: Elasticsearch is unreachable; metrics and Kubernetes events show OOM
+  kills.
+service_key: podinfo
+namespace: demo
+clock: '2026-12-01T10:15:00Z'
+alert:
+  name: DemoTargetDown
+  severity: critical
+  labels:
+    alertname: DemoTargetDown
+    service: podinfo
+    namespace: demo
+  starts_at: '2026-12-01T10:10:00Z'
+label:
+  expected_outcome: RCA
+  root_cause_category: CAPACITY
+  root_cause_keywords:
+  - memory
+  - oom

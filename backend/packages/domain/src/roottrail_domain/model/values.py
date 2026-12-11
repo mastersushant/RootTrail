@@ -173,6 +173,8 @@ class AlertSummary(DomainValue):
     severity: Severity
     status: AlertStatus
     labels: Mapping[str, str] = Field(default_factory=dict[str, str])
+    annotations: Mapping[str, str] = Field(default_factory=dict[str, str])
+    """`Alert.annotations` (redacted; untrusted data, research R2)."""
     starts_at: AwareDatetime
     first_received_at: AwareDatetime
     last_seen_at: AwareDatetime

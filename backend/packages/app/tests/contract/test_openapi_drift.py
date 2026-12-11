@@ -36,8 +36,6 @@ DOC_KEYS: Final = frozenset({"title", "description", "examples", "example", "$co
 
 # Contract operations implemented by later tasks (tasks.md). Remove an entry when its route lands.
 PENDING: Final[Mapping[tuple[str, str], str]] = {
-    ("post", "/api/v1/intake/alertmanager"): "T078",
-    ("post", "/api/v1/intake/grafana"): "T078",
     ("get", "/api/v1/investigations"): "T125",
     ("get", "/api/v1/investigations/{id}"): "T125",
     ("get", "/api/v1/investigations/{id}/trace"): "T125",
@@ -45,14 +43,9 @@ PENDING: Final[Mapping[tuple[str, str], str]] = {
     ("get", "/api/v1/investigations/{id}/grades"): "T139",
     ("post", "/api/v1/investigations/{id}/grades"): "T139",
     ("post", "/api/v1/investigations/{id}/acknowledge"): "T115",
-    ("post", "/api/v1/investigations/{id}/delivery/retry"): "T093",
     ("get", "/api/v1/alerts"): "T107",
     ("get", "/api/v1/queue"): "T161",
     ("get", "/api/v1/kpis"): "T144",
-    ("get", "/api/v1/services"): "T074",
-    ("post", "/api/v1/services"): "T074",
-    ("get", "/api/v1/services/{key}"): "T074",
-    ("put", "/api/v1/services/{key}"): "T074",
     ("put", "/api/v1/services/{key}/posting-mode"): "T150",
     ("get", "/api/v1/services/{key}/assist-gate"): "T150a",
     ("post", "/api/v1/services/{key}/assist-gate/waiver-approvals"): "T150b",

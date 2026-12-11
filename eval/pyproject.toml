@@ -11,6 +11,8 @@ dependencies = [
   # Data dependency only: the packaged Alembic revisions for the release-gate scratch database,
   # read through importlib.resources (T175d). No roottrail_app code is imported (import-linter).
   "roottrail-app",
+  "jsonschema>=4.23",
+  "pyyaml>=6.0.2",
 ]
 
 [project.scripts]

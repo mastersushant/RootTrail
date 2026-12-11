@@ -24,6 +24,7 @@ from roottrail_safety.trace.models import AuditEventDraft, AuditPayload
 
 __all__ = [
     "SYSTEM_ACTOR",
+    "AlertSourceRateLimitedAudit",
     "AuditEvents",
     "CallbackRejectReason",
     "CallbackRejectedAudit",
@@ -187,6 +188,15 @@ class WebhookAuthRejectedAudit(AuditPayload):
     source_instance: _Short | None = None
     reason: WebhookAuthRejectReason
     caller_address: Annotated[str, Field(max_length=64)]
+
+
+class AlertSourceRateLimitedAudit(AuditPayload):
+    """Alerts of one notification recorded as ``RATE_LIMITED`` (security review M3)."""
+
+    source_instance: _Short
+    limit_per_hour: int
+    rate_limited_alerts: int
+    services: tuple[uuid.UUID, ...] = ()
 
 
 class MemoryPromotionAudit(AuditPayload):
@@ -444,6 +454,16 @@ class AuditEvents:
             target_type="endpoint",
             target_id=rejected.endpoint,
             after=rejected,
+        )
+
+    @staticmethod
+    def alert_source_rate_limited(limited: AlertSourceRateLimitedAudit) -> AuditEventDraft:
+        return AuditEventDraft(
+            action=AuditAction.ALERT_SOURCE_RATE_LIMITED,
+            actor=limited.source_instance,
+            target_type="alert_source",
+            target_id=limited.source_instance,
+            after=limited,
         )
 
     @staticmethod

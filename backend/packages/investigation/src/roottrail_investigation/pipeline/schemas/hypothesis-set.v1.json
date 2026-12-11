@@ -1,0 +1,105 @@
+{
+  "$defs": {
+    "HypothesisOut": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/RootCauseCategory"
+        },
+        "citations": {
+          "items": {
+            "pattern": "^E[0-9]+$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Citations",
+          "type": "array"
+        },
+        "claim": {
+          "maxLength": 400,
+          "title": "Claim",
+          "type": "string"
+        },
+        "confidence": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "fromMemoryEntry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frommemoryentry"
+        },
+        "mechanism": {
+          "maxLength": 1200,
+          "title": "Mechanism",
+          "type": "string"
+        },
+        "nextSteps": {
+          "items": {
+            "maxLength": 300,
+            "type": "string"
+          },
+          "maxItems": 5,
+          "title": "Nextsteps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "claim",
+        "mechanism",
+        "category",
+        "citations",
+        "confidence",
+        "nextSteps"
+      ],
+      "title": "HypothesisOut",
+      "type": "object"
+    },
+    "RootCauseCategory": {
+      "description": "`Hypothesis.category`, same enum as the import's `rootCauseCategory`.",
+      "enum": [
+        "DEPLOY",
+        "CONFIG",
+        "CAPACITY",
+        "DEPENDENCY",
+        "INFRASTRUCTURE",
+        "DATA",
+        "CODE",
+        "OTHER"
+      ],
+      "title": "RootCauseCategory",
+      "type": "string"
+    }
+  },
+  "$id": "roottrail/hypothesis-set/v1",
+  "additionalProperties": false,
+  "properties": {
+    "hypotheses": {
+      "items": {
+        "$ref": "#/$defs/HypothesisOut"
+      },
+      "maxItems": 5,
+      "title": "Hypotheses",
+      "type": "array"
+    },
+    "insufficientEvidence": {
+      "default": null,
+      "title": "Insufficientevidence",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "hypotheses"
+  ],
+  "title": "HypothesisSet",
+  "type": "object"
+}

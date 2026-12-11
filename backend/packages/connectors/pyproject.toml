@@ -8,7 +8,8 @@ dependencies = [
   "httpx>=0.28",
   "elasticsearch>=8.17,<9",
   "opensearch-py>=2.8",
-  "kubernetes>=31",
+  "kubernetes>=37,<38",
+  "aiohttp>=3.14,<4",
 ]
 
 [build-system]

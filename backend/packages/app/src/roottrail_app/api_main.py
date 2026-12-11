@@ -9,6 +9,7 @@ tool calls are handed to the worker through the worker-call queue (T052a).
 
 import contextlib
 import os
+import sys
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 
@@ -18,9 +19,10 @@ from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.sqlalchemy import (  # pyright: ignore[reportMissingTypeStubs]
     SQLAlchemyInstrumentor,
 )
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
-from roottrail_app.api import auth, me
+from roottrail_app.api import auth, delivery, intake, me, services
+from roottrail_app.api.intake import IntakeEndpoints
 from roottrail_app.api.openapi import install_openapi
 from roottrail_app.api.problems import install_problem_handlers
 from roottrail_app.config import Profile, Settings
@@ -32,6 +34,7 @@ from roottrail_app.observability.health import (
     database_check,
     health_router,
 )
+from roottrail_app.observability.logging import configure_logging
 from roottrail_app.observability.telemetry import (
     Telemetry,
     configure_telemetry,
@@ -51,6 +54,7 @@ from roottrail_app.workercall.client import WorkerCallClient
 from roottrail_app.workercall.listener import NotificationListener
 from roottrail_app.workercall.tables import WORKER_CALL_DONE_CHANNEL
 from roottrail_domain.ports import RoleOnlyServiceAccessPolicy
+from roottrail_investigation.catalog import ServiceCatalogService
 
 API_TITLE = "RootTrail Investigate API"
 API_VERSION = "1.0.0"
@@ -67,6 +71,9 @@ class ApiResources:
     schema: SchemaCheck | None = None
     listener: NotificationListener | None = None
     worker_calls: WorkerCallClient | None = None
+    service_catalog: ServiceCatalogService | None = None
+    intake: IntakeEndpoints | None = None
+    redelivery: delivery.RedeliveryEndpoint | None = None
 
     async def aclose(self) -> None:
         if self.listener is not None:
@@ -123,6 +130,8 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
     health.add("db", CheckKind.READINESS, database_check(engine))
     health.add("schema", CheckKind.READINESS, schema.at_head)
     listener = NotificationListener(libpq_conninfo(db_url), [WORKER_CALL_DONE_CHANNEL])
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    redactor = intake.api_redactor(settings)  # None only in local/test without a key and sources
     return ApiResources(
         security=security,
         health=health,
@@ -130,6 +139,11 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
         schema=schema,
         listener=listener,
         worker_calls=WorkerCallClient(engine, settings.worker_call, listener=listener),
+        service_catalog=(
+            services.build_service_catalog(settings, sessions, redactor) if redactor else None
+        ),
+        intake=intake.build_intake_endpoints(settings, sessions, redactor) if redactor else None,
+        redelivery=delivery.build_redelivery(engine),
     )
 
 
@@ -164,6 +178,9 @@ def create_app(
         if active is not None:
             app.state.security = active.security
             app.state.worker_calls = active.worker_calls
+            app.state.service_catalog = active.service_catalog
+            app.state.intake = active.intake
+            app.state.redelivery = active.redelivery
             if active.listener is not None:
                 active.listener.start()
         try:
@@ -183,11 +200,17 @@ def create_app(
     if resources is not None:
         app.state.security = resources.security
         app.state.worker_calls = resources.worker_calls
+        app.state.service_catalog = resources.service_catalog
+        app.state.intake = resources.intake
+        app.state.redelivery = resources.redelivery
     install_problem_handlers(app)
     install_openapi(app)
     app.include_router(health_router(health))
     app.include_router(auth.router)
     app.include_router(me.router)
+    app.include_router(services.router)
+    app.include_router(intake.router)
+    app.include_router(delivery.router)
     if telemetry is not None:
         metrics_route(app, telemetry.registry)
         FastAPIInstrumentor.instrument_app(
@@ -200,6 +223,7 @@ def create_app(
 
 
 def main() -> None:
+    configure_logging()
     settings = Settings()  # pyright: ignore[reportCallIssue] - fields come from the environment
     telemetry = configure_telemetry(
         os.environ.get("OTEL_SERVICE_NAME", SERVICE_NAME), settings.observability
@@ -212,6 +236,9 @@ def main() -> None:
             port=settings.api.port,
             proxy_headers=True,
             server_header=False,
+            log_config=None,  # keep the redacting JSON logging of configure_logging (T008)
+            # psycopg's async mode cannot use the Windows default ProactorEventLoop (local runs)
+            loop="asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto",
         )
     finally:
         telemetry.shutdown()

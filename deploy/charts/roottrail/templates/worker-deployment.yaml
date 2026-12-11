@@ -3,11 +3,13 @@ roottrail-worker (T056; plan P15, P18): investigations from the Postgres queue, 
 from the worker_call queue and all scheduled work. No Ingress; only the headless metrics Service
 roottrail-worker-metrics (port 9464) for the ServiceMonitor. The only workload that uses the
 read-only ServiceAccount roottrail-reader (rbac.yaml) and mounts the connector Secrets, the vLLM
-API keys and the roottrail_retention DB Secret; also the Mattermost bot token (delivery) and the
-redaction HMAC key.
+API keys and the roottrail_retention DB Secret; also the Mattermost bot token (delivery), the
+callback HMAC key (signing the opener buttons of the posts it creates, FR-039) and the redaction
+HMAC key.
 */ -}}
 {{- $secrets := list
   (list "redaction-hmac" .Values.secrets.redactionHmac)
+  (list "callback-hmac" .Values.secrets.callbackHmac)
   (list "mattermost" .Values.secrets.mattermost)
   (list "vllm" .Values.secrets.vllm) }}
 {{- range .Values.secrets.connectors }}

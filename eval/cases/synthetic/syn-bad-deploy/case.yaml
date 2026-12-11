@@ -1,0 +1,22 @@
+# Synthetic benchmark case (T095). Labels are the adjudicated truth.
+id: syn-bad-deploy
+title: Bad deploy raises the 5xx rate
+description: A commit enabling a new error-handling path is rolled out at 10:02; podinfo
+  answers 30% 5xx from 10:03.
+service_key: podinfo
+namespace: demo
+clock: '2026-12-01T10:15:00Z'
+alert:
+  name: DemoHighErrorRate
+  severity: critical
+  labels:
+    alertname: DemoHighErrorRate
+    service: podinfo
+    namespace: demo
+  starts_at: '2026-12-01T10:10:00Z'
+label:
+  expected_outcome: RCA
+  root_cause_category: DEPLOY
+  root_cause_keywords:
+  - abc1234
+  - error-handling

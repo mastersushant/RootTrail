@@ -3,6 +3,13 @@
 Hosts given as IP literals are checked directly. Host names (the platform vLLM Service names) are
 resolved once at startup and every resolved address must be inside an allowed network; a name that
 does not resolve is rejected (fail closed). The egress NetworkPolicy is the second guard.
+
+Loopback equivalents: an IPv4-mapped address (``::ffff:a.b.c.d``) is checked as its IPv4 address,
+and the unspecified addresses (``0.0.0.0/8``, ``::``) reach the local host just like ``127.0.0.0/8``
+and ``::1``. Such an address is accepted only when an allowed network is itself a loopback network
+(inside ``127.0.0.0/8`` or ``::1/128``); a broad range that merely covers loopback (``0.0.0.0/0``)
+does not grant it. Whether loopback may be configured at all is the deployment profile's decision
+(``roottrail_app.config.model_settings`` refuses it outside local/test).
 """
 
 import ipaddress
@@ -22,6 +29,62 @@ DEFAULT_ALLOWED_CIDRS: tuple[str, ...] = (
     "fd00::/8",
 )
 """RFC 1918 private ranges and IPv6 unique-local addresses (in-cluster and private networks)."""
+
+
+LOOPBACK_NETWORKS: tuple[IPNetwork, ...] = (
+    ipaddress.IPv4Network("127.0.0.0/8"),
+    ipaddress.IPv6Network("::1/128"),
+)
+"""The canonical loopback networks; an allowed network inside one of these grants loopback."""
+
+LOOPBACK_EQUIVALENT_NETWORKS: tuple[IPNetwork, ...] = (
+    *LOOPBACK_NETWORKS,
+    ipaddress.IPv4Network("0.0.0.0/8"),
+    ipaddress.IPv6Network("::/128"),
+    ipaddress.IPv6Network("::ffff:127.0.0.0/104"),
+    ipaddress.IPv6Network("::ffff:0.0.0.0/104"),
+)
+"""Every network that reaches the local host: loopback, unspecified and their IPv4-mapped forms."""
+
+
+def canonical_address(address: IPAddress) -> IPAddress:
+    """``address`` with an IPv4-mapped IPv6 address replaced by its IPv4 address."""
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
+
+
+def is_loopback_equivalent(address: IPAddress) -> bool:
+    """True for loopback and unspecified addresses, including their IPv4-mapped forms."""
+    canonical = canonical_address(address)
+    return (
+        canonical.is_loopback
+        or canonical.is_unspecified
+        or any(canonical in network for network in LOOPBACK_EQUIVALENT_NETWORKS)
+    )
+
+
+def overlaps_loopback(network: IPNetwork) -> bool:
+    """True when ``network`` contains any loopback or unspecified (or IPv4-mapped) address."""
+    for candidate in LOOPBACK_EQUIVALENT_NETWORKS:
+        if isinstance(network, ipaddress.IPv4Network) and isinstance(
+            candidate, ipaddress.IPv4Network
+        ):
+            if network.overlaps(candidate):
+                return True
+        elif (
+            isinstance(network, ipaddress.IPv6Network)
+            and isinstance(candidate, ipaddress.IPv6Network)
+            and network.overlaps(candidate)
+        ):
+            return True
+    return False
+
+
+def _is_loopback_network(network: IPNetwork) -> bool:
+    if isinstance(network, ipaddress.IPv4Network):
+        return network.subnet_of(ipaddress.IPv4Network("127.0.0.0/8"))
+    return network.subnet_of(ipaddress.IPv6Network("::1/128"))
 
 
 class DisallowedModelEndpointError(ValueError):
@@ -46,6 +109,7 @@ class AllowedCidrValidator:
         if not networks:
             raise DisallowedModelEndpointError("no allowed CIDRs configured for model endpoints")
         self._networks = tuple(networks)
+        self._allows_loopback = any(_is_loopback_network(n) for n in networks)
         self._resolver = resolver
 
     @property
@@ -70,7 +134,15 @@ class AllowedCidrValidator:
         host = parts.hostname
         if not host:
             raise DisallowedModelEndpointError(f"model profile {name!r}: base URL has no host")
-        for address in self._addresses(name, host):
+        for resolved in self._addresses(name, host):
+            address = canonical_address(resolved)
+            if is_loopback_equivalent(address):
+                if not self._allows_loopback:
+                    raise DisallowedModelEndpointError(
+                        f"model profile {name!r}: host {host!r} resolves to {resolved}, a loopback"
+                        " or unspecified address, and no loopback network is allowed"
+                    )
+                continue
             if not any(address in network for network in self._networks):
                 raise DisallowedModelEndpointError(
                     f"model profile {name!r}: host {host!r} resolves to {address}, "

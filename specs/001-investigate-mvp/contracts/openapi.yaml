@@ -201,13 +201,15 @@ paths:
       responses:
         '202': { description: Queued }
         '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
 
   /api/v1/alerts:
     get:
       tags: [investigations]
       summary: Alerts including not-investigated ones (FR-003, US7-2, edge cases)
       parameters:
-        - { name: disposition, in: query, schema: { type: string, enum: [INVESTIGATED, NOT_ONBOARDED, STOPPED, CAPPED] } }
+        - { name: disposition, in: query, schema: { type: string, enum: [INVESTIGATED, NOT_ONBOARDED, STOPPED, CAPPED, RATE_LIMITED] } }
         - { name: from, in: query, schema: { type: string, format: date-time } }
         - { name: to, in: query, schema: { type: string, format: date-time } }
         - { name: cursor, in: query, schema: { type: string } }
@@ -287,6 +289,12 @@ paths:
     put:
       tags: [services]
       summary: Update service configuration - OPERATOR, audited (If-Match = version)
+      description: |
+        Interim rule until group scoping (T108, security review H1): routing rules, data sources
+        (connection, scope, link template), the shadow/incident channels and the owning groups (they
+        grant access) may be changed only by the platform-operator group; another OPERATOR changing any of them gets 403 (problem type
+        `restricted-change`, extension `fields` naming them) and nothing is stored. A routing rule
+        whose matchers all match everything (only wildcard `=~`, `!=` or `!~`) is a 422.
       parameters:
         - { $ref: '#/components/parameters/ServiceKey' }
         - { name: If-Match, in: header, required: true, schema: { type: string } }
@@ -297,6 +305,7 @@ paths:
         '200':
           content: { application/json: { schema: { $ref: '#/components/schemas/Service' } } }
           description: OK
+        '403': { $ref: '#/components/responses/Problem' }
         '412': { $ref: '#/components/responses/Problem' }
   /api/v1/services/{key}/posting-mode:
     put:
@@ -677,7 +686,7 @@ components:
                   type: object
                   properties:
                     alertId: { type: string, format: uuid }
-                    disposition: { type: string, enum: [INVESTIGATED, NOT_ONBOARDED, STOPPED, CAPPED, DEDUPLICATED] }
+                    disposition: { type: string, enum: [INVESTIGATED, NOT_ONBOARDED, STOPPED, CAPPED, RATE_LIMITED, DEDUPLICATED] }
                     investigationId: { type: [string, 'null'], format: uuid }
   schemas:
     Problem:
@@ -849,7 +858,7 @@ components:
         endsAt: { type: [string, 'null'], format: date-time }
         notificationCount: { type: integer }
         membership: { type: string, enum: [PRIMARY, CORRELATED, LATE] }
-        disposition: { type: string, enum: [INVESTIGATED, NOT_ONBOARDED, STOPPED, CAPPED], description: 'CAPPED = recorded and correlated but not investigated: service hourly investigation cap reached (FR-041)' }
+        disposition: { type: string, enum: [INVESTIGATED, NOT_ONBOARDED, STOPPED, CAPPED, RATE_LIMITED], description: 'CAPPED = recorded and correlated but not investigated: service hourly investigation cap reached (FR-041). RATE_LIMITED = the alert source reached its cap on new investigations per rolling hour (interim flood guard), recorded without investigation' }
         investigationId: { type: [string, 'null'], format: uuid }
         sourceUrl: { type: string, format: uri }
         acknowledgedAt: { type: [string, 'null'], format: date-time, description: 'First human acknowledgement of this alert (FR-036)' }
@@ -968,7 +977,7 @@ components:
           items:
             type: object
             properties:
-              priority: { type: integer }
+              priority: { type: integer, minimum: 0, maximum: 10000, description: 'first match by ascending priority wins; values below 100 are reserved for the platform-operator group (security review H1)' }
               sourceType: { type: [string, 'null'], enum: [ALERTMANAGER, GRAFANA, null] }
               matchers:
                 type: array
@@ -1161,7 +1170,7 @@ components:
             mattermostUserId: { type: string, description: 'State-changing step only: the user the callback is bound to' }
             nonce: { type: string, description: 'State-changing step only: single-use, 128-bit random' }
             exp: { type: integer, description: epoch seconds }
-            sig: { type: string, description: 'base64url HMAC-SHA256 over investigationId|action|exp (opener) or investigationId|action|mattermostUserId|nonce|exp (state-changing)' }
+            sig: { type: string, description: 'base64url HMAC-SHA256 over roottrail-opener-v1|investigationId|action|exp (opener) or roottrail-callback-v1|investigationId|action|mattermostUserId|nonce|exp (state-changing)' }
     MattermostActionResponse:
       type: object
       properties:

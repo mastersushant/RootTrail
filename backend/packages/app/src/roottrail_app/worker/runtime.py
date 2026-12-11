@@ -9,12 +9,21 @@ clients exist) and `/metrics` on the internal listener (port 9464, T051).
 The worker-call executor (T052a) claims `/mcp` tool calls in its own slots; the `MCP_TOOL_CALL`
 handler (the MCP tool executor over the decorated `ConnectorRegistry`, T181a with T052 wiring) is
 registered through `handlers`. Until then no kind is claimed and such calls time out.
+
+Investigations (T094): the investigation path is built by
+`roottrail_app.wiring.investigation_wiring`; the queue loop (`InvestigationWorker`, woken by the
+intake's `NOTIFY` on `INVESTIGATION_QUEUED_CHANNEL`) runs `InvestigationRuntime.run_claimed`, the
+kill-switch listener keeps the switch state current (the worker claims nothing until its first
+read; readiness check `kill_switch`), and the scheduler ticks `DeliveryService.retry_due`. Without
+`roottrail.models` or Mattermost settings (outside the pilot profile) the worker runs without the
+investigation path.
 """
 
 import asyncio
+import logging
 import os
 import socket
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from opentelemetry.instrumentation.sqlalchemy import (  # pyright: ignore[reportMissingTypeStubs]
@@ -29,13 +38,45 @@ from roottrail_app.db.urls import libpq_conninfo
 from roottrail_app.observability.health import CheckKind, HealthRegistry, database_check
 from roottrail_app.observability.telemetry import Telemetry
 from roottrail_app.observability.worker_http import serve_worker_http
-from roottrail_app.worker.scheduler import SCHEDULED_TASKS, SchedulerHeartbeat, run_scheduler
+from roottrail_app.wiring.investigation_wiring import (
+    DELIVERY_RETRY_INTERVAL,
+    InvestigationRuntime,
+    build_investigation_runtime,
+    investigations_configured,
+)
+from roottrail_app.worker.investigation_runner import (
+    INVESTIGATION_QUEUED_CHANNEL,
+    build_investigation_worker,
+)
+from roottrail_app.worker.scheduler import (
+    SCHEDULED_TASKS,
+    ScheduledTask,
+    SchedulerHeartbeat,
+    run_scheduler,
+)
 from roottrail_app.workercall.executor import WorkerCallExecutor, WorkerCallHandler
 from roottrail_app.workercall.listener import NotificationListener
 from roottrail_app.workercall.sanitizer import RedactingResultSanitizer
 from roottrail_app.workercall.tables import WORKER_CALL_CHANNEL, WORKER_CALL_DONE_CHANNEL
 from roottrail_domain.model import WorkerCallKind
+from roottrail_investigation.queue import InvestigationWorker
 from roottrail_safety.redaction import HmacPseudonymiser, PipelineRedactor
+
+_log = logging.getLogger(__name__)
+
+InvestigationFactory = Callable[[Settings, AsyncEngine], InvestigationRuntime]
+"""Builds the investigation path (tests inject one with fixture connectors and fakes)."""
+
+
+def default_investigation_factory(
+    settings: Settings, engine: AsyncEngine
+) -> InvestigationRuntime | None:
+    if not investigations_configured(settings):
+        _log.warning(
+            "investigations disabled: roottrail.models and roottrail.mattermost are not configured"
+        )
+        return None
+    return build_investigation_runtime(settings, engine)
 
 
 def replica_id() -> str:
@@ -53,6 +94,8 @@ class WorkerRuntime:
     listener: NotificationListener
     executor: WorkerCallExecutor
     telemetry: Telemetry | None
+    investigations: InvestigationRuntime | None = None
+    investigation_worker: InvestigationWorker | None = None
 
     @classmethod
     def build(
@@ -61,6 +104,7 @@ class WorkerRuntime:
         *,
         telemetry: Telemetry | None = None,
         handlers: Mapping[WorkerCallKind, WorkerCallHandler] | None = None,
+        investigation_factory: InvestigationFactory | None = None,
     ) -> "WorkerRuntime":
         db_url = settings.db.require_url()
         engine = create_async_engine(
@@ -88,7 +132,8 @@ class WorkerRuntime:
         health.add("db", CheckKind.READINESS, database_check(engine))
         health.add("schema", CheckKind.READINESS, schema.at_head)
         listener = NotificationListener(
-            libpq_conninfo(db_url), [WORKER_CALL_CHANNEL, WORKER_CALL_DONE_CHANNEL]
+            libpq_conninfo(db_url),
+            [WORKER_CALL_CHANNEL, WORKER_CALL_DONE_CHANNEL, INVESTIGATION_QUEUED_CHANNEL],
         )
         redactor = PipelineRedactor(
             HmacPseudonymiser(settings.redaction.load_hmac_key().get_secret_value())
@@ -101,6 +146,27 @@ class WorkerRuntime:
             replica_id=replica_id(),
             listener=listener,
         )
+        investigations = (
+            investigation_factory(settings, engine)
+            if investigation_factory is not None
+            else default_investigation_factory(settings, engine)
+        )
+        investigation_worker = None
+        if investigations is not None:
+            state = investigations.kill_switch_state
+
+            async def kill_switch_confirmed() -> bool:
+                return state.confirmed
+
+            health.add("kill_switch", CheckKind.READINESS, kill_switch_confirmed)
+            investigation_worker = build_investigation_worker(
+                engine,
+                investigations.run_claimed,
+                owner=replica_id(),
+                settings=settings.investigation,
+                is_blocked=investigations.kill_switch.is_blocked,
+                listener=listener,
+            )
         return cls(
             settings=settings,
             engine=engine,
@@ -110,7 +176,19 @@ class WorkerRuntime:
             listener=listener,
             executor=executor,
             telemetry=telemetry,
+            investigations=investigations,
+            investigation_worker=investigation_worker,
         )
+
+    def scheduled_tasks(self) -> tuple[ScheduledTask, ...]:
+        tasks = list(SCHEDULED_TASKS)
+        if self.investigations is not None:
+            tasks.append(
+                ScheduledTask(
+                    "delivery-retry", DELIVERY_RETRY_INTERVAL, self.investigations.retry_deliveries
+                )
+            )
+        return tuple(tasks)
 
     async def run(self, stop: asyncio.Event) -> None:
         """Run until `stop` is set (refuses to start on a schema mismatch)."""
@@ -119,9 +197,17 @@ class WorkerRuntime:
             self.listener.start()
             async with asyncio.TaskGroup() as group:
                 group.create_task(
-                    run_scheduler(SCHEDULED_TASKS, stop, self.heartbeat), name="scheduler"
+                    run_scheduler(self.scheduled_tasks(), stop, self.heartbeat), name="scheduler"
                 )
                 group.create_task(self.executor.run(stop), name="worker-call-executor")
+                if self.investigations is not None and self.investigation_worker is not None:
+                    group.create_task(
+                        self.investigations.run_kill_switch_listener(stop),
+                        name="kill-switch-listener",
+                    )
+                    group.create_task(
+                        self.investigation_worker.run(stop), name="investigation-worker"
+                    )
                 registry = (
                     self.telemetry.registry if self.telemetry is not None else CollectorRegistry()
                 )
@@ -131,4 +217,6 @@ class WorkerRuntime:
                 )
         finally:
             await self.listener.stop()
+            if self.investigations is not None:
+                await self.investigations.aclose()
             await self.engine.dispose()

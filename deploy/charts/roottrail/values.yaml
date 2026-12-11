@@ -60,6 +60,7 @@ secrets:
   # roottrail-api only
   oidcClient: roottrail-oidc
   webhookTokens: roottrail-webhook-tokens
+  # roottrail-api (verifies callbacks) and roottrail-worker (signs the opener buttons it posts)
   callbackHmac: roottrail-callback-hmac
   # roottrail-api and roottrail-worker
   redactionHmac: roottrail-redaction-hmac

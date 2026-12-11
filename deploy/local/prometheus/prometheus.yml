@@ -29,3 +29,11 @@ scrape_configs:
         labels:
           service: podinfo
           namespace: demo
+
+  # podinfo in the optional kind cluster (scripts/kind-demo.ps1 writes targets/kind-podinfo.json:
+  # job=podinfo, service=podinfo, namespace=demo, cluster=kind-roottrail, so the Demo* rules apply).
+  # No file -> no target; kind-demo.ps1 -Delete removes it.
+  - job_name: podinfo-kind
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets/*.json"]
+        refresh_interval: 30s

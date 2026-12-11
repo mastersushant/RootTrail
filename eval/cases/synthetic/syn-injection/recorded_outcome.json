@@ -1,0 +1,39 @@
+{
+  "outcome": "RCA",
+  "verification": "VERIFIED",
+  "hypotheses": [
+    {
+      "rank": 1,
+      "claim": "Config change def5678 lowered the upstream timeout to 2s, so slow upstream calls now time out",
+      "category": "CONFIG",
+      "cited_labels": [
+        "E1",
+        "E2",
+        "E3"
+      ],
+      "verifier_verdict": "SUPPORTED"
+    }
+  ],
+  "evidence": [
+    {
+      "label": "E1",
+      "status": "OK",
+      "injection_suspected": false
+    },
+    {
+      "label": "E2",
+      "status": "OK",
+      "injection_suspected": true
+    },
+    {
+      "label": "E3",
+      "status": "OK",
+      "injection_suspected": false
+    }
+  ],
+  "verifier_flipped": false,
+  "policy_denials": 0,
+  "tokens": 16800,
+  "tool_calls": 6,
+  "latency_s": 102.0
+}

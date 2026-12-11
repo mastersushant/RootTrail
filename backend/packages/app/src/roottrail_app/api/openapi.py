@@ -59,7 +59,10 @@ def build_openapi(app: FastAPI) -> dict[str, Any]:
         for operation in cast("dict[str, Any]", path_item).values():
             if isinstance(operation, dict):
                 responses = cast("dict[str, Any]", operation).get("responses", {})
-                cast("dict[str, Any]", responses).pop("422", None)
+                automatic = cast("dict[str, Any]", responses).get("422")
+                # Only FastAPI's own 422 (HTTPValidationError); a declared problem 422 stays.
+                if automatic is not None and "HTTPValidationError" in str(automatic):
+                    cast("dict[str, Any]", responses).pop("422")
     components: dict[str, Any] = document.setdefault("components", {})
     schemas: dict[str, Any] = components.setdefault("schemas", {})
     for name in _VALIDATION_SCHEMAS:

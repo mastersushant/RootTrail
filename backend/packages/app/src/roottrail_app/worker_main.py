@@ -14,10 +14,16 @@ from collections.abc import Mapping, Sequence
 
 from roottrail_app.config import Settings
 from roottrail_app.jobs import JOBS, Job
+from roottrail_app.observability.logging import configure_logging
 from roottrail_app.observability.telemetry import configure_telemetry, install_global_telemetry
 from roottrail_app.worker.runtime import WorkerRuntime
 
 SERVICE_NAME = "roottrail-worker"
+
+
+def event_loop_factory() -> type[asyncio.AbstractEventLoop] | None:
+    """psycopg's async mode cannot use the Windows default `ProactorEventLoop` (local runs)."""
+    return asyncio.SelectorEventLoop if sys.platform == "win32" else None
 
 
 def build_parser(jobs: Mapping[str, Job]) -> argparse.ArgumentParser:
@@ -72,11 +78,12 @@ def run_job(job: Job, settings: Settings, args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser(JOBS).parse_args(argv)
+    configure_logging()
     settings = Settings()  # pyright: ignore[reportCallIssue] - fields come from the environment
     if args.command == "job":
         return run_job(JOBS[args.job], settings, args)
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(run_worker(settings))
+        asyncio.run(run_worker(settings), loop_factory=event_loop_factory())
     return 0
 
 

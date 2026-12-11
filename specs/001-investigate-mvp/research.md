@@ -237,7 +237,9 @@ writing them ourselves.
   source_fingerprint)`. Alertmanager and Grafana unified alerting both send a per-alert `fingerprint`
   in their webhook payloads; when it is missing, the fallback is a SHA-256 of the sorted label set
   excluding volatile labels (configurable; default excludes `pod`, `instance`, `container_id`,
-  `__*`). A re-fire with the same `alert_key` while its investigation is queued, running or
+  `__*`). A payload fingerprint is used only if it matches `^[0-9a-f]{1,64}$` (security review
+  L1: it is untrusted input to the dedup key and is stored); anything else is replaced by the
+  computed fallback in both normalisers. A re-fire with the same `alert_key` while its investigation is queued, running or
   reporting, or ended less than the correlation window ago (data-model `Alert.alert_key` canonical
   rule), updates the existing `alert` row (`last_seen_at`, `notification_count`, status)
   and attaches nothing new (FR-004, US5-1).
@@ -267,6 +269,16 @@ writing them ourselves.
   `CALLBACK_REJECTED`), de-duplicated to one per source
   address and reason per minute so a flood cannot grow the audit table; 429s are only counted in
   metrics. The NetworkPolicy additionally limits ingress to `roottrail-api` to the Ingress controller.
+- **Interim per-source flood guard (security review M3, lead decision 2026-12-10; until the
+  per-service cap T111 and the source rate limit/allow-list T118 land)**: under a per-source
+  advisory lock in the intake transaction, the investigations opened by the source's alerts
+  (`PRIMARY` members) in the last rolling hour are counted; a new alert that would open one beyond
+  `roottrail.alert-sources.<name>.max_new_investigations_per_hour` (default 30; 100 in the `local`
+  and `test` profiles) is recorded with `intake_disposition=RATE_LIMITED`, its service and no
+  investigation, and one `ALERT_SOURCE_RATE_LIMITED` audit event per notification records the
+  count. Optional `roottrail.alert-sources.<name>.services` (service keys; empty = all, the local
+  default) limits which services the source's alerts may be routed to; **pilot deployments should
+  set it** so a leaked webhook token cannot start investigations of unrelated services.
 - **Per-service hourly cap (FR-041)**: inside the same advisory-locked grouping transaction, opening
   a *new* group (investigation) checks `count(investigations started for the service in the last
   60 min) < service.max_investigations_per_hour` (default 20, accepted by the product owner on
@@ -619,14 +631,19 @@ implementation, `MattermostChatDelivery` (`roottrail_delivery.mattermost`, over 
   (`PUT /api/v4/posts/{id}/patch`).
 - **Callbacks, anti-replay (FR-039, product owner 2026-12-09)**: Mattermost does not sign
   interactive-message requests, so RootTrail signs its own context. The buttons on the channel post
-  are *openers* only and change nothing: their context `{investigationId, action, exp, sig}` is
+  are *openers* only and change nothing: their context `{investigationId, action, exp, sig}`
+  (`sig` = unpadded base64url `HMAC-SHA256(key, "roottrail-opener-v1|" +
+  investigationId|action|exp)`; security review L3: the domain separator keeps an opener signature
+  from ever verifying as any other message signed with the callback key, so T113's verifier must
+  prefix the same `roottrail-opener-v1|` when checking openers and use its own separator, e.g.
+  `roottrail-callback-v1|`, for the second step below) is
   verified, the clicking Mattermost `user_id` is resolved to an SSO identity (`GET
   /api/v4/users/{id}` → username/email) and checked against the service's owning groups (R14), and
   RootTrail then issues a **user-bound, single-use** second step: the grade dialog (whose `state`
   carries the context) or, for **Acknowledge**/**Useful**/**Not useful**, an ephemeral confirmation
   post with one **Confirm** button. That step's context is
   `{investigationId, action, mattermostUserId, nonce, exp, sig}` with
-  `sig = HMAC-SHA256(key, investigationId|action|mattermostUserId|nonce|exp)`; the nonce is stored
+  `sig = HMAC-SHA256(key, "roottrail-callback-v1|" + investigationId|action|mattermostUserId|nonce|exp)`; the nonce is stored
   in `callback_nonce` (data-model). The state-changing handler verifies the signature and expiry
   (10 min for the second step), that the request's `user_id` equals `mattermostUserId`, and
   atomically marks the nonce used; any failure → 401/409, nothing recorded, and a
@@ -676,6 +693,16 @@ implementation, `MattermostChatDelivery` (`roottrail_delivery.mattermost`, over 
   fault injection: 403/404/429/5xx/timeouts); one optional Mattermost testcontainers-python smoke
   test (`mattermost/mattermost-team-edition:10.5.1`, marker `mattermost_smoke`, not part of CI
   `check`) posts a real message and opens a dialog against the real server API version.
+- **One renderer for the chat post** (2026-12-10, T094): the Mattermost post is rendered only by
+  `roottrail_delivery` (`message_layout`) from a channel-agnostic `RcaMessage`. The worker's
+  `RcaMessageSource` (`roottrail_app.persistence.delivery_store.SqlRcaMessageSource`) builds that
+  message from the stored `rca_report.rendered_json` of the version being delivered: alerts, the
+  top three non-refuted hypotheses by rank (score = calibrated confidence, evidence labels = their
+  `SUPPORTS` citations), the cited evidence items' kind, tool and source link, manual next steps,
+  limitations, verification status and the investigation URL. The pipeline's `rca_renderer` keeps
+  producing `rendered_markdown` / `rendered_json` for storage and the web UI only; its markdown is
+  never posted. So a re-delivery, an amendment and the first post render identically from stored
+  data, and the chat layout can change without touching the pipeline.
 
 **Rationale**: Uses only self-hosted Mattermost APIs; dialog is the supported way to collect free
 text from a button press.
@@ -704,7 +731,27 @@ caller's service set) and by an authorisation dependency on single-object endpoi
 for other services so their existence is not disclosed. `AUDITOR` (security reviewers) reads all
 services, traces, KPIs and audit events and has no change rights (not even grading). Global actions
 (global kill switch, imports, creating a service) need `OPERATOR` and membership of the configured
-`roottrail.security.platform-operator-group`. Mattermost callbacks apply the same check to the
+`roottrail.security.platform-operator-group`.
+
+**Interim restricted service fields (lead decision 2026-12-10, security review H1; in force until
+T108 group scoping, and kept afterwards unless the product owner decides otherwise)**: until the
+owning-group filter exists every `OPERATOR` may configure every service, so the fields that decide
+which alerts a service claims, which data it may read and where its posts go are reserved to the
+platform-operator group on both `POST` and `PUT /api/v1/services`: routing rules, data sources
+(`connectionRef`, `scope`: namespace, index patterns, repository, selectors; `linkTemplate`) and
+`shadowChannel`/`incidentChannel`, and `owningGroups` (they grant access; lead decision
+2026-12-10). Another `OPERATOR` may change the other fields only; a request
+that sets or changes a restricted field (data sources, routing rules and owning groups compared in any order) is
+refused with 403, problem type `restricted-change` and a `fields` extension, and nothing is stored
+(`ServiceCatalogService.restricted_changes`, `RestrictedChangeError`). Routing priorities are
+bounded to 0-10000 (first match by ascending priority wins); priorities below 100 win over every
+team's rules and are reserved for the platform group (only it may change rules at all for now).
+A rule whose matchers all match everything (every matcher a `!=`/`!~`, a `=` with an empty value,
+or a `=~` whose expression matches a set of arbitrary probe values such as `.*` or `.+`) is
+rejected as a 422 for everybody. The `roottrail-worker job onboard` runs with the deployer's
+(platform) authority.
+
+Mattermost callbacks apply the same check to the
 resolved SSO identity; MCP calls apply it to the token's groups. BFF endpoints (product owner,
 2026-12-10, plan P17; no Spring-era defaults): `GET /auth/login` starts the Authorization Code +
 PKCE flow (optional `returnTo`, same-origin paths only), `GET /auth/callback` is the registered OIDC
@@ -776,7 +823,7 @@ Secret files (`/var/run/secrets/roottrail/<purpose>/<key>`; the Secret name is s
 |---|---|---|---|
 | `oidc` | `roottrail-oidc` | `client-secret` | api |
 | `webhook-tokens` | `roottrail-webhook-tokens` | one key per alert source name (bearer token) | api |
-| `callback-hmac` | `roottrail-callback-hmac` | `key` (Mattermost callback HMAC key) | api |
+| `callback-hmac` | `roottrail-callback-hmac` | `key` (Mattermost callback HMAC key; the worker signs the opener buttons of the posts it creates, FR-039) | api, worker |
 | `redaction-hmac` | `roottrail-redaction-hmac` | `key` (redaction pseudonymisation HMAC key) | api, worker |
 | `mattermost` | `roottrail-mattermost` | `token` (bot token; in the API only for the three callback follow-ups, P18) | api, worker |
 | `vllm` | `roottrail-vllm` | one key per model profile name (API key) | worker |

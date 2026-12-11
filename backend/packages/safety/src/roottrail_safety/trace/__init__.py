@@ -1,12 +1,14 @@
 """Append-only, hash-chained investigation trace and audit log (research R10, FR-025, FR-035).
 
-Only this sub-package writes ``trace_step`` and ``audit_event`` (research R21 rule 4); audit
+Only this sub-package writes ``trace_step``, ``evidence_item`` and ``audit_event`` (research R21
+rule 4); audit
 events are built only through the typed builders in ``audit_events``.
 """
 
 from roottrail_safety.trace.audit_event_store import AUDIT_CHAIN_LOCK_KEY, AuditEventStore
 from roottrail_safety.trace.audit_events import (
     SYSTEM_ACTOR,
+    AlertSourceRateLimitedAudit,
     AuditEvents,
     CallbackRejectedAudit,
     CallbackRejectReason,
@@ -33,6 +35,7 @@ from roottrail_safety.trace.audit_events import (
 from roottrail_safety.trace.chain_building import DEFAULT_MAX_CONTENT_BYTES
 from roottrail_safety.trace.chain_verifier import ChainProblem, ChainReport, ChainVerifier
 from roottrail_safety.trace.context import current_phase, phase_scope
+from roottrail_safety.trace.evidence_item_store import EvidenceItemRow, EvidenceItemStore
 from roottrail_safety.trace.hash_chain import GENESIS_HASH, canonical_json, chain_hash
 from roottrail_safety.trace.models import (
     AuditEvent,
@@ -56,6 +59,7 @@ __all__ = [
     "DEFAULT_MAX_CONTENT_BYTES",
     "GENESIS_HASH",
     "SYSTEM_ACTOR",
+    "AlertSourceRateLimitedAudit",
     "AuditEvent",
     "AuditEventDraft",
     "AuditEventStore",
@@ -68,6 +72,8 @@ __all__ = [
     "ChainVerifier",
     "ContentScrubber",
     "DataSourceAudit",
+    "EvidenceItemRow",
+    "EvidenceItemStore",
     "ExternalCallAudit",
     "GateFigures",
     "GradeAudit",

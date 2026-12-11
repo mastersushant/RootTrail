@@ -1,0 +1,175 @@
+[
+  {
+    "query": {
+      "capability": "METRICS_RANGE_QUERY",
+      "data_source": "prometheus",
+      "promql": "max(container_memory_working_set_bytes{namespace=\"demo\",pod=~\"podinfo-.*\"})",
+      "range": {
+        "start": "2026-12-01T09:15:00Z",
+        "end": "2026-12-01T10:15:00Z"
+      },
+      "step": "PT5M"
+    },
+    "result": {
+      "status": "OK",
+      "executed_query": "max(container_memory_working_set_bytes{namespace=\"demo\",pod=~\"podinfo-.*\"})",
+      "range": {
+        "start": "2026-12-01T09:15:00Z",
+        "end": "2026-12-01T10:15:00Z"
+      },
+      "records": [
+        {
+          "kind": "series",
+          "labels": {
+            "pod": "podinfo-7d9f"
+          },
+          "points": [
+            {
+              "timestamp": "2026-12-01T09:15:00Z",
+              "value": 100000000.0
+            },
+            {
+              "timestamp": "2026-12-01T09:20:00Z",
+              "value": 110000000.0
+            },
+            {
+              "timestamp": "2026-12-01T09:25:00Z",
+              "value": 120000000.0
+            },
+            {
+              "timestamp": "2026-12-01T09:30:00Z",
+              "value": 125000000.0
+            },
+            {
+              "timestamp": "2026-12-01T09:35:00Z",
+              "value": 127000000.0
+            },
+            {
+              "timestamp": "2026-12-01T09:40:00Z",
+              "value": 128000000.0
+            },
+            {
+              "timestamp": "2026-12-01T09:45:00Z",
+              "value": 128000000.0
+            },
+            {
+              "timestamp": "2026-12-01T09:50:00Z",
+              "value": 10000000.0
+            },
+            {
+              "timestamp": "2026-12-01T09:55:00Z",
+              "value": 110000000.0
+            },
+            {
+              "timestamp": "2026-12-01T10:00:00Z",
+              "value": 128000000.0
+            },
+            {
+              "timestamp": "2026-12-01T10:05:00Z",
+              "value": 128000000.0
+            },
+            {
+              "timestamp": "2026-12-01T10:10:00Z",
+              "value": 10000000.0
+            },
+            {
+              "timestamp": "2026-12-01T10:15:00Z",
+              "value": 120000000.0
+            }
+          ],
+          "truncated": false
+        }
+      ],
+      "next_page_token": null,
+      "source_link": "http://prometheus.local/graph",
+      "metadata": {}
+    },
+    "error": null,
+    "delay": "PT0S"
+  },
+  {
+    "query": {
+      "capability": "LOGS_SEARCH",
+      "data_source": "elasticsearch",
+      "index_pattern": "podinfo-logs-*",
+      "query": "level:error AND service:podinfo",
+      "range": {
+        "start": "2026-12-01T09:15:00Z",
+        "end": "2026-12-01T10:15:00Z"
+      },
+      "size": 100,
+      "fields": []
+    },
+    "result": null,
+    "error": {
+      "kind": "SOURCE_UNAVAILABLE",
+      "message": "recorded source failure"
+    },
+    "delay": "PT0S"
+  },
+  {
+    "query": {
+      "capability": "K8S_EVENTS",
+      "cluster": "local",
+      "namespace": "demo",
+      "involved_object": "podinfo",
+      "range": {
+        "start": "2026-12-01T09:15:00Z",
+        "end": "2026-12-01T10:15:00Z"
+      }
+    },
+    "result": {
+      "status": "OK",
+      "executed_query": "events demo/podinfo",
+      "range": {
+        "start": "2026-12-01T09:15:00Z",
+        "end": "2026-12-01T10:15:00Z"
+      },
+      "records": [
+        {
+          "kind": "k8s_event",
+          "namespace": "demo",
+          "type": "Warning",
+          "reason": "OOMKilling",
+          "message": "Container podinfo exceeded its memory limit (128Mi)",
+          "involved_object": "pod/podinfo-7d9f",
+          "count": 3,
+          "first_timestamp": null,
+          "last_timestamp": null,
+          "truncated": false
+        }
+      ],
+      "next_page_token": null,
+      "source_link": "http://k8s.local/demo/events",
+      "metadata": {}
+    },
+    "error": null,
+    "delay": "PT0S"
+  },
+  {
+    "query": {
+      "capability": "GIT_RECENT_CHANGES",
+      "repo": "demo-repo",
+      "branch": "main",
+      "paths": [],
+      "range": {
+        "start": "2026-11-30T10:15:00Z",
+        "end": "2026-12-01T10:15:00Z"
+      }
+    },
+    "result": {
+      "status": "EMPTY",
+      "executed_query": "git log main",
+      "range": {
+        "start": "2026-11-30T10:15:00Z",
+        "end": "2026-12-01T10:15:00Z"
+      },
+      "records": [],
+      "next_page_token": null,
+      "source_link": "http://git.local/demo-repo/commits",
+      "metadata": {}
+    },
+    "error": null,
+    "delay": "PT0S"
+  }
+]

@@ -1,15 +1,16 @@
 # RootTrail local dev stack - alert rules for the demo workload (podinfo).
 # Tuned to fire within ~1-2 minutes of a fault injected by scripts/trigger-fault.ps1:
-# 10 s scrape/eval, 1 m rate window, 30 s "for".
+# 10 s scrape/eval, 1 m rate window, 30 s "for". Aggregated per `cluster` too, so the compose
+# podinfo (no cluster label) and the kind podinfo (cluster=kind-roottrail, kind-demo.ps1) alert separately.
 groups:
   - name: demo-workload
     rules:
       - alert: DemoHighErrorRate
         expr: |
           (
-            sum by (job, service, namespace) (rate(http_requests_total{job="podinfo", status=~"5.."}[1m]))
+            sum by (job, service, namespace, cluster) (rate(http_requests_total{job="podinfo", status=~"5.."}[1m]))
           /
-            sum by (job, service, namespace) (rate(http_requests_total{job="podinfo"}[1m]))
+            sum by (job, service, namespace, cluster) (rate(http_requests_total{job="podinfo"}[1m]))
           ) > 0.10
         for: 30s
         labels:
@@ -22,7 +23,7 @@ groups:
       - alert: DemoHighLatency
         expr: |
           histogram_quantile(0.95,
-            sum by (le, job, service, namespace) (rate(http_request_duration_seconds_bucket{job="podinfo"}[1m]))
+            sum by (le, job, service, namespace, cluster) (rate(http_request_duration_seconds_bucket{job="podinfo"}[1m]))
           ) > 1
         for: 30s
         labels:

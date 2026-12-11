@@ -1,6 +1,7 @@
 """One-shot commands run as `roottrail-worker job <name>`.
 
-`migrate` (Helm migration Job) and `content-audit` (content-audit CronJob), and for dev, test and
+`migrate` (Helm migration Job), `onboard` (local/test only: onboard a service from a file) and
+`content-audit` (content-audit CronJob), and for dev, test and
 operator use `retention`, `kpi-snapshot` and `assist-waiver-expiry`, register a `Job` in `JOBS` in
 the tasks that implement them (T025, T186a, ...).
 """
@@ -9,7 +10,8 @@ from collections.abc import Mapping
 
 from roottrail_app.jobs.base import Job
 from roottrail_app.jobs.migrate import MIGRATE_JOB
+from roottrail_app.jobs.onboard import ONBOARD_JOB
 
 __all__ = ["JOBS", "Job"]
 
-JOBS: Mapping[str, Job] = {job.name: job for job in (MIGRATE_JOB,)}
+JOBS: Mapping[str, Job] = {job.name: job for job in (MIGRATE_JOB, ONBOARD_JOB)}

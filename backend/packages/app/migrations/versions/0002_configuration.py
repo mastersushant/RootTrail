@@ -93,7 +93,7 @@ def upgrade() -> None:
         CREATE TABLE roottrail.alert_routing_rule (
             id uuid PRIMARY KEY,
             service_id uuid NOT NULL REFERENCES roottrail.service (id) ON DELETE CASCADE,
-            priority integer NOT NULL,
+            priority integer NOT NULL CHECK (priority BETWEEN 0 AND 10000),
             source_type text CHECK (source_type IN ('ALERTMANAGER', 'GRAFANA')),
             matchers jsonb NOT NULL CHECK (jsonb_typeof(matchers) = 'array'),
             created_at timestamptz NOT NULL DEFAULT now()

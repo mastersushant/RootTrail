@@ -1,0 +1,48 @@
+# The demo service "podinfo" (contracts/openapi.yaml ServiceWrite), onboarded by
+# deploy/local/scripts/onboard-demo.ps1 through `roottrail-worker job onboard` (local profile only).
+# ${SHADOW_CHANNEL_ID} and ${GIT_REMOTE} are filled in by the script from deploy/local/.env and the
+# demo repo path. Connection names match deploy/local/scripts/_roottrail.ps1.
+key: podinfo
+displayName: podinfo (local demo)
+postingMode: SHADOW
+shadowChannel: ${SHADOW_CHANNEL_ID}
+dataSources:
+  - kind: METRICS
+    connectorType: prometheus
+    connectionRef: local-prometheus
+    scope:
+      required_matchers:
+        - {label: service, op: "=", value: podinfo}
+  - kind: LOGS
+    connectorType: elasticsearch
+    connectionRef: local-elasticsearch
+    scope:
+      index_patterns: ["podinfo-logs-*"]
+  - kind: KUBERNETES
+    connectorType: kubernetes
+    connectionRef: local-kind
+    scope:
+      cluster: kind-roottrail
+      namespaces: [demo]
+  - kind: GIT
+    connectorType: git
+    connectionRef: demo-repo
+    scope:
+      repo: ${GIT_REMOTE}
+      branches: [main]
+      paths: [deploy]
+routingRules:
+  - priority: 10
+    matchers:
+      - {label: service, op: "=", value: podinfo}
+      - {label: alertname, op: "=~", value: "Demo.*"}
+budget:
+  # A local model is slow: the maximum wall clock (900 s) and generous tokens.
+  wallClockSeconds: 900
+  maxTokens: 120000
+  maxToolCalls: 20
+  maxRounds: 3
+lookbackTelemetryMinutes: 60
+lookbackChangesHours: 72
+owningGroups: [roottrail-operators]
+enabled: true

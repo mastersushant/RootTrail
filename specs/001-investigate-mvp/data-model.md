@@ -103,9 +103,12 @@ Validation: at least one `METRICS` and one `LOGS` source to set `enabled`; `scop
 
 ### AlertRoutingRule (mutable, kept)
 
-`id`, `service_id`, `priority` (int), `source_type` (`ALERTMANAGER`,`GRAFANA`, nullable = any),
-`matchers` (jsonb list of `{label, op: = | != | =~ | !~, value}`). First match by priority wins
-(FR-003).
+`id`, `service_id`, `priority` (int 0-10000; < 100 reserved for the platform-operator group),
+`source_type` (`ALERTMANAGER`,`GRAFANA`, nullable = any), `matchers` (jsonb list of `{label, op: =
+| != | =~ | !~, value}`; at least one matcher must narrow the match: a rule that matches every
+alert is rejected). First match by ascending priority wins (FR-003). Rules are set or changed only
+by the platform-operator group (interim until T108, research R14), as are data sources, channels
+and `owning_groups`.
 
 ### KillSwitch (mutable, kept)
 
@@ -218,7 +221,7 @@ COMPLETED | HALTED | FAILED ──(365 d)──► PURGED (tombstone: ids, servi
 `NOT_INVESTIGATED` reasons (`Investigation.not_investigated_reason`): `STOPPED` (kill switch active, or its state
 unconfirmed so the worker fails closed, at intake; FR-038), `CAPPED` (service's hourly investigation
 cap reached, FR-041). An alert for a service that is not onboarded is recorded with
-`intake_disposition=NOT_ONBOARDED` and no investigation (FR-003); it is listed by `GET /alerts`. `INVALID_PAYLOAD`, failed authentication, rate-limited and non-allow-listed
+`intake_disposition=NOT_ONBOARDED` and no investigation (FR-003); it is listed by `GET /alerts`. An alert over its source's flood-guard cap is recorded as `RATE_LIMITED` with its service and no investigation (interim, security review M3). `INVALID_PAYLOAD`, failed authentication, rate-limited and non-allow-listed
 calls are not investigations (rejected at intake; failed authentication and non-allow-listed calls
 are audited as `WEBHOOK_AUTH_REJECTED`).
 
@@ -246,7 +249,7 @@ an activated kill switch: → `HALTED` (reason `KILL_SWITCH_UNCONFIRMED`).
 | notification_count | int | dedup counter: number of webhook notifications received for this `alert_key` (1 on insert, +1 per re-fire/repeat notification; a re-fire updates this row, never inserts a new one, R4) |
 | source_url | text | generatorURL / Grafana panel link |
 | membership | enum `PRIMARY`,`CORRELATED`,`LATE` | |
-| intake_disposition | enum `INVESTIGATED`,`NOT_ONBOARDED`,`STOPPED`,`CAPPED` | `CAPPED` = recorded and correlated, not investigated, because the service's `max_investigations_per_hour` was reached (FR-041); shown as "not investigated (capped)" |
+| intake_disposition | enum `INVESTIGATED`,`NOT_ONBOARDED`,`STOPPED`,`CAPPED`,`RATE_LIMITED` | `CAPPED` = recorded and correlated, not investigated, because the service's `max_investigations_per_hour` was reached (FR-041); shown as "not investigated (capped)". `RATE_LIMITED` = interim per-source flood guard (security review M3, until T111/T118): the alert's source reached `roottrail.alert-sources.<name>.max_new_investigations_per_hour` (default 30, local 100) new investigations in the rolling hour, so the alert is recorded with its `service_id`, no investigation and no membership, and audited (`ALERT_SOURCE_RATE_LIMITED`); alerts joining a group opened in the same notification are not limited |
 | silenced_at / silence_ref | timestamptz / text | earliest Alertmanager silence covering this alert: `max(silence.startsAt, starts_at)`; `silence_ref` = `<source_instance>:<silenceId>` |
 | acknowledged_at | timestamptz | first human acknowledgement (FR-036) = `least(silenced_at, investigation.human_action_at)`; only ever moves earlier |
 | ack_source | enum `ALERTMANAGER_SILENCE`,`MATTERMOST_ACKNOWLEDGE`,`ROOTTRAIL_ACTION`, null | source of `acknowledged_at` |
@@ -488,7 +491,7 @@ published). Result: `run_id`, `case_id`, `top1_match`, `top3_match`, `outcome`, 
 (`SERVICE_CREATED`, `SERVICE_UPDATED`, `POSTING_MODE_CHANGED`, `POSTING_MODE_CHANGE_REFUSED`, `KILL_SWITCH_ACTIVATED`,
 `KILL_SWITCH_RELEASED`, `IMPORT_RUN`, `RETENTION_PURGE`, `EXTERNAL_CALL`, `EXTERNAL_CALL_BLOCKED`,
 `GRADE_RECORDED`, `GRADE_CHANGED`, `CALLBACK_REJECTED`, `WEBHOOK_AUTH_REJECTED`,
-`MEMORY_PROMOTION_DECIDED`, `ASSIST_GATE_WAIVER_APPROVED`, `ASSIST_GATE_WAIVER_EXPIRED`, `ASSIST_GATE_WAIVER_CANCELLED`, `LOGIN`), `target_type`/`target_id`,
+`ALERT_SOURCE_RATE_LIMITED`, `MEMORY_PROMOTION_DECIDED`, `ASSIST_GATE_WAIVER_APPROVED`, `ASSIST_GATE_WAIVER_EXPIRED`, `ASSIST_GATE_WAIVER_CANCELLED`, `LOGIN`), `target_type`/`target_id`,
 `before`/`after` (jsonb, redacted), `investigation_id` (nullable; may point to a purged tombstone),
 `classification` (`READ`,`WRITE`,`BLOCKED`) for external calls (US7-3, SC-005), `approved` (bool,
 for `WRITE`: true only for the approved chat-message action type of FR-006: a channel configured
@@ -514,6 +517,7 @@ for the service, or a direct message to the investigation's resolver (grade remi
 | External call refused by the read-only guard or policy (connector-spi C7) | `EXTERNAL_CALL_BLOCKED` (`BLOCKED`) |
 | Mattermost callback rejected: invalid or expired signature, nonce already used or unknown, or acting user ≠ bound user (FR-039; chat-delivery-spi "Callback security"; `401`/`409` on `/integrations/mattermost/*`) | `CALLBACK_REJECTED` |
 | Intake webhook authentication failure or source address outside the source's allow-list (FR-041; `401`/`403` on `/intake/*`), de-duplicated per source address and reason per minute. Rate-limited calls (`429`) are counted in metrics, not audited, so a flood cannot flood the audit table | `WEBHOOK_AUTH_REJECTED` |
+| Alerts of one webhook notification recorded as `RATE_LIMITED` because their source reached its cap on new investigations per rolling hour (interim flood guard, security review M3); one event per notification: source instance, cap, number of rate-limited alerts, service ids | `ALERT_SOURCE_RATE_LIMITED` |
 | Memory promotion batch promoted or rejected, including a waiver (FR-042, FR-035) | `MEMORY_PROMOTION_DECIDED` |
 | SSO login (R14; not required by FR-035) | `LOGIN` |
 

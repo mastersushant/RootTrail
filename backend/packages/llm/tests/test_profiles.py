@@ -5,7 +5,12 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from roottrail_llm.profiles import AllowedCidrValidator, ModelProfilesSettings, TaskRole
+from roottrail_llm.profiles import (
+    AllowedCidrValidator,
+    DisallowedModelEndpointError,
+    ModelProfilesSettings,
+    TaskRole,
+)
 from roottrail_llm.providers import parse_retry_after
 
 
@@ -94,6 +99,45 @@ def test_cidr_validator_rejects_empty_list() -> None:
 
 def test_ipv6_unique_local_allowed() -> None:
     AllowedCidrValidator().validate("p", "http://[fd12::5]:8000/v1")
+
+
+@pytest.mark.parametrize(
+    ("cidr", "url"),
+    [
+        ("0.0.0.0/32", "http://0.0.0.0:11434/v1"),
+        ("0.0.0.0/8", "http://0.1.2.3:11434/v1"),
+        ("::ffff:127.0.0.0/104", "http://[::ffff:127.0.0.1]:11434/v1"),
+        ("::/128", "http://[::]:11434/v1"),
+    ],
+)
+def test_loopback_equivalents_need_a_loopback_allowance(cidr: str, url: str) -> None:
+    """Unspecified and IPv4-mapped loopback addresses count as loopback (they reach the host)."""
+    with pytest.raises(DisallowedModelEndpointError, match="loopback"):
+        AllowedCidrValidator([cidr], resolver=lambda _h: []).validate("p", url)
+
+
+@pytest.mark.parametrize(
+    "resolved",
+    ["0.0.0.0", "::", "::ffff:127.0.0.1", "127.0.0.1", "::1"],  # noqa: S104 - not a bind address
+)
+def test_resolved_loopback_equivalent_refused_without_loopback_allowance(resolved: str) -> None:
+    validator = AllowedCidrValidator(["0.0.0.0/1", "::/1"], resolver=lambda _h: [resolved])
+    with pytest.raises(DisallowedModelEndpointError, match="loopback"):
+        validator.validate("p", "http://model.example:8000/v1")
+
+
+@pytest.mark.parametrize(
+    "url", ["http://0.0.0.0:11434/v1", "http://[::ffff:127.0.0.1]:1/v1", "http://[::]:1/v1"]
+)
+def test_loopback_equivalents_allowed_with_explicit_loopback(url: str) -> None:
+    AllowedCidrValidator(["127.0.0.0/8", "::1/128"], resolver=lambda _h: []).validate("p", url)
+
+
+def test_ipv4_mapped_address_checked_as_ipv4() -> None:
+    validator = AllowedCidrValidator(["10.0.0.0/8"], resolver=lambda _h: [])
+    validator.validate("p", "http://[::ffff:10.1.2.3]:8000/v1")
+    with pytest.raises(DisallowedModelEndpointError):
+        validator.validate("p", "http://[::ffff:8.8.8.8]:8000/v1")
 
 
 def test_parse_retry_after() -> None:

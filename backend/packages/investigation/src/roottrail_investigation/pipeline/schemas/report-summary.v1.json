@@ -1,0 +1,47 @@
+{
+  "$defs": {
+    "SummarySentence": {
+      "additionalProperties": false,
+      "properties": {
+        "hypotheses": {
+          "items": {
+            "pattern": "^H[1-5]$",
+            "type": "string"
+          },
+          "maxItems": 5,
+          "minItems": 1,
+          "title": "Hypotheses",
+          "type": "array"
+        },
+        "text": {
+          "maxLength": 300,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "hypotheses"
+      ],
+      "title": "SummarySentence",
+      "type": "object"
+    }
+  },
+  "$id": "roottrail/report-summary/v1",
+  "additionalProperties": false,
+  "properties": {
+    "sentences": {
+      "items": {
+        "$ref": "#/$defs/SummarySentence"
+      },
+      "maxItems": 2,
+      "title": "Sentences",
+      "type": "array"
+    }
+  },
+  "required": [
+    "sentences"
+  ],
+  "title": "ReportSummary",
+  "type": "object"
+}

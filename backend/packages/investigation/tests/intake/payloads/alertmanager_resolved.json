@@ -1,0 +1,23 @@
+{
+  "version": "4",
+  "groupKey": "{}:{alertname=\"DemoHighErrorRate\", service=\"podinfo\"}",
+  "status": "resolved",
+  "receiver": "roottrail-intake",
+  "externalURL": "http://alertmanager:9093",
+  "alerts": [
+    {
+      "status": "resolved",
+      "labels": {
+        "alertname": "DemoHighErrorRate",
+        "namespace": "demo",
+        "service": "podinfo",
+        "severity": "critical"
+      },
+      "annotations": {"summary": "podinfo 5xx ratio above 5%"},
+      "startsAt": "2026-12-10T08:58:30.123Z",
+      "endsAt": "2026-12-10T09:20:00Z",
+      "generatorURL": "http://prometheus:9090/graph",
+      "fingerprint": "8f3a1c2b4d5e6f70"
+    }
+  ]
+}

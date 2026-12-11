@@ -1,0 +1,42 @@
+{
+  "receiver": "roottrail",
+  "status": "firing",
+  "orgId": 1,
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "High memory usage",
+        "grafana_folder": "Demo",
+        "service": "podinfo",
+        "severity": "high"
+      },
+      "annotations": {"summary": "Memory above 90% on 10.1.2.3"},
+      "startsAt": "2026-12-10T09:51:03.157076+02:00",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "https://grafana.internal/alerting/grafana/abc/view",
+      "fingerprint": "c6eadffa33fcdf37",
+      "silenceURL": "https://grafana.internal/alerting/silence/new",
+      "dashboardURL": "https://grafana.internal/d/demo",
+      "panelURL": "https://grafana.internal/d/demo?viewPanel=2",
+      "values": {"B": 44.23943737541908, "C": 1}
+    },
+    {
+      "labels": {"alertname": "Disk filling", "service": "podinfo"},
+      "annotations": {},
+      "generatorURL": "https://grafana.internal/alerting/grafana/def/view",
+      "dashboardURL": "",
+      "panelURL": ""
+    }
+  ],
+  "groupLabels": {},
+  "commonLabels": {"service": "podinfo"},
+  "commonAnnotations": {},
+  "externalURL": "https://grafana.internal/",
+  "version": "1",
+  "groupKey": "{}:{}",
+  "truncatedAlerts": 0,
+  "title": "[FIRING:2]",
+  "state": "alerting",
+  "message": "**Firing**"
+}

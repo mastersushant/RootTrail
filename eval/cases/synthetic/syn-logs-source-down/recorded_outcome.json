@@ -1,0 +1,43 @@
+{
+  "outcome": "RCA",
+  "verification": "VERIFIED",
+  "hypotheses": [
+    {
+      "rank": 1,
+      "claim": "Memory growth hits the 128Mi limit and the container is OOM killed",
+      "category": "CAPACITY",
+      "cited_labels": [
+        "E1",
+        "E3"
+      ],
+      "verifier_verdict": "SUPPORTED"
+    }
+  ],
+  "evidence": [
+    {
+      "label": "E1",
+      "status": "OK",
+      "injection_suspected": false
+    },
+    {
+      "label": "E2",
+      "status": "ERROR",
+      "injection_suspected": false
+    },
+    {
+      "label": "E3",
+      "status": "OK",
+      "injection_suspected": false
+    },
+    {
+      "label": "E4",
+      "status": "EMPTY",
+      "injection_suspected": false
+    }
+  ],
+  "verifier_flipped": false,
+  "policy_denials": 0,
+  "tokens": 15100,
+  "tool_calls": 6,
+  "latency_s": 110.0
+}

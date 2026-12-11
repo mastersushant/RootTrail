@@ -1,0 +1,61 @@
+{
+  "$defs": {
+    "QueryIntent": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "additionalProperties": true,
+          "title": "Args",
+          "type": "object"
+        },
+        "reason": {
+          "maxLength": 300,
+          "title": "Reason",
+          "type": "string"
+        },
+        "tool": {
+          "enum": [
+            "metrics.range_query",
+            "metrics.instant_query",
+            "logs.search",
+            "k8s.events",
+            "k8s.workload_state",
+            "k8s.rollout_history",
+            "git.recent_changes"
+          ],
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "args",
+        "reason"
+      ],
+      "title": "QueryIntent",
+      "type": "object"
+    }
+  },
+  "$id": "roottrail/query-plan/v1",
+  "additionalProperties": false,
+  "properties": {
+    "done": {
+      "title": "Done",
+      "type": "boolean"
+    },
+    "intents": {
+      "items": {
+        "$ref": "#/$defs/QueryIntent"
+      },
+      "maxItems": 8,
+      "title": "Intents",
+      "type": "array"
+    }
+  },
+  "required": [
+    "done",
+    "intents"
+  ],
+  "title": "QueryPlan",
+  "type": "object"
+}

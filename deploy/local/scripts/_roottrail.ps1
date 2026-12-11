@@ -1,0 +1,115 @@
+# Shared helpers for running RootTrail itself on the host against the local stack (dot-sourced).
+# LOCAL ONLY: ROOTTRAIL_PROFILE=local, throwaway credentials from deploy/local/.env.
+# Secret values are written to files under %LOCALAPPDATA%\RootTrail\secrets and never printed.
+. (Join-Path $PSScriptRoot '_common.ps1')
+
+$script:RepoRoot    = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+$script:RtHome      = Join-Path $env:LOCALAPPDATA 'RootTrail'
+$script:SecretsDir  = Join-Path $script:RtHome 'secrets'
+$script:LogDir      = Join-Path $script:RtHome 'logs'
+$script:RunDir      = Join-Path $script:RtHome 'run'
+$script:PidFile     = Join-Path $script:RunDir 'roottrail.pids.json'
+$script:Kubeconfig  = Join-Path $script:RtHome 'kind\roottrail-reader.kubeconfig'
+$script:DemoRepo    = if ($env:ROOTTRAIL_DEMO_REPO) { $env:ROOTTRAIL_DEMO_REPO } else { Join-Path $script:RtHome 'demo-repo' }
+$script:GitRemote   = 'file:///' + ($script:DemoRepo -replace '\\', '/')
+$script:OllamaUrl   = if ($env:ROOTTRAIL_OLLAMA_URL) { $env:ROOTTRAIL_OLLAMA_URL } else { 'http://localhost:11434/v1' }
+$script:OllamaModel = if ($env:ROOTTRAIL_OLLAMA_MODEL) { $env:ROOTTRAIL_OLLAMA_MODEL } else { 'qwen3.6' }
+
+function Write-SecretFile([string]$Path, [string]$Value) {
+    # Writes without a trailing newline; the content never reaches the console.
+    New-Item -ItemType Directory -Force (Split-Path $Path) | Out-Null
+    [IO.File]::WriteAllText($Path, $Value)
+}
+
+function New-RandomKeyFile([string]$Path) {
+    if (Test-Path $Path) { return }
+    $bytes = [byte[]]::new(32)
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    Write-SecretFile $Path (($bytes | ForEach-Object { $_.ToString('x2') }) -join '')
+    Write-Host "Generated $Path"
+}
+
+function Require-EnvValue($EnvMap, [string]$Name) {
+    $value = $EnvMap[$Name]
+    if (-not $value) {
+        throw "$Name is not set in $script:EnvFile. Run deploy/local/scripts/up.ps1 (Mattermost bootstrap) first."
+    }
+    return $value
+}
+
+function Initialize-RootTrailSecrets($EnvMap) {
+    New-RandomKeyFile (Join-Path $script:SecretsDir 'redaction-hmac\key')
+    New-RandomKeyFile (Join-Path $script:SecretsDir 'callback-hmac\key')
+    # Refreshed on every run: the bootstrap may have issued a new bot token.
+    Write-SecretFile (Join-Path $script:SecretsDir 'mattermost\token') (Require-EnvValue $EnvMap 'MATTERMOST_BOT_TOKEN')
+    Write-SecretFile (Join-Path $script:SecretsDir 'webhook-tokens\local-alertmanager') (Require-EnvValue $EnvMap 'ALERTMANAGER_INTAKE_TOKEN')
+}
+
+function ConvertTo-CompactJson($Value) { return ($Value | ConvertTo-Json -Depth 10 -Compress) }
+
+function Set-RootTrailEnvironment {
+    <# Sets the ROOTTRAIL_* variables of this PowerShell process (inherited by the processes it starts). #>
+    $envMap = Read-EnvFile
+    Initialize-RootTrailSecrets $envMap
+    $appPassword      = Require-EnvValue $envMap 'ROOTTRAIL_APP_PASSWORD'
+    $migratorPassword = Require-EnvValue $envMap 'ROOTTRAIL_MIGRATOR_PASSWORD'
+
+    $env:ROOTTRAIL_PROFILE = 'local'
+    $env:ROOTTRAIL__DB__URL = "postgresql+psycopg://roottrail_app:$appPassword@localhost:5432/roottrail"
+    $env:ROOTTRAIL__DB__MIGRATOR_URL = "postgresql+psycopg://roottrail_migrator:$migratorPassword@localhost:5432/roottrail"
+    $env:ROOTTRAIL__REDACTION__HMAC_KEY_FILE = Join-Path $script:SecretsDir 'redaction-hmac\key'
+
+    $env:ROOTTRAIL__ALERT_SOURCES = ConvertTo-CompactJson @{
+        'local-alertmanager' = @{
+            type       = 'ALERTMANAGER'
+            token_file = (Join-Path $script:SecretsDir 'webhook-tokens\local-alertmanager')
+        }
+    }
+
+    $env:ROOTTRAIL__CONNECTORS = ConvertTo-CompactJson @{
+        connections = @{
+            'local-prometheus' = @{ type = 'prometheus'; options = @{ 'base-url' = 'http://localhost:9090' } }
+            'local-elasticsearch' = @{
+                type    = 'elasticsearch'
+                options = @{
+                    'base-url'        = 'http://localhost:9200'
+                    'timestamp-field' = '@timestamp'
+                    'message-fields'  = 'msg,message,log'
+                }
+            }
+            'local-kind' = @{
+                type    = 'kubernetes'
+                # The reader kubeconfig's current context (roottrail-reader@kind-roottrail) is used.
+                options = @{ cluster = 'kind-roottrail'; kubeconfig = $script:Kubeconfig }
+            }
+            'demo-repo' = @{
+                type    = 'git'
+                options = @{
+                    'remote-url'        = $script:GitRemote
+                    'allowed-protocols' = 'file'
+                    'mirror-dir'        = (Join-Path $script:RtHome 'git-mirrors\demo-repo')
+                }
+            }
+        }
+    }
+
+    # One local OpenAI-compatible model (Ollama) for every role. The embedding route is required by
+    # the settings but unused by US1 (incident memory arrives with US6). Loopback is allowed for
+    # model endpoints only because ROOTTRAIL_PROFILE=local.
+    $env:ROOTTRAIL__MODELS = ConvertTo-CompactJson @{
+        profiles = @{
+            local    = @{ 'base-url' = $script:OllamaUrl; model = $script:OllamaModel; 'max-tokens' = 4096; 'timeout-seconds' = 300 }
+            embedder = @{ 'base-url' = $script:OllamaUrl; model = $script:OllamaModel; dimensions = 1024 }
+        }
+        routes = @{ planner = 'local'; analyst = 'local'; verifier = 'local'; summarizer = 'local'; embedding = 'embedder' }
+    }
+
+    $env:ROOTTRAIL__MATTERMOST__BASE_URL = 'http://localhost:8065'
+    $env:ROOTTRAIL__MATTERMOST__BOT_USER_ID = Require-EnvValue $envMap 'MATTERMOST_BOT_USER_ID'
+    $env:ROOTTRAIL__MATTERMOST__TOKEN_FILE = Join-Path $script:SecretsDir 'mattermost\token'
+    $env:ROOTTRAIL__MATTERMOST__CALLBACK_HMAC_KEY_FILE = Join-Path $script:SecretsDir 'callback-hmac\key'
+    # Mattermost runs in Docker: it reaches the API on the host through host.docker.internal.
+    $env:ROOTTRAIL__MATTERMOST__ACTIONS_URL = 'http://host.docker.internal:8080/api/v1/integrations/mattermost/actions'
+    $env:ROOTTRAIL__UI__BASE_URL = 'http://localhost:8080'
+    return $envMap
+}

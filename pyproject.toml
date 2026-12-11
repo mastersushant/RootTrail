@@ -27,7 +27,8 @@ dev = [
   "roottrail-eval",
   "pytest>=8.3",
   "pytest-asyncio>=0.25",
-  "hypothesis>=6.120",
+  # <6.167: Windows Smart App Control blocks the unsigned _native.pyd of hypothesis 6.167+.
+  "hypothesis>=6.120,<6.167",
   "testcontainers>=4.9",
   "respx>=0.22",
   "pytest-httpserver>=1.1",
@@ -76,6 +77,7 @@ known-first-party = [
   "roottrail_investigation", "roottrail_knowledge", "roottrail_delivery", "roottrail_app",
   "roottrail_eval",
 ]
+known-third-party = ["elasticsearch", "opensearchpy", "kubernetes", "kubernetes_asyncio", "git"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"

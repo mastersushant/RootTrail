@@ -164,6 +164,9 @@ class IntakeDisposition(StrEnum):
     NOT_ONBOARDED = "NOT_ONBOARDED"
     STOPPED = "STOPPED"
     CAPPED = "CAPPED"
+    RATE_LIMITED = "RATE_LIMITED"
+    """Interim flood guard (security review M3, until T111/T118): the alert source's cap on new
+    investigations per rolling hour was reached; recorded with its service, no investigation."""
 
 
 @unique
@@ -374,6 +377,7 @@ class AuditAction(StrEnum):
     GRADE_CHANGED = "GRADE_CHANGED"
     CALLBACK_REJECTED = "CALLBACK_REJECTED"
     WEBHOOK_AUTH_REJECTED = "WEBHOOK_AUTH_REJECTED"
+    ALERT_SOURCE_RATE_LIMITED = "ALERT_SOURCE_RATE_LIMITED"
     MEMORY_PROMOTION_DECIDED = "MEMORY_PROMOTION_DECIDED"
     ASSIST_GATE_WAIVER_APPROVED = "ASSIST_GATE_WAIVER_APPROVED"
     ASSIST_GATE_WAIVER_EXPIRED = "ASSIST_GATE_WAIVER_EXPIRED"

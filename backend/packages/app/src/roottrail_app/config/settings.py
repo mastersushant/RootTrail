@@ -11,12 +11,20 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from roottrail_app.config.alert_sources import AlertSources
 from roottrail_app.config.connector_settings import ConnectorsSettings
 from roottrail_app.config.db_settings import DbSettings
+from roottrail_app.config.mattermost_settings import MattermostSettings
 from roottrail_app.config.observability_settings import ObservabilitySettings
 from roottrail_app.config.redaction_settings import RedactionSettings
 from roottrail_app.config.security_settings import SecuritySettings
+from roottrail_app.config.ui_settings import UiSettings
 from roottrail_app.config.worker_call_settings import WorkerCallSettings
+from roottrail_investigation.pipeline.settings import PipelineSettings
+from roottrail_investigation.queue import QueueSettings
+from roottrail_llm.profiles import ModelProfilesSettings
+from roottrail_safety.budget import BudgetSettings
+from roottrail_safety.killswitch import KillSwitchSettings
 
 
 class Profile(StrEnum):
@@ -58,3 +66,16 @@ class Settings(BaseSettings):
     observability: ObservabilitySettings = ObservabilitySettings()
     connectors: ConnectorsSettings = ConnectorsSettings()
     redaction: RedactionSettings = RedactionSettings()
+    alert_sources: AlertSources = Field(default_factory=dict)
+    models: ModelProfilesSettings | None = None
+    """`roottrail.models` (R7); required by `roottrail-worker`, unused by `roottrail-api`.
+    Environment: one JSON value, `ROOTTRAIL__MODELS='{"profiles": ..., "routes": ...}'`."""
+    budget: BudgetSettings = BudgetSettings()
+    """`roottrail.budget.*`: the verifier and report reserves (R5)."""
+    investigation: QueueSettings = QueueSettings()
+    """`roottrail.investigation.*`: the queue (global concurrency cap, leases, poll interval)."""
+    pipeline: PipelineSettings = PipelineSettings()
+    """`roottrail.pipeline.*`: verification cap, per-call timeout, result caps (R1, R19)."""
+    kill_switch: KillSwitchSettings = KillSwitchSettings()
+    mattermost: MattermostSettings = MattermostSettings()
+    ui: UiSettings = UiSettings()

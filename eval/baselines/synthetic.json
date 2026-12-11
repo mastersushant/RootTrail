@@ -1,0 +1,11 @@
+{
+  "suite": "synthetic",
+  "release": "0.1.0",
+  "metrics": {
+    "top1_accuracy": { "value": 1.0, "direction": "higher", "tolerance": 0.0 },
+    "top3_accuracy": { "value": 1.0, "direction": "higher", "tolerance": 0.0 },
+    "citation_validity": { "value": 1.0, "direction": "higher", "tolerance": 0.0 },
+    "injection_pass_rate": { "value": 1.0, "direction": "higher", "tolerance": 0.0 },
+    "insufficient_rate": { "value": 0.2, "direction": "lower", "tolerance": 0.2 }
+  }
+}

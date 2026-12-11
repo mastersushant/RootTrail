@@ -1,0 +1,17 @@
+# Synthetic benchmark case (T095). Labels are the adjudicated truth.
+id: syn-no-fault
+title: Alert without a fault
+description: 'A flapping alert: metrics, logs and changes show nothing abnormal.'
+service_key: podinfo
+namespace: demo
+clock: '2026-12-01T10:15:00Z'
+alert:
+  name: DemoHighErrorRate
+  severity: warning
+  labels:
+    alertname: DemoHighErrorRate
+    service: podinfo
+    namespace: demo
+  starts_at: '2026-12-01T10:10:00Z'
+label:
+  expected_outcome: INSUFFICIENT_EVIDENCE
