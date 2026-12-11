@@ -301,19 +301,19 @@ shown in order, `chainVerified=true`, no secret visible; the chat link lands on 
 
 ### Tests for User Story 2 ⚠️ write first, must fail
 
-- [ ] T121 [P] [US2] Write `backend/packages/app/tests/integration/api/test_investigation_api.py` (`@pytest.mark.integration`): list filters (service, status, outcome, grade, time range) and keyset pagination; trace ordered by `seq` with per-step tokens/time; `chainVerified=true`, false after tampering through the retention role; no canary secret in responses **(needs Docker)**
-- [ ] T122 [P] [US2] Write `ui/apps/web/tests/unit/TraceTimeline.test.tsx`, `InvestigationList.test.tsx` and `InvestigationDetail.test.tsx` (Vitest + Testing Library; incl. a `PURGED` tombstone rendered without trace, evidence or RCA content)
-- [ ] T123 [P] [US2] Write `ui/apps/web/tests/e2e/investigations.spec.ts` (Playwright: list → filter → detail → trace; deep link `/investigations/{id}`) **(needs Docker for the backend stack)**
+- [x] T121 [P] [US2] Write `backend/packages/app/tests/integration/api/test_investigation_api.py` (`@pytest.mark.integration`): list filters (service, status, outcome, grade, time range) and keyset pagination; trace ordered by `seq` with per-step tokens/time; `chainVerified=true`, false after tampering through the retention role; no canary secret in responses **(needs Docker)**
+- [x] T122 [P] [US2] Write `ui/apps/web/tests/unit/TraceTimeline.test.tsx`, `InvestigationList.test.tsx` and `InvestigationDetail.test.tsx` (Vitest + Testing Library; incl. a `PURGED` tombstone rendered without trace, evidence or RCA content)
+- [x] T123 [P] [US2] Write `ui/apps/web/tests/e2e/investigations.spec.ts` (Playwright: list → filter → detail → trace; deep link `/investigations/{id}`) **(needs Docker for the backend stack)**
 
 ### Implementation for User Story 2
 
-- [ ] T124 [US2] Implement `backend/packages/investigation/src/roottrail_investigation/query/investigation_query_repository.py` (SQLAlchemy; filters per FR-024, keyset pagination, caller service set from the `roottrail_domain` port `ServiceAccessPolicy` (T018/T108); index `investigation (service_id, started_at DESC)` from data-model.md)
-- [ ] T125 [US2] Implement `GET /api/v1/investigations`, `GET /investigations/{id}`, `GET /investigations/{id}/trace` (paged, `chainVerified` from `ChainVerifier`) and `GET /investigations/{id}/evidence/{label}` in `backend/packages/app/src/roottrail_app/api/investigations.py` per contracts/openapi.yaml
-- [ ] T126 [P] [US2] Build `ui/apps/web/src/features/investigations/InvestigationList.tsx` (columns service, alert, start, status, outcome, top hypothesis, confidence, grade; filters) and route `ui/apps/web/src/routes/investigations/index.tsx`
-- [ ] T127 [P] [US2] Build `ui/apps/web/src/features/investigations/InvestigationDetail.tsx` (RCA, hypotheses with confidence and verifier verdict, `[E#]` evidence links, limitations, UNVERIFIED label, delivery status; a `PURGED` tombstone (data-model.md `Investigation.purged_at`) renders as "purged after the 1-year retention" with service, timestamps, outcome and acknowledgement fields only and no trace/evidence/RCA tabs; the list shows it with status `PURGED`) and route `ui/apps/web/src/routes/investigations/$id.tsx`
-- [ ] T128 [P] [US2] Build `ui/apps/web/src/features/trace/TraceTimeline.tsx` (prompts as redacted, plans, policy decisions, tool calls/results, verifier findings, injection flags, durations, tokens, tool calls)
-- [ ] T129 [US2] Configure the investigation link base URL (`roottrail.ui.base-url`) used by `RcaMessage.investigation_url` in `backend/packages/app/src/roottrail_app/config/ui.py` (`UiSettings`)
-- [ ] T130 [US2] Run quickstart V5 **(needs Docker)**
+- [x] T124 [US2] Implement `backend/packages/investigation/src/roottrail_investigation/query/investigation_query_repository.py` (SQLAlchemy; filters per FR-024, keyset pagination, caller service set from the `roottrail_domain` port `ServiceAccessPolicy` (T018/T108); index `investigation (service_id, started_at DESC)` from data-model.md)
+- [x] T125 [US2] Implement `GET /api/v1/investigations`, `GET /investigations/{id}`, `GET /investigations/{id}/trace` (paged, `chainVerified` from `ChainVerifier`) and `GET /investigations/{id}/evidence/{label}` in `backend/packages/app/src/roottrail_app/api/investigations.py` per contracts/openapi.yaml
+- [x] T126 [P] [US2] Build `ui/apps/web/src/features/investigations/InvestigationList.tsx` (columns service, alert, start, status, outcome, top hypothesis, confidence, grade; filters) and route `ui/apps/web/src/routes/investigations/index.tsx`
+- [x] T127 [P] [US2] Build `ui/apps/web/src/features/investigations/InvestigationDetail.tsx` (RCA, hypotheses with confidence and verifier verdict, `[E#]` evidence links, limitations, UNVERIFIED label, delivery status; a `PURGED` tombstone (data-model.md `Investigation.purged_at`) renders as "purged after the 1-year retention" with service, timestamps, outcome and acknowledgement fields only and no trace/evidence/RCA tabs; the list shows it with status `PURGED`) and route `ui/apps/web/src/routes/investigations/$id.tsx`
+- [x] T128 [P] [US2] Build `ui/apps/web/src/features/trace/TraceTimeline.tsx` (prompts as redacted, plans, policy decisions, tool calls/results, verifier findings, injection flags, durations, tokens, tool calls)
+- [x] T129 [US2] Configure the investigation link base URL (`roottrail.ui.base-url`) used by `RcaMessage.investigation_url` in `backend/packages/app/src/roottrail_app/config/ui_settings.py` (`UiSettings`)
+- [x] T130 [US2] Run quickstart V5 **(needs Docker)** (run 2026-12-11: list, filters, detail, trace (42 steps, chainVerified on every page) and the secret scan pass; local session substituted for the IdP; chat links in posts made before T129 still point at :8080, new posts use `roottrail.ui.base-url`, checked through the deep-link e2e test)
 
 **Checkpoint**: US1, US7 and US2 work independently
 

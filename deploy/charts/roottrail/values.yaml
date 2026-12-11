@@ -312,6 +312,10 @@ ui:
   replicas: 2
   # nginx (unprivileged) listening port inside the UI image
   port: 8080
+  # roottrail.ui.base-url (T129): the public URL of the web UI. RCA posts link to
+  # <baseUrl>/investigations/<id> ("Full investigation"). Empty = derived from the public Ingress:
+  # https://<ingress.public.host> with ingress.public.tlsSecretName set, else http://<host>.
+  baseUrl: ""
   resources:
     requests:
       cpu: 50m

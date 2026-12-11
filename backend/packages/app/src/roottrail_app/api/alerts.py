@@ -171,6 +171,14 @@ class AlertQuery:
             next_cursor = encode_cursor(last["first_received_at"], last["id"])
         return AlertPage(items=[_to_json(dict(row)) for row in page], next_cursor=next_cursor)
 
+    async def for_investigation(self, investigation_id: UUID) -> list[dict[str, Any]]:
+        """The member alerts of one investigation (`InvestigationDetail.alerts`), oldest first;
+        the caller has checked that the investigation is visible."""
+        statement = _SELECT + " WHERE a.investigation_id = :id ORDER BY a.first_received_at, a.id"
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(text(statement), {"id": investigation_id})).mappings().all()
+        return [_to_json(dict(row)) for row in rows]
+
 
 def _iso(value: object) -> str | None:
     return value.isoformat() if isinstance(value, datetime) else None

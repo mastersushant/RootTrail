@@ -100,7 +100,7 @@ export interface NavItem {
  * no change rights; the kill switch and the admin screens are for operators and auditors.
  */
 export const NAV_ITEMS: readonly NavItem[] = [
-  { label: "Investigations", href: "/", roles: ALL_ROLES },
+  { label: "Investigations", href: "/investigations", roles: ALL_ROLES },
   { label: "Queue", href: "/queue", roles: ALL_ROLES },
   { label: "Alerts", href: "/alerts", roles: ALL_ROLES },
   { label: "KPIs", href: "/kpis", roles: ALL_ROLES },

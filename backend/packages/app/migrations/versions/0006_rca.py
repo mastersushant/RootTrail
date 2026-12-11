@@ -10,7 +10,7 @@ Hypotheses, citations and RCA report versions are insert-once (a new RCA version
 
 `hypothesis_citation.evidence_id` and `hypothesis.from_memory_entry_id` have no foreign keys:
 `evidence_item` is partitioned (its key includes `created_at`) and `incident_memory_entry` arrives
-with revision 0008.
+with a later revision.
 """
 
 from collections.abc import Sequence

@@ -36,10 +36,6 @@ DOC_KEYS: Final = frozenset({"title", "description", "examples", "example", "$co
 
 # Contract operations implemented by later tasks (tasks.md). Remove an entry when its route lands.
 PENDING: Final[Mapping[tuple[str, str], str]] = {
-    ("get", "/api/v1/investigations"): "T125",
-    ("get", "/api/v1/investigations/{id}"): "T125",
-    ("get", "/api/v1/investigations/{id}/trace"): "T125",
-    ("get", "/api/v1/investigations/{id}/evidence/{label}"): "T125",
     ("get", "/api/v1/investigations/{id}/grades"): "T139",
     ("post", "/api/v1/investigations/{id}/grades"): "T139",
     ("get", "/api/v1/queue"): "T161",

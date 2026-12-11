@@ -124,6 +124,8 @@ function Set-RootTrailEnvironment {
     # callback identity mapping fall back to username/email (off by default, never in the pilot;
     # roottrail.mattermost.identity.allow-username-email-fallback, research R13).
     $env:ROOTTRAIL__MATTERMOST__IDENTITY__ALLOW_USERNAME_EMAIL_FALLBACK = 'true'
-    $env:ROOTTRAIL__UI__BASE_URL = 'http://127.0.0.1:8080'
+    # RCA posts link to <base-url>/investigations/<id>: the web UI, i.e. the Vite dev server
+    # (`cd ui; pnpm dev`, quickstart section 2), not the API on :8080 (roottrail.ui.base-url, T129).
+    $env:ROOTTRAIL__UI__BASE_URL = 'http://localhost:5173'
     return $envMap
 }

@@ -29,6 +29,7 @@ from roottrail_app.api import (
     auth,
     delivery,
     intake,
+    investigations,
     kill_switch,
     mattermost,
     me,
@@ -100,6 +101,8 @@ class ApiResources:
     """Kill-switch routes and this replica's switch state for intake (T105, T106)."""
     alert_query: alerts.AlertQuery | None = None
     """`GET /api/v1/alerts` (T107)."""
+    investigation_endpoints: investigations.InvestigationEndpoints | None = None
+    """`GET /api/v1/investigations*`: list, detail, trace and evidence (T125)."""
 
     async def aclose(self) -> None:
         if self.kill_switch_api is not None:
@@ -213,6 +216,7 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
         ),
         kill_switch_api=switches,
         alert_query=alerts.AlertQuery(engine),
+        investigation_endpoints=investigations.build_investigation_endpoints(engine),
     )
 
 
@@ -226,9 +230,10 @@ def _install_callback_state(app: FastAPI, resources: ApiResources) -> None:
 
 
 def _install_kill_switch_state(app: FastAPI, resources: ApiResources) -> None:
-    """Kill switch (T105) and alerts (T107)."""
+    """Kill switch (T105), alerts (T107) and investigations (T125)."""
     app.state.kill_switch = resources.kill_switch_api
     app.state.alerts = resources.alert_query
+    app.state.investigations = resources.investigation_endpoints
 
 
 def create_app(
@@ -324,6 +329,7 @@ def create_app(
     app.include_router(mattermost.router)
     app.include_router(kill_switch.router)
     app.include_router(alerts.router)
+    app.include_router(investigations.router)
     if telemetry is not None:
         if metrics_listener is None:  # local runs: /metrics on the API port
             metrics_route(app, telemetry.registry)

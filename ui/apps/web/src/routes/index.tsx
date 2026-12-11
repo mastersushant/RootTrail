@@ -1,16 +1,21 @@
-import { createRoute } from "@tanstack/react-router";
+import { createRoute, redirect } from "@tanstack/react-router";
 
 import { AlertsPage } from "../features/alerts/AlertsPage";
 import { AuditPage } from "../features/audit/AuditPage";
 import { KillSwitchPage } from "../features/killswitch/KillSwitchPage";
 import { rootRoute } from "./__root";
+import { investigationDetailRoute } from "./investigations/$id";
+import { investigationsRoute } from "./investigations/index";
 
 // Screens (investigations, trace, grading, KPIs, services, kill switch, audit, imports) are added
 // by the user-story tasks as children of the root route in `__root.tsx`.
+// The home page is the investigation history (US2), which every role may open.
 const homeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  component: () => <p>Investigate MVP</p>,
+  beforeLoad: () => {
+    redirect({ to: "/investigations", replace: true, throw: true });
+  },
 });
 
 // US7 operator safety controls (T117)
@@ -34,6 +39,8 @@ const auditRoute = createRoute({
 
 export const routeTree = rootRoute.addChildren([
   homeRoute,
+  investigationsRoute,
+  investigationDetailRoute,
   killSwitchRoute,
   alertsRoute,
   auditRoute,

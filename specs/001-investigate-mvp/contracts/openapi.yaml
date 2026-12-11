@@ -111,10 +111,14 @@ paths:
                 properties:
                   items: { type: array, items: { $ref: '#/components/schemas/InvestigationSummary' } }
                   nextCursor: { type: [string, 'null'] }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /api/v1/investigations/{id}:
     get:
       tags: [investigations]
       summary: Investigation detail with current RCA (US2-2, US2-3)
+      description: A PURGED investigation (purgedAt set) is a tombstone, still 200 - service, timestamps, outcome and acknowledgement/KPI fields only, without alerts, RCA, hypotheses, budget, limitations or deliveries.
       parameters: [ { $ref: '#/components/parameters/Id' } ]
       responses:
         '200':
@@ -122,7 +126,10 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/InvestigationDetail' }
           description: OK
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /api/v1/investigations/{id}/trace:
     get:
       tags: [investigations]
@@ -130,7 +137,7 @@ paths:
       parameters:
         - { $ref: '#/components/parameters/Id' }
         - { name: afterSeq, in: query, schema: { type: integer, minimum: 0 } }
-        - { name: limit, in: query, schema: { type: integer, maximum: 500, default: 200 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 200 } }
       responses:
         '200':
           description: Trace page plus chain verification status
@@ -141,8 +148,13 @@ paths:
                 required: [steps, chainVerified]
                 properties:
                   steps: { type: array, items: { $ref: '#/components/schemas/TraceStep' } }
-                  chainVerified: { type: boolean, description: 'hash chain recomputed over returned range (research R10)' }
-                  nextAfterSeq: { type: [integer, 'null'] }
+                  chainVerified: { type: boolean, description: 'Hash chain recomputed over the returned range (research R10), including the link to the stored step just before afterSeq (which must exist and be untampered); seq must continue gap-free from afterSeq + 1 (from 1 on the first page). So a page never verifies on its own across a broken page boundary.' }
+                  nextAfterSeq: { type: [integer, 'null'], description: 'afterSeq of the next page; null on the last page' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { description: 'No such investigation, or its service is not visible to the caller', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '410': { description: 'The investigation was PURGED after the 1-year retention (FR-026); its trace no longer exists', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '503': { $ref: '#/components/responses/Problem' }
   /api/v1/investigations/{id}/evidence/{label}:
     get:
       tags: [investigations]
@@ -154,7 +166,11 @@ paths:
         '200':
           content: { application/json: { schema: { $ref: '#/components/schemas/EvidenceItem' } } }
           description: OK
-        '404': { $ref: '#/components/responses/Problem' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { description: 'No such investigation or evidence label, or the service is not visible to the caller', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '410': { description: 'The investigation was PURGED after the 1-year retention (FR-026); its evidence no longer exists', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '503': { $ref: '#/components/responses/Problem' }
   /api/v1/investigations/{id}/grades:
     get:
       tags: [grading]
@@ -752,14 +768,16 @@ components:
         alertCount: { type: integer }
         severity: { type: string }
         status: { $ref: '#/components/schemas/InvestigationStatus' }
-        notInvestigatedReason: { type: [string, 'null'], enum: [STOPPED, CAPPED, null], description: 'Set only for status NOT_INVESTIGATED: shown as "not investigated (stopped)" or "not investigated (capped)" (FR-017, FR-038, FR-041)' }
+        notInvestigatedReason: { type: [string, 'null'], enum: [STOPPED, CAPPED, RATE_LIMITED, NOT_ONBOARDED, null], description: 'Set only for status NOT_INVESTIGATED: shown as "not investigated (<reason>)" (FR-003, FR-017, FR-038, FR-041). Investigations are stored with STOPPED or CAPPED today; RATE_LIMITED and NOT_ONBOARDED alerts get no investigation (they are listed by GET /alerts) and are in the enum so clients render every disposition the same way' }
         outcome: { oneOf: [ { $ref: '#/components/schemas/Outcome' }, { type: 'null' } ] }
         verificationStatus: { type: [string, 'null'], enum: [VERIFIED, UNVERIFIED_KILL_SWITCH, UNVERIFIED_DEADLINE, NOT_APPLICABLE, null], description: 'UNVERIFIED_* = shown as "UNVERIFIED - partial", confidence capped, excluded from accuracy KPIs (FR-037)' }
         topHypothesis: { type: [string, 'null'] }
         confidence: { type: [number, 'null'] }
         confidenceBand: { oneOf: [ { $ref: '#/components/schemas/ConfidenceBand' }, { type: 'null' } ] }
         grade: { oneOf: [ { $ref: '#/components/schemas/GradeFilter' } ] }
-        startedAt: { type: string, format: date-time }
+        startedAt: { type: string, format: date-time, description: 'When the investigation started; for one that never started (queued, NOT_INVESTIGATED) when its alert group opened. The list is ordered by it, newest first' }
+        completedAt: { type: [string, 'null'], format: date-time, description: 'When the investigation ended (COMPLETED, HALTED, FAILED); kept on a PURGED tombstone' }
+        purgedAt: { type: [string, 'null'], format: date-time, description: 'Set when the investigation was purged after the 1-year retention (status PURGED, tombstone; data-model Investigation.purged_at)' }
         timeToRcaSeconds: { type: [integer, 'null'] }
         deliveryStatus: { type: string, enum: [NOT_STARTED, PENDING, DELIVERED, FAILED, GAVE_UP, SUPPRESSED] }
         queuePosition: { type: [integer, 'null'] }

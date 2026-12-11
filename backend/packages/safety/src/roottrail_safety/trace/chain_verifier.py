@@ -51,6 +51,44 @@ class ChainVerifier:
         return ChainReport(len(steps), tuple(problems))
 
     @staticmethod
+    def verify_page(
+        steps: Sequence[TraceStep], *, after_seq: int, anchor: TraceStep | None
+    ) -> ChainReport:
+        """One page of an investigation's steps (``seq > after_seq``, in ``seq`` order).
+
+        ``anchor`` is the stored step ``after_seq`` (``None`` when ``after_seq`` is 0 or the step
+        is missing). The page verifies only if it continues the chain from the anchor: the anchor
+        exists and is untampered, the first step links to its hash, and ``seq`` continues gap-free
+        from ``after_seq + 1``; with ``after_seq`` 0 the page must start the chain. So a page never
+        verifies on its own while the chain is broken at its start boundary. Problem position -1
+        is the anchor.
+        """
+        problems: list[ChainProblem] = []
+        prev: str | None = None
+        if after_seq > 0:
+            if anchor is None or anchor.seq != after_seq:
+                problems.append(ChainProblem(-1, f"step {after_seq} before the page is missing"))
+            else:
+                if chain_hash(anchor.prev_hash, anchor.hashed_row()) != anchor.hash:
+                    problems.append(ChainProblem(-1, "hash mismatch (anchor altered)"))
+                prev = anchor.hash
+        investigation = anchor.investigation_id if anchor is not None else None
+        if investigation is None and steps:
+            investigation = steps[0].investigation_id
+        for index, step in enumerate(steps):
+            if step.investigation_id != investigation:
+                problems.append(ChainProblem(index, "step of another investigation"))
+            expected = after_seq + index + 1
+            if step.seq != expected:
+                problems.append(ChainProblem(index, f"seq {step.seq} where {expected} expected"))
+            if step.prev_hash != prev:
+                problems.append(ChainProblem(index, "prev_hash does not link to the previous step"))
+            if chain_hash(step.prev_hash, step.hashed_row()) != step.hash:
+                problems.append(ChainProblem(index, "hash mismatch (content altered)"))
+            prev = step.hash
+        return ChainReport(len(steps), tuple(problems))
+
+    @staticmethod
     def verify_audit(events: Sequence[AuditEvent], *, anchor: str | None = None) -> ChainReport:
         """Events in ``(occurred_at, id)`` order. ``anchor`` is the hash of the last event before
         ``events`` (the ``RETENTION_PURGE`` anchor after old partitions were dropped); ``None``

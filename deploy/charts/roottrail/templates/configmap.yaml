@@ -26,6 +26,8 @@ metadata:
   labels:
     {{- include "roottrail.labels" . | nindent 4 }}
 data:
+  # Web UI deep links in RCA posts: <base-url>/investigations/<id> (roottrail.ui.base-url, T129)
+  ROOTTRAIL__UI__BASE_URL: {{ include "roottrail.uiBaseUrl" . | quote }}
   # Kill switch (FR-017, FR-038)
   ROOTTRAIL__KILL_SWITCH__MAX_STALENESS: {{ include "roottrail.isoDuration" $s.killSwitch.maxStaleness | quote }}
   # roottrail.verification.unverified-confidence-cap (FR-037), read by the pipeline settings

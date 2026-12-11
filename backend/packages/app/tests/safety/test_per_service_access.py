@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from roottrail_app.api.acknowledge import build_acknowledge
 from roottrail_app.api.audit import AuditEventQuery
 from roottrail_app.api.delivery import build_redelivery
+from roottrail_app.api.investigations import build_investigation_endpoints
 from roottrail_app.api_main import ApiResources, create_app
 from roottrail_app.config.security_settings import RoleGroupSettings, SecuritySettings
 from roottrail_app.observability.health import HealthRegistry
@@ -134,6 +135,7 @@ async def make_api(app_engine: AsyncEngine) -> AsyncIterator[ApiFactory]:
             redelivery=build_redelivery(app_engine, clock),
             acknowledgement=build_acknowledge(app_engine, catalog, clock),
             audit_events=AuditEventQuery(app_engine),
+            investigation_endpoints=build_investigation_endpoints(app_engine),
         )
         app = create_app(resources)
         client = httpx.AsyncClient(

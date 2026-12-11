@@ -18,6 +18,23 @@ include "roottrail.isoDuration" .Values.settings.killSwitch.maxStaleness
 {{- end -}}
 
 {{/*
+roottrail.ui.base-url (T129): `ui.baseUrl`, or the public Ingress origin when empty
+(https with `ingress.public.tlsSecretName`, else http). Must be an absolute http(s) URL.
+include "roottrail.uiBaseUrl" .
+*/}}
+{{- define "roottrail.uiBaseUrl" -}}
+{{- $url := .Values.ui.baseUrl | default "" | toString | trimSuffix "/" -}}
+{{- if not $url -}}
+{{- $pub := .Values.ingress.public -}}
+{{- $url = printf "%s://%s" (ternary "https" "http" (not (empty $pub.tlsSecretName))) $pub.host -}}
+{{- end -}}
+{{- if not (regexMatch "^https?://[^/@\\s]+(/.*)?$" $url) -}}
+{{- fail (printf "ui.baseUrl: %q must be an absolute http(s) URL without credentials, e.g. https://roottrail.internal" $url) -}}
+{{- end -}}
+{{- $url -}}
+{{- end -}}
+
+{{/*
 L7 (research R14a): secrets are never chart values. Render fails when one is given inline:
 - any non-empty value whose key is a secret name (token, password, clientSecret, apiKey, hmacKey,
   ...) anywhere in the values except the `secrets` map (which holds Secret *names*);

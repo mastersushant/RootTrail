@@ -42,6 +42,14 @@ _SELECT_CHAIN = text(
     f"SELECT {_COLUMNS} FROM roottrail.trace_step "  # noqa: S608 - constant column list
     "WHERE investigation_id = :id ORDER BY seq"
 )
+_SELECT_PAGE = text(
+    f"SELECT {_COLUMNS} FROM roottrail.trace_step "  # noqa: S608 - constant column list
+    "WHERE investigation_id = :id AND seq > :after ORDER BY seq LIMIT :limit"
+)
+_SELECT_STEP = text(
+    f"SELECT {_COLUMNS} FROM roottrail.trace_step "  # noqa: S608 - constant column list
+    "WHERE investigation_id = :id AND seq = :seq"
+)
 
 
 class TraceWriteError(Exception):
@@ -89,6 +97,23 @@ class TraceStepStore:
     async def load_chain(session: AsyncSession, investigation_id: uuid.UUID) -> list[TraceStep]:
         rows = (await session.execute(_SELECT_CHAIN, {"id": investigation_id})).mappings()
         return [_from_row(dict(row)) for row in rows]
+
+    @staticmethod
+    async def load_page(
+        session: AsyncSession, investigation_id: uuid.UUID, *, after_seq: int, limit: int
+    ) -> list[TraceStep]:
+        """At most ``limit`` steps with ``seq > after_seq``, in ``seq`` order."""
+        params = {"id": investigation_id, "after": after_seq, "limit": limit}
+        rows = (await session.execute(_SELECT_PAGE, params)).mappings()
+        return [_from_row(dict(row)) for row in rows]
+
+    @staticmethod
+    async def load_step(
+        session: AsyncSession, investigation_id: uuid.UUID, seq: int
+    ) -> TraceStep | None:
+        result = await session.execute(_SELECT_STEP, {"id": investigation_id, "seq": seq})
+        row = result.mappings().first()
+        return None if row is None else _from_row(dict(row))
 
 
 def _params(step: TraceStep) -> dict[str, Any]:

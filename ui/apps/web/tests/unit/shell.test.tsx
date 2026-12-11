@@ -62,9 +62,19 @@ describe("application shell", () => {
     expect(labels).toContain("Kill switch");
     expect(labels).toContain("Audit");
     expect(screen.getByText("Alice")).toBeInTheDocument();
-    expect(screen.getByText("Investigate MVP")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Investigations" })).toBeInTheDocument();
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(init.credentials).toBe("same-origin");
+  });
+
+  it("opens the investigation history as the home page", async () => {
+    stubMe(() =>
+      json(200, { subject: "vic", displayName: "Vic", roles: ["VIEWER"], services: [] }),
+    );
+    const history = createMemoryHistory({ initialEntries: ["/"] });
+    render(<App history={history} />);
+    expect(await screen.findByRole("heading", { name: "Investigations" })).toBeInTheDocument();
+    expect(history.location.pathname).toBe("/investigations");
   });
 
   it("shows the audit screen to auditors", async () => {
@@ -80,7 +90,7 @@ describe("application shell", () => {
     stubMe(() => json(200, { subject: "bob", displayName: "Bob", roles: [], services: [] }));
     renderAt("/");
     expect(await screen.findByText(/no RootTrail role/)).toBeInTheDocument();
-    expect(screen.queryByText("Investigate MVP")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Investigations" })).not.toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Main" })).not.toBeInTheDocument();
   });
 
@@ -95,6 +105,6 @@ describe("application shell", () => {
     renderAt("/");
     expect(await screen.findByText(/could not load your session/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByText("Investigate MVP")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Investigations" })).toBeInTheDocument();
   });
 });

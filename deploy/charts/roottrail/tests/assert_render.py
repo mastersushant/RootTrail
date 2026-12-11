@@ -301,6 +301,19 @@ def test_pilot_values() -> None:
     ].get("ingressClassName")
 
 
+# --- Phase 5 settings -------------------------------------------------------------------------
+
+
+def test_ui_base_url() -> None:
+    """T129: RCA posts link to <roottrail.ui.base-url>/investigations/<id>."""
+    assert config(helm_template())["ROOTTRAIL__UI__BASE_URL"] == "http://roottrail.internal"
+    pilot = config(helm_template("-f", f"{CHART}/values-pilot.yaml"))
+    assert pilot["ROOTTRAIL__UI__BASE_URL"] == "https://roottrail.internal"
+    explicit = config(helm_template("--set", "ui.baseUrl=https://ops.example/roottrail/"))
+    assert explicit["ROOTTRAIL__UI__BASE_URL"] == "https://ops.example/roottrail"
+    expect_fail("absolute http(s) URL", "--set", "ui.baseUrl=roottrail.internal")
+
+
 TESTS: list[Callable[[], None]] = [
     obj for name, obj in sorted(globals().items()) if name.startswith("test_") and callable(obj)
 ]

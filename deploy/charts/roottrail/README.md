@@ -75,6 +75,10 @@ the bot, enable only **create_post_ephemeral**, and assign the bot under **Assig
 Also set `mattermost.botUserId` (the bot cannot call `GET /api/v4/users/me`), `mattermost.baseUrl`
 and `mattermost.actionsUrl`. The last one must point at the internal Ingress (step 3).
 
+Every RCA post links to the web UI at `<ui.baseUrl>/investigations/<id>` (`roottrail.ui.base-url`).
+Leave `ui.baseUrl` empty to derive it from the public Ingress (`https://<ingress.public.host>`
+when `ingress.public.tlsSecretName` is set); set it when people reach the UI under another URL.
+
 ### 2. Trusted proxy CIDRs (`settings.intake.trustedProxyCidrs`)
 
 The intake webhooks check the caller address against each source's `allowed_cidrs`. Behind an

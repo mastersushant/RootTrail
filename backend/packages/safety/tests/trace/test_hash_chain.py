@@ -92,6 +92,21 @@ async def test_deletion_and_reordering_are_detected() -> None:
     assert not ChainVerifier.verify_steps([steps[1], steps[0], *steps[2:]]).ok
 
 
+async def test_pages_verify_against_their_anchor() -> None:
+    steps = (await _chain(6)).steps(INV)
+    assert ChainVerifier.verify_page(steps[:3], after_seq=0, anchor=None).ok
+    assert ChainVerifier.verify_page(steps[3:], after_seq=3, anchor=steps[2]).ok
+    assert ChainVerifier.verify_page([], after_seq=6, anchor=steps[5]).ok
+    # The anchor is gone: the page cannot verify on its own.
+    assert not ChainVerifier.verify_page(steps[3:], after_seq=3, anchor=None).ok
+    # The anchor was altered (its hash no longer matches its content).
+    altered = steps[2].model_copy(update={"actor": "attacker"})
+    assert not ChainVerifier.verify_page(steps[3:], after_seq=3, anchor=altered).ok
+    # The first page no longer starts the chain; a later page skips a step.
+    assert not ChainVerifier.verify_page(steps[1:3], after_seq=0, anchor=None).ok
+    assert not ChainVerifier.verify_page(steps[4:], after_seq=3, anchor=steps[2]).ok
+
+
 async def test_audit_chain_is_linked_ordered_and_tamper_evident() -> None:
     writer = InMemoryTraceWriter(SCRUBBER, now=lambda: datetime(2026, 12, 10, tzinfo=UTC))
     for _ in range(3):
