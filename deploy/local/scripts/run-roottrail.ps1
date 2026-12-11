@@ -8,13 +8,14 @@
      callback HMAC keys) and refreshes the Mattermost bot token and Alertmanager intake token files
      from deploy/local/.env. Secret values are never printed.
   2. Sets ROOTTRAIL_PROFILE=local and the ROOTTRAIL__* settings (Postgres, alert source, the four
-     connections, the Ollama model, Mattermost).
+     connections, the Ollama model with reasoning off, Mattermost) and runs one investigation at
+     a time (ROOTTRAIL__INVESTIGATION__MAX_CONCURRENT=1: one local model serves every role).
   3. Applies the migrations (roottrail-worker job migrate, as roottrail_migrator).
   4. Starts the API and the worker as two background processes, logging to
      %LOCALAPPDATA%\RootTrail\logs\{api,worker}.log, and waits until both are ready.
 
   Prerequisites: deploy/local/scripts/up.ps1 (stack + Mattermost bootstrap), kind-demo.ps1
-  (Kubernetes + Git sources), Ollama serving the model (`ollama pull qwen3.6`), `uv sync` done.
+  (Kubernetes + Git sources), Ollama serving the model (`ollama pull qwen3:8b`, fits a 12 GB GPU; set ROOTTRAIL_OLLAMA_MODEL to use another), `uv sync` done.
 
 .EXAMPLE
   pwsh deploy/local/scripts/run-roottrail.ps1           # start
@@ -87,5 +88,5 @@ try {
 Write-Host ''
 Write-Host 'RootTrail is running. Next: pwsh deploy/local/scripts/onboard-demo.ps1 (once), then'
 Write-Host '  pwsh deploy/local/scripts/trigger-fault.ps1 -Mode errors -Minutes 3'
-Write-Host 'and watch the rt-shadow channel in Mattermost (http://localhost:8065).'
+Write-Host 'and watch the rt-shadow channel in Mattermost (http://127.0.0.1:8065).'
 Write-Host "Stop with: pwsh deploy/local/scripts/run-roottrail.ps1 -Stop"

@@ -6,6 +6,7 @@ Budget exhaustion before VERIFY still runs VERIFY on the reserve; a deadline dur
 """
 
 import asyncio
+import logging
 from datetime import timedelta
 from decimal import Decimal
 
@@ -407,3 +408,29 @@ async def test_run_claimed_fits_the_queue_callable(harness, canned) -> None:
         harness.investigations.rows[harness.investigation_id].status
         is InvestigationStatus.COMPLETED
     )
+
+
+async def test_phases_are_logged_with_ids_and_timings_only(
+    harness, canned, caplog: pytest.LogCaptureFixture
+) -> None:
+    """T098: the worker logs every phase start/end (ids, phase, status, duration; no content)."""
+    caplog.set_level(logging.INFO, logger="roottrail_investigation.pipeline.investigation_pipeline")
+    harness.script_happy_path()
+
+    await harness.run()
+
+    records = [r for r in caplog.records if r.name.endswith("investigation_pipeline")]
+    ended = [r for r in records if r.getMessage() == "investigation phase ended"]
+    phases = [r.__dict__["phase"] for r in ended]
+    for phase in ("CONTEXT", "PLAN", "GATHER", "HYPOTHESIZE", "VERIFY", "REPORT", "DELIVER"):
+        assert phase in phases
+    for record in ended:
+        assert record.__dict__["investigation_id"] == harness.investigation_id
+        assert record.__dict__["status"] == "ok"
+        assert isinstance(record.__dict__["duration_ms"], int)
+    [run_ended] = [r for r in records if r.getMessage() == "investigation run ended"]
+    assert run_ended.__dict__["status"] == InvestigationStatus.COMPLETED.value
+    allowed = {"investigation_id", "phase", "status", "error", "duration_ms"}
+    standard = set(logging.LogRecord("", 0, "", 0, "", None, None).__dict__) | {"message"}
+    for record in records:
+        assert set(record.__dict__) - standard <= allowed

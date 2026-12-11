@@ -1,0 +1,130 @@
+{
+ "_comment": "Recorded from the local stack (T098), trimmed and scrubbed; see test_redacting_connector_recorded.py",
+ "query": {
+  "capability": "LOGS_SEARCH",
+  "data_source": "local-elasticsearch",
+  "index_pattern": "podinfo-logs-*",
+  "query": "",
+  "range": {
+   "start": "2026-12-10T02:18:53.667895Z",
+   "end": "2026-12-11T02:18:53.667895Z"
+  },
+  "size": 50
+ },
+ "result": {
+  "status": "OK",
+  "executed_query": "POST /podinfo-logs-*/_search?ignore_unavailable=true&allow_no_indices=true {\"query\":{\"bool\":{\"must\":[{\"match_all\":{}}],\"filter\":[{\"range\":{\"@timestamp\":{\"gte\":\"2026-12-10T02:18:53.667895+00:00\",\"lte\":\"2026-12-11T02:18:53.667895+00:00\",\"format\":\"strict_date_optional_time\"}}}]}},\"size\":51,\"sort\":[{\"@timestamp\":{\"order\":\"desc\",\"unmapped_type\":\"date\"}},{\"_doc\":{\"order\":\"asc\"}}],\"track_total_hits\":10000}",
+  "range": {
+   "start": "2026-12-10T02:18:53.667895Z",
+   "end": "2026-12-11T02:18:53.667895Z"
+  },
+  "records": [
+   {
+    "kind": "log_line",
+    "timestamp": "2026-12-11T02:18:52.399000Z",
+    "message": "request started",
+    "index": "podinfo-logs-2026.12.11",
+    "document_id": "htPlYqIBwQ_g5uUQbLyQ",
+    "fields": {
+     "level": "debug",
+     "ts": "2026-12-11T02:18:52.399Z",
+     "caller": "http/logging.go:21",
+     "proto": "HTTP/1.1",
+     "uri": "/",
+     "method": "GET",
+     "remote": "172.18.0.5:41700",
+     "user-agent": "roottrail-loadgen",
+     "message_raw": "{\"level\":\"debug\",\"ts\":\"2026-12-11T02:18:52.399Z\",\"caller\":\"http/logging.go:21\",\"msg\":\"request started\",\"proto\":\"HTTP/1.1\",\"uri\":\"/\",\"method\":\"GET\",\"remote\":\"172.18.0.5:41700\",\"user-agent\":\"roottrail-loadgen\"}\n",
+     "stream": "stderr",
+     "attrs.logship": "podinfo",
+     "time": "2026-12-11T02:18:52.399657897Z",
+     "service": "podinfo",
+     "environment": "local"
+    },
+    "truncated": false
+   },
+   {
+    "kind": "log_line",
+    "timestamp": "2026-12-11T02:18:52.191000Z",
+    "message": "request started",
+    "index": "podinfo-logs-2026.12.11",
+    "document_id": "hdPlYqIBwQ_g5uUQbLyQ",
+    "fields": {
+     "level": "debug",
+     "ts": "2026-12-11T02:18:52.191Z",
+     "caller": "http/logging.go:21",
+     "proto": "HTTP/1.1",
+     "uri": "/env",
+     "method": "GET",
+     "remote": "172.18.0.5:41688",
+     "user-agent": "roottrail-loadgen",
+     "message_raw": "{\"level\":\"debug\",\"ts\":\"2026-12-11T02:18:52.191Z\",\"caller\":\"http/logging.go:21\",\"msg\":\"request started\",\"proto\":\"HTTP/1.1\",\"uri\":\"/env\",\"method\":\"GET\",\"remote\":\"172.18.0.5:41688\",\"user-agent\":\"roottrail-loadgen\"}\n",
+     "stream": "stderr",
+     "attrs.logship": "podinfo",
+     "time": "2026-12-11T02:18:52.191879834Z",
+     "service": "podinfo",
+     "environment": "local"
+    },
+    "truncated": false
+   },
+   {
+    "kind": "log_line",
+    "timestamp": "2026-12-11T02:18:51.975000Z",
+    "message": "request started",
+    "index": "podinfo-logs-2026.12.11",
+    "document_id": "hNPlYqIBwQ_g5uUQbLyQ",
+    "fields": {
+     "level": "debug",
+     "ts": "2026-12-11T02:18:51.974Z",
+     "caller": "http/logging.go:21",
+     "proto": "HTTP/1.1",
+     "uri": "/version",
+     "method": "GET",
+     "remote": "172.18.0.5:41682",
+     "user-agent": "roottrail-loadgen",
+     "message_raw": "{\"level\":\"debug\",\"ts\":\"2026-12-11T02:18:51.974Z\",\"caller\":\"http/logging.go:21\",\"msg\":\"request started\",\"proto\":\"HTTP/1.1\",\"uri\":\"/version\",\"method\":\"GET\",\"remote\":\"172.18.0.5:41682\",\"user-agent\":\"roottrail-loadgen\"}\n",
+     "stream": "stderr",
+     "attrs.logship": "podinfo",
+     "time": "2026-12-11T02:18:51.975303159Z",
+     "service": "podinfo",
+     "environment": "local"
+    },
+    "truncated": false
+   },
+   {
+    "kind": "log_line",
+    "timestamp": "2026-12-11T02:18:51.758000Z",
+    "message": "request started",
+    "index": "podinfo-logs-2026.12.11",
+    "document_id": "g9PlYqIBwQ_g5uUQbLyQ",
+    "fields": {
+     "level": "debug",
+     "ts": "2026-12-11T02:18:51.758Z",
+     "caller": "http/logging.go:21",
+     "proto": "HTTP/1.1",
+     "uri": "/api/info",
+     "method": "GET",
+     "remote": "172.18.0.5:41668",
+     "user-agent": "roottrail-loadgen",
+     "message_raw": "{\"level\":\"debug\",\"ts\":\"2026-12-11T02:18:51.758Z\",\"caller\":\"http/logging.go:21\",\"msg\":\"request started\",\"proto\":\"HTTP/1.1\",\"uri\":\"/api/info\",\"method\":\"GET\",\"remote\":\"172.18.0.5:41668\",\"user-agent\":\"roottrail-loadgen\"}\n",
+     "stream": "stderr",
+     "attrs.logship": "podinfo",
+     "time": "2026-12-11T02:18:51.758993141Z",
+     "service": "podinfo",
+     "environment": "local"
+    },
+    "truncated": false
+   }
+  ],
+  "next_page_token": null,
+  "source_link": "http://127.0.0.1:9200/podinfo-logs-*/_search?q=%28%2A%29%20AND%20%40timestamp%3A%5B2026-12-10T02%3A18%3A53.667895%2B00%3A00%20TO%202026-12-11T02%3A18%3A53.667895%2B00%3A00%5D",
+  "metadata": {
+   "flavour": "elasticsearch",
+   "total_hits": "10000",
+   "total_hits_relation": "gte",
+   "timed_out": "false",
+   "shards_failed": "0",
+   "signature_clusters": "[{\"signature\": \"request started\", \"count\": 50}]"
+  }
+ }
+}

@@ -7,7 +7,11 @@ from roottrail_llm.profiles.allowed_cidr_validator import (
     HostResolver,
     system_resolver,
 )
-from roottrail_llm.profiles.model_profiles_settings import ModelProfile, ModelProfilesSettings
+from roottrail_llm.profiles.model_profiles_settings import (
+    ModelProfile,
+    ModelProfilesSettings,
+    Reasoning,
+)
 from roottrail_llm.profiles.task_role import CHAT_ROLES, TaskRole
 
 __all__ = [
@@ -18,6 +22,7 @@ __all__ = [
     "HostResolver",
     "ModelProfile",
     "ModelProfilesSettings",
+    "Reasoning",
     "TaskRole",
     "system_resolver",
 ]

@@ -178,7 +178,7 @@ async def test_max_tokens_clamped_to_remaining_phase_budget() -> None:
     h.leave_main_phase_tokens(600)
     h.responses.append(httpx2.Response(200, json=OK))
     await h.chat()
-    sent = json.loads(h.requests[0].content)["max_completion_tokens"]
+    sent = json.loads(h.requests[0].content)["max_tokens"]
     prompt_estimate = h.trace.steps(INVESTIGATION)[0].content["promptEstimate"]
     assert sent == 600 - int(prompt_estimate)
     assert sent < 4096
@@ -189,7 +189,7 @@ async def test_verify_phase_may_spend_the_verifier_reserve() -> None:
     h.leave_main_phase_tokens(600)
     h.responses.append(httpx2.Response(200, json=OK))
     await h.chat(phase=TracePhase.VERIFY)
-    assert json.loads(h.requests[0].content)["max_completion_tokens"] == 4096
+    assert json.loads(h.requests[0].content)["max_tokens"] == 4096
 
 
 async def test_budget_exhausted_refuses_before_sending() -> None:

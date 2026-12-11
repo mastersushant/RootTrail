@@ -1,0 +1,91 @@
+{
+ "_comment": "Recorded from the local stack (T098), trimmed and scrubbed; see test_redacting_connector_recorded.py",
+ "query": {
+  "capability": "K8S_WORKLOAD_STATE",
+  "cluster": "kind-roottrail",
+  "namespace": "demo",
+  "kind": "Pod",
+  "range": {
+   "start": "2026-12-11T01:33:53.667895Z",
+   "end": "2026-12-11T02:18:53.667895Z"
+  }
+ },
+ "result": {
+  "status": "OK",
+  "executed_query": "GET /api/v1/namespaces/demo/pods?limit=500",
+  "range": {
+   "start": "2026-12-11T01:33:53.667895Z",
+   "end": "2026-12-11T02:18:53.667895Z"
+  },
+  "records": [
+   {
+    "kind": "workload_state",
+    "workload_kind": "Pod",
+    "namespace": "demo",
+    "name": "loadgen-c5cc8d9d9-l6whn",
+    "replicas_desired": null,
+    "replicas_ready": null,
+    "restarts": 0,
+    "images": [
+     "curlimages/curl:8.11.1"
+    ],
+    "node": "roottrail-control-plane",
+    "conditions": [
+     {
+      "type": "Phase",
+      "status": "Running",
+      "reason": null,
+      "message": null
+     },
+     {
+      "type": "PodReadyToStartContainers",
+      "status": "True",
+      "reason": null,
+      "message": null
+     },
+     {
+      "type": "Initialized",
+      "status": "True",
+      "reason": null,
+      "message": null
+     },
+     {
+      "type": "Ready",
+      "status": "True",
+      "reason": null,
+      "message": null
+     },
+     {
+      "type": "ContainersReady",
+      "status": "True",
+      "reason": null,
+      "message": null
+     },
+     {
+      "type": "PodScheduled",
+      "status": "True",
+      "reason": null,
+      "message": null
+     },
+     {
+      "type": "container/loadgen",
+      "status": "running",
+      "reason": null,
+      "message": null
+     }
+    ],
+    "resources": {
+     "loadgen.requests.memory": "32Mi",
+     "loadgen.limits.memory": "32Mi"
+    },
+    "truncated": false
+   }
+  ],
+  "next_page_token": null,
+  "source_link": "https://127.0.0.1:6443/api/v1/namespaces/demo/pods",
+  "metadata": {
+   "cluster": "kind-roottrail",
+   "connection": "local-kind"
+  }
+ }
+}

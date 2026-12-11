@@ -11,7 +11,12 @@ from typing import Any
 import pytest
 import structlog
 
-from roottrail_app.observability.logging import WITHHELD, RedactingProcessor, configure_logging
+from roottrail_app.observability.logging import (
+    DROPPED_KEY,
+    WITHHELD,
+    RedactingProcessor,
+    configure_logging,
+)
 from roottrail_safety.redaction import HmacPseudonymiser, PipelineRedactor, RedactionError
 
 SECRET = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"  # GitHub token shape
@@ -117,3 +122,29 @@ def test_configure_logging_is_idempotent(stream: io.StringIO) -> None:
     configure_logging(stream=stream)
     configure_logging(stream=stream)
     assert len(logging.getLogger().handlers) == 1
+
+
+def test_http_client_request_urls_are_not_logged(stream: io.StringIO) -> None:
+    """T098: httpx/elastic_transport log every request URL (PromQL, search terms) at INFO."""
+    for name in ("httpx", "httpx2", "elastic_transport.transport"):
+        logging.getLogger(name).info("HTTP Request: GET http://prom:9090/api/v1/query?query=up")
+    logging.getLogger("httpx").warning("connection pool full")
+    assert [line["event"] for line in _lines(stream)] == ["connection pool full"]
+
+
+def test_phase_events_keep_ids_phase_status_and_timing(stream: io.StringIO) -> None:
+    investigation_id = uuid.uuid4()
+    logging.getLogger("roottrail_investigation.pipeline").info(
+        "investigation phase ended",
+        extra={
+            "investigation_id": investigation_id,
+            "phase": "PLAN",
+            "status": "ok",
+            "error": None,
+            "duration_ms": 18_500,
+        },
+    )
+    (line,) = _lines(stream)
+    assert line["investigation_id"] == str(investigation_id)
+    assert (line["phase"], line["status"], line["duration_ms"]) == ("PLAN", "ok", 18_500)
+    assert DROPPED_KEY not in line

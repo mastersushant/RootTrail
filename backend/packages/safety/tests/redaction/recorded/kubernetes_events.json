@@ -1,0 +1,100 @@
+{
+ "_comment": "Recorded from the local stack (T098), trimmed and scrubbed; see test_redacting_connector_recorded.py",
+ "query": {
+  "capability": "K8S_EVENTS",
+  "cluster": "kind-roottrail",
+  "namespace": "demo",
+  "range": {
+   "start": "2026-12-11T01:18:53.667895Z",
+   "end": "2026-12-11T02:18:53.667895Z"
+  }
+ },
+ "result": {
+  "status": "OK",
+  "executed_query": "GET /api/v1/namespaces/demo/events?limit=500",
+  "range": {
+   "start": "2026-12-11T01:18:53.667895Z",
+   "end": "2026-12-11T02:18:53.667895Z"
+  },
+  "records": [
+   {
+    "kind": "k8s_event",
+    "namespace": "demo",
+    "type": "Normal",
+    "reason": "Pulled",
+    "message": "Container image \"ghcr.io/stefanprodan/podinfo:6.7.1\" already present on machine",
+    "involved_object": "Pod/podinfo-54c8d897c7-b2qdp",
+    "count": 1,
+    "first_timestamp": "2026-12-11T02:14:14Z",
+    "last_timestamp": "2026-12-11T02:14:14Z",
+    "truncated": false
+   },
+   {
+    "kind": "k8s_event",
+    "namespace": "demo",
+    "type": "Normal",
+    "reason": "SuccessfulDelete",
+    "message": "Deleted pod: podinfo-746b76d8c8-mrrtg",
+    "involved_object": "ReplicaSet/podinfo-746b76d8c8",
+    "count": 1,
+    "first_timestamp": "2026-12-11T02:14:14Z",
+    "last_timestamp": "2026-12-11T02:14:14Z",
+    "truncated": false
+   },
+   {
+    "kind": "k8s_event",
+    "namespace": "demo",
+    "type": "Normal",
+    "reason": "Scheduled",
+    "message": "Successfully assigned demo/podinfo-54c8d897c7-b2qdp to roottrail-control-plane",
+    "involved_object": "Pod/podinfo-54c8d897c7-b2qdp",
+    "count": 1,
+    "first_timestamp": "2026-12-11T02:14:13Z",
+    "last_timestamp": "2026-12-11T02:14:13Z",
+    "truncated": false
+   },
+   {
+    "kind": "k8s_event",
+    "namespace": "demo",
+    "type": "Warning",
+    "reason": "Unhealthy",
+    "message": "Readiness probe failed: Get \"http://10.244.0.11:9898/readyz\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)",
+    "involved_object": "Pod/podinfo-746b76d8c8-mrrtg",
+    "count": 39,
+    "first_timestamp": "2026-12-11T02:05:06Z",
+    "last_timestamp": "2026-12-11T02:10:06Z",
+    "truncated": false
+   },
+   {
+    "kind": "k8s_event",
+    "namespace": "demo",
+    "type": "Warning",
+    "reason": "Unhealthy",
+    "message": "Readiness probe failed: HTTP probe failed with statuscode: 500",
+    "involved_object": "Pod/podinfo-746b76d8c8-mrrtg",
+    "count": 2,
+    "first_timestamp": "2026-12-11T02:06:00Z",
+    "last_timestamp": "2026-12-11T02:06:31Z",
+    "truncated": false
+   },
+   {
+    "kind": "k8s_event",
+    "namespace": "demo",
+    "type": "Warning",
+    "reason": "Unhealthy",
+    "message": "Readiness probe failed: HTTP probe failed with statuscode: 503",
+    "involved_object": "Pod/podinfo-7dcd5c7bcf-p57np",
+    "count": 1,
+    "first_timestamp": "2026-12-11T02:05:18Z",
+    "last_timestamp": "2026-12-11T02:05:18Z",
+    "truncated": false
+   }
+  ],
+  "next_page_token": null,
+  "source_link": "https://127.0.0.1:6443/api/v1/namespaces/demo/events",
+  "metadata": {
+   "cluster": "kind-roottrail",
+   "connection": "local-kind"
+  }
+ }
+}

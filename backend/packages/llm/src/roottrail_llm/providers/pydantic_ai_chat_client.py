@@ -5,10 +5,16 @@ sent as ``response_format: {type: json_schema}`` (vLLM guided decoding) via ``Na
 the reply is validated by the same Pydantic model. Pydantic AI's own output retries are disabled:
 the single retry with the validation error appended belongs to the caller, so it is budgeted and
 traced like any other call (contracts/agent-structured-outputs.md).
+
+The profile's ``reasoning`` setting is sent as ``reasoning_effort`` (``off`` → ``"none"``, ``on`` →
+``"medium"``, ``default`` → not sent). The completion limit is sent as ``max_tokens``, which vLLM
+and Ollama both honour; Ollama ignores ``max_completion_tokens`` (Pydantic AI's default field), so
+the limit was not enforced there (T098: a 4096-token planner call produced 5288 tokens).
 """
 
 import time
 from collections.abc import Sequence
+from typing import Literal
 
 import httpx2
 import pydantic_ai
@@ -17,11 +23,12 @@ from pydantic_ai import Agent, NativeOutput, capture_run_messages
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
+from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.openai import OpenAIProvider
 
 from roottrail_llm.errors import ModelCallFailed, ModelOutputInvalid, ModelUnavailable
 from roottrail_llm.messages import ModelReply, Prompt, TokenUsage
-from roottrail_llm.profiles import ModelProfile
+from roottrail_llm.profiles import ModelProfile, Reasoning
 from roottrail_llm.providers.openai_client import (
     RETRYABLE_STATUS_CODES,
     build_async_openai,
@@ -30,6 +37,11 @@ from roottrail_llm.providers.openai_client import (
 
 # A server process must not print Pydantic AI's interactive banner.
 pydantic_ai.BANNER_ENABLED = False
+
+_REASONING_EFFORT: dict[Reasoning, Literal["none", "medium"]] = {
+    Reasoning.OFF: "none",
+    Reasoning.ON: "medium",
+}
 
 
 class PydanticAiChatClient:
@@ -48,7 +60,11 @@ class PydanticAiChatClient:
         self._profile = profile
         provider = OpenAIProvider(openai_client=build_async_openai(profile, api_key, http_client))
         self._agent: Agent[None, str] = Agent(
-            OpenAIChatModel(profile.model, provider=provider),
+            OpenAIChatModel(
+                profile.model,
+                provider=provider,
+                profile=OpenAIModelProfile(openai_chat_supports_max_completion_tokens=False),
+            ),
             name=f"roottrail-{profile_name}",
             tools=(),
             toolsets=(),
@@ -72,6 +88,9 @@ class PydanticAiChatClient:
             settings["max_tokens"] = max_tokens
         if self._profile.temperature is not None:
             settings["temperature"] = self._profile.temperature
+        effort = _REASONING_EFFORT.get(self._profile.reasoning)
+        if effort is not None:
+            settings["openai_reasoning_effort"] = effort
         started = time.monotonic()
         with capture_run_messages() as messages:
             try:

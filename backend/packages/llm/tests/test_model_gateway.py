@@ -273,7 +273,10 @@ async def test_max_tokens_clamped_to_caller_budget(
 ) -> None:
     vllm.reply(httpx2.Response(200, json=completion(json.dumps(PLAN_JSON))))
     reply = await make_gateway().chat(TaskRole.ANALYST, PROMPT, QueryPlan, max_tokens=700)
-    assert vllm.body()["max_completion_tokens"] == 700
+    body = vllm.body()
+    # `max_tokens` (vLLM and Ollama honour it; Ollama ignores `max_completion_tokens`, T098).
+    assert body["max_tokens"] == 700
+    assert "max_completion_tokens" not in body
     assert reply.max_tokens == 700
 
 
@@ -282,7 +285,40 @@ async def test_max_tokens_never_above_profile_limit(
 ) -> None:
     vllm.reply(httpx2.Response(200, json=completion(json.dumps(PLAN_JSON))))
     await make_gateway().chat(TaskRole.ANALYST, PROMPT, QueryPlan, max_tokens=100_000)
-    assert vllm.body()["max_completion_tokens"] == 4096
+    assert vllm.body()["max_tokens"] == 4096
+
+
+# --- reasoning ("thinking") ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("reasoning", "effort"),
+    [("off", "none"), ("on", "medium"), ("default", None), (None, None)],
+)
+async def test_reasoning_setting_sends_reasoning_effort(
+    vllm: FakeVllm,
+    make_gateway: Callable[..., ModelGateway],
+    reasoning: str | None,
+    effort: str | None,
+) -> None:
+    """`reasoning: off` sends `reasoning_effort: "none"` (honoured by vLLM and by Ollama's
+    OpenAI-compatible API, which ignores `think`/`chat_template_kwargs` there; T098)."""
+    data = settings_dict()
+    if reasoning is not None:
+        data["profiles"]["small-fast"]["reasoning"] = reasoning
+    vllm.reply(httpx2.Response(200, json=completion(json.dumps(PLAN_JSON))))
+    await make_gateway(**data).chat(TaskRole.PLANNER, PROMPT, QueryPlan)
+    body = vllm.body()
+    assert body.get("reasoning_effort") == effort
+    assert "think" not in body
+    assert body["temperature"] == 0.0  # sampling settings are still sent
+
+
+def test_reasoning_setting_is_validated() -> None:
+    data = settings_dict()
+    data["profiles"]["small-fast"]["reasoning"] = "maybe"
+    with pytest.raises(ValueError, match="reasoning"):
+        ModelProfilesSettings.model_validate(data)
 
 
 def test_clamp_max_tokens() -> None:

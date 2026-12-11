@@ -22,6 +22,8 @@ from roottrail_investigation.pipeline.prompt_envelope import (
 from roottrail_investigation.pipeline.schemas import TOOL_NAMES
 from roottrail_investigation.pipeline.tool_definitions import (
     TOOLS,
+    GitRecentChangesInput,
+    LogsSearchInput,
     ToolArgumentsInvalid,
     ToolWindow,
     tool_definition,
@@ -160,3 +162,42 @@ async def test_flag_is_written_as_a_trace_step(harness) -> None:
     [step] = harness.steps()
     assert step.content == {"subject": "E2", "rules": ["override-instructions"]}
     assert step.actor == "injection-detector"
+
+
+def test_list_arguments_accept_a_single_string_or_null(canned) -> None:
+    """T098: the planner sent ``"paths": "deploy/"``; a lone string is one path, null is none.
+    The coercion is in the input model, so the executor and the MCP tools behave alike."""
+    git = tool_definition("git.recent_changes")
+    base = {"repo": "r", "since": canned.T_START.isoformat(), "until": canned.NOW.isoformat()}
+    args = git.parse_args({**base, "paths": "deploy/"})
+    assert isinstance(args, GitRecentChangesInput)
+    assert args.paths == ["deploy/"]
+    args = git.parse_args({**base, "paths": None})
+    assert isinstance(args, GitRecentChangesInput)
+    assert args.paths == []
+    with pytest.raises(ToolArgumentsInvalid):
+        git.parse_args({**base, "paths": 7})
+    logs = tool_definition("logs.search")
+    logs_args = logs.parse_args(
+        {
+            "dataSource": canned.LOGS,
+            "indexPattern": "x-*",
+            "query": "",
+            "start": canned.T_START.isoformat(),
+            "end": canned.NOW.isoformat(),
+            "fields": "level",
+        }
+    )
+    assert isinstance(logs_args, LogsSearchInput)
+    assert logs_args.fields == ["level"]
+
+
+def test_tool_schemas_describe_arrays_and_timestamps() -> None:
+    """Every list argument says it is a JSON array and every time argument says ISO-8601, in the
+    published input schema (what the MCP tools and the planner see)."""
+    for definition in TOOLS.values():
+        for name, prop in definition.input_schema()["properties"].items():
+            if prop.get("type") == "array":
+                assert "JSON array" in prop.get("description", ""), (definition.name, name)
+            if prop.get("format") == "date-time":
+                assert "ISO-8601" in prop.get("description", ""), (definition.name, name)

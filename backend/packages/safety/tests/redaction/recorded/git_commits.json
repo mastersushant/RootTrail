@@ -1,0 +1,63 @@
+{
+ "_comment": "Recorded from the local stack (T098), trimmed and scrubbed; see test_redacting_connector_recorded.py",
+ "query": {
+  "capability": "GIT_RECENT_CHANGES",
+  "repo": "file:///C:/Users/demo/AppData/Local/RootTrail/demo-repo",
+  "range": {
+   "start": "2026-12-08T04:18:53.667895Z",
+   "end": "2026-12-11T02:18:53.667895Z"
+  }
+ },
+ "result": {
+  "status": "OK",
+  "executed_query": "git --no-pager --literal-pathspecs log --no-color --no-decorate --no-ext-diff --no-textconv --numstat --format=%x1e%H%x1f%an%x1f%cI%x1f%s%x1f --since=2026-12-08T04:18:53Z --until=2026-12-11T02:18:53Z --max-count=1000 --end-of-options refs/heads/main --",
+  "range": {
+   "start": "2026-12-08T04:18:53.667895Z",
+   "end": "2026-12-11T02:18:53.667895Z"
+  },
+  "records": [
+   {
+    "kind": "commit",
+    "sha": "56b6eb2bb704e6457e5c83ee00f39eed30815c5e",
+    "author": "RootTrail Demo",
+    "committed_at": "2026-12-11T02:14:11Z",
+    "title": "revert(podinfo): roll back the error-handling change",
+    "files_changed": 1,
+    "insertions": 2,
+    "deletions": 2,
+    "link": null,
+    "truncated": false
+   },
+   {
+    "kind": "commit",
+    "sha": "af27fde881b4199dd243448dedce1b544702c74b",
+    "author": "RootTrail Demo",
+    "committed_at": "2026-12-11T02:03:02Z",
+    "title": "deploy(podinfo): enable the new error-handling path",
+    "files_changed": 1,
+    "insertions": 2,
+    "deletions": 2,
+    "link": null,
+    "truncated": false
+   },
+   {
+    "kind": "commit",
+    "sha": "c4e9931501b43b909443dc504055c7d0f7c4fae2",
+    "author": "RootTrail Demo",
+    "committed_at": "2026-12-11T00:04:40Z",
+    "title": "revert(podinfo): roll back the error-handling change",
+    "files_changed": 1,
+    "insertions": 2,
+    "deletions": 2,
+    "link": null,
+    "truncated": false
+   }
+  ],
+  "next_page_token": null,
+  "source_link": "file:///C:/Users/demo/AppData/Local/RootTrail/demo-repo",
+  "metadata": {
+   "repo": "file:///C:/Users/demo/AppData/Local/RootTrail/demo-repo",
+   "connection": "demo-repo"
+  }
+ }
+}

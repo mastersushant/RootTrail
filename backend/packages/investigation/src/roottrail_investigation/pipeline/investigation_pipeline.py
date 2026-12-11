@@ -25,10 +25,12 @@ VERIFY; the RCA is then "UNVERIFIED - partial" with capped confidence.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import logging
+import time
 import uuid
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Generator
 from dataclasses import dataclass, field, replace
 from typing import Any, Final, Protocol
 
@@ -105,6 +107,35 @@ MODEL_UNAVAILABLE: Final = "MODEL_UNAVAILABLE"
 _UNVERIFIED: Final = frozenset(
     {VerificationStatus.UNVERIFIED_KILL_SWITCH, VerificationStatus.UNVERIFIED_DEADLINE}
 )
+
+
+@contextlib.contextmanager
+def _logged_phase(investigation_id: uuid.UUID, phase: TracePhase) -> Generator[None]:
+    """``phase_scope`` plus one log line per phase start and end, carrying ids, the phase, the
+    duration and the error type only (T008: logs never carry content)."""
+    started = time.monotonic()
+    error: str | None = None
+    with phase_scope(phase):
+        _log.info(
+            "investigation phase started",
+            extra={"investigation_id": investigation_id, "phase": phase.value},
+        )
+        try:
+            yield
+        except BaseException as exc:
+            error = type(exc).__name__
+            raise
+        finally:
+            _log.info(
+                "investigation phase ended",
+                extra={
+                    "investigation_id": investigation_id,
+                    "phase": phase.value,
+                    "status": "ok" if error is None else "error",
+                    "error": error,
+                    "duration_ms": int((time.monotonic() - started) * 1000),
+                },
+            )
 
 
 class ClaimedRun(Protocol):
@@ -213,6 +244,32 @@ class InvestigationPipeline:
     ) -> PipelineResult:
         """Run one investigation to an end state. ``cancel`` is the worker's handle (T106)."""
         token = cancel or CancelToken()
+        started = time.monotonic()
+        _log.info("investigation run started", extra={"investigation_id": investigation_id})
+        try:
+            result = await self._run(investigation_id, token)
+        except BaseException as exc:
+            _log.info(
+                "investigation run ended",
+                extra={
+                    "investigation_id": investigation_id,
+                    "status": "error",
+                    "error": type(exc).__name__,
+                    "duration_ms": int((time.monotonic() - started) * 1000),
+                },
+            )
+            raise
+        _log.info(
+            "investigation run ended",
+            extra={
+                "investigation_id": investigation_id,
+                "status": result.status.value,
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            },
+        )
+        return result
+
+    async def _run(self, investigation_id: uuid.UUID, token: CancelToken) -> PipelineResult:
         investigation = await self._investigations.get(investigation_id)
         if investigation is None:
             raise NotFoundError(f"investigation {investigation_id} not found")
@@ -357,7 +414,7 @@ class InvestigationPipeline:
         run.cancel.raise_if_cancelled()
 
     async def _investigate(self, run: RunContext, progress: _Progress) -> None:
-        with phase_scope(TracePhase.CONTEXT):
+        with _logged_phase(run.investigation_id, TracePhase.CONTEXT):
             await self._context.run(run)
         await self._checkpoint(run)
         try:
@@ -370,7 +427,7 @@ class InvestigationPipeline:
             await self._short_circuit(run, None)
         await self._checkpoint(run)
         try:
-            with phase_scope(TracePhase.HYPOTHESIZE):
+            with _logged_phase(run.investigation_id, TracePhase.HYPOTHESIZE):
                 progress.candidates = await self._hypothesize.run(run)
         except BudgetExhausted as exc:
             progress.exhaust(exc.limit)
@@ -380,7 +437,7 @@ class InvestigationPipeline:
                 step_type=TraceStepType.BUDGET_EVENT,
             )
         await self._checkpoint(run)
-        with phase_scope(TracePhase.VERIFY):
+        with _logged_phase(run.investigation_id, TracePhase.VERIFY):
             progress.verify = await self._verify.run(run, progress.candidates)
         progress.exhaust(progress.verify.exhausted)
         await self._checkpoint(run)
@@ -410,11 +467,11 @@ class InvestigationPipeline:
                 - self._settings.hypothesize_floor_seconds
             )
             async with asyncio.timeout(max(seconds, 0.001)):
-                with phase_scope(phase):
+                with _logged_phase(run.investigation_id, phase):
                     plan = await self._plan.plan(run, phase, round_no)
                 if plan is None or not plan.intents:
                     return
-                with phase_scope(TracePhase.GATHER):
+                with _logged_phase(run.investigation_id, TracePhase.GATHER):
                     await self._executor.execute(run, TracePhase.GATHER, plan.intents)
             await self._checkpoint(run)
             if plan.done:
@@ -515,7 +572,7 @@ class InvestigationPipeline:
         progress.status = InvestigationStatus.REPORTING
         auto_resolved = await self._auto_resolved(run)
         request = ReportRequest(calibration, outcome, progress.exhausted, auto_resolved)
-        with phase_scope(TracePhase.REPORT):
+        with _logged_phase(run.investigation_id, TracePhase.REPORT):
             record = await self._race(token, self._report.run(run, request))
         await self._transition(
             run.investigation_id, InvestigationStatus.REPORTING, InvestigationStatus.COMPLETED
@@ -535,7 +592,7 @@ class InvestigationPipeline:
 
     async def _deliver(self, run: RunContext, version: int) -> bool:
         try:
-            with phase_scope(TracePhase.DELIVER):
+            with _logged_phase(run.investigation_id, TracePhase.DELIVER):
                 await self._publisher.publish(run.investigation_id, version)
         except Exception as exc:  # noqa: BLE001 - delivery records its own failures (T093)
             _log.error("RCA hand-off to delivery failed", extra={"error": type(exc).__name__})
@@ -692,7 +749,7 @@ class InvestigationPipeline:
             calibration, outcome, progress.exhausted, halted=halted, use_summarizer=False
         )
         try:
-            with phase_scope(TracePhase.REPORT):
+            with _logged_phase(run.investigation_id, TracePhase.REPORT):
                 record = await self._report.run(run, request)
         except Exception as exc:  # noqa: BLE001 - the end state must still be recorded
             _log.error("partial RCA not stored", extra={"error": type(exc).__name__})

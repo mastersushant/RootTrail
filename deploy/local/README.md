@@ -137,7 +137,7 @@ pwsh deploy/local/scripts/run-roottrail.ps1 -Stop
 ```
 
 Prerequisites: this stack (`up.ps1`, including the Mattermost bootstrap), `kind-demo.ps1`, Ollama
-serving `qwen3.6` on `http://localhost:11434/v1` (override with `$env:ROOTTRAIL_OLLAMA_MODEL` /
+serving `qwen3:8b` (fits a 12 GB GPU; larger models that spill into RAM can exhaust memory next to the Docker stack) on `http://localhost:11434/v1` (override with `$env:ROOTTRAIL_OLLAMA_MODEL` /
 `$env:ROOTTRAIL_OLLAMA_URL`) and `uv sync --all-packages`.
 
 | Piece | Value |

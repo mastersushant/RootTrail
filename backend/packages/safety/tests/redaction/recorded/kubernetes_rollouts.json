@@ -1,0 +1,65 @@
+{
+ "_comment": "Recorded from the local stack (T098), trimmed and scrubbed; see test_redacting_connector_recorded.py",
+ "query": {
+  "capability": "K8S_ROLLOUT_HISTORY",
+  "cluster": "kind-roottrail",
+  "namespace": "demo",
+  "deployment": "podinfo",
+  "range": {
+   "start": "2026-12-08T04:18:53.667895Z",
+   "end": "2026-12-11T02:18:53.667895Z"
+  }
+ },
+ "result": {
+  "status": "OK",
+  "executed_query": "GET /apis/apps/v1/namespaces/demo/deployments/podinfo; GET /apis/apps/v1/namespaces/demo/replicasets?labelSelector=app%3Dpodinfo&limit=500",
+  "range": {
+   "start": "2026-12-08T04:18:53.667895Z",
+   "end": "2026-12-11T02:18:53.667895Z"
+  },
+  "records": [
+   {
+    "kind": "rollout",
+    "namespace": "demo",
+    "deployment": "podinfo",
+    "revision": 7,
+    "images": [
+     "ghcr.io/stefanprodan/podinfo:6.7.1"
+    ],
+    "change_cause": "git 56b6eb2: revert(podinfo): roll back the error-handling change",
+    "created_at": "2026-12-11T02:14:13Z",
+    "truncated": false
+   },
+   {
+    "kind": "rollout",
+    "namespace": "demo",
+    "deployment": "podinfo",
+    "revision": 6,
+    "images": [
+     "ghcr.io/stefanprodan/podinfo:6.7.1"
+    ],
+    "change_cause": "git af27fde: deploy(podinfo): enable the new error-handling path",
+    "created_at": "2026-12-11T02:05:04Z",
+    "truncated": false
+   },
+   {
+    "kind": "rollout",
+    "namespace": "demo",
+    "deployment": "podinfo",
+    "revision": 5,
+    "images": [
+     "ghcr.io/stefanprodan/podinfo:6.7.1"
+    ],
+    "change_cause": "git c4e9931: revert(podinfo): roll back the error-handling change",
+    "created_at": "2026-12-11T00:14:28Z",
+    "truncated": false
+   }
+  ],
+  "next_page_token": null,
+  "source_link": "https://127.0.0.1:6443/apis/apps/v1/namespaces/demo/deployments/podinfo",
+  "metadata": {
+   "cluster": "kind-roottrail",
+   "connection": "local-kind"
+  }
+ }
+}

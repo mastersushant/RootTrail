@@ -12,6 +12,10 @@ Every invocation:
 * is bounded by a timeout and an output cap; on seconds, cancellation or an exceeded cap the process
   is killed.
 
+On a Windows event loop without subprocess support (``SelectorEventLoop``, which psycopg's async
+driver requires and the worker uses there), the same argv and environment run through
+``subprocess.Popen`` with the pipes read by worker threads, under the same bounds.
+
 Credentials (an HTTP ``Authorization`` header for ``fetch``) are passed through
 ``GIT_CONFIG_COUNT``/``GIT_CONFIG_KEY_n``/``GIT_CONFIG_VALUE_n`` environment variables, never on the
 command line, and never appear in an exception or a log record.
@@ -27,9 +31,10 @@ import contextlib
 import os
 import shutil
 import signal
+import subprocess
 import sys
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Final
+from typing import IO, TYPE_CHECKING, Final
 
 from roottrail_connectors.spi import ReadOnlyViolation, SourceTimeout, SourceUnavailable
 
@@ -95,7 +100,13 @@ class GitCli:
         allowed_protocols: Sequence[str] = DEFAULT_ALLOWED_PROTOCOLS,
         git_executable: str | None = None,
         ssh_command: str | None = None,
+        threaded: bool | None = None,
     ) -> None:
+        """``threaded``: run git with ``subprocess.Popen`` and worker threads instead of the event
+        loop's subprocess support. ``None`` (default) decides per call: threads only on a Windows
+        event loop without subprocess support (the ``SelectorEventLoop`` psycopg requires, which
+        the worker and api run on Windows).
+        """
         protocols = tuple(dict.fromkeys(p.strip().lower() for p in allowed_protocols))
         if not protocols or any(p not in _KNOWN_PROTOCOLS for p in protocols):
             msg = "allowed_protocols must be a non-empty subset of https, ssh, file, http, git"
@@ -109,6 +120,7 @@ class GitCli:
         self._protocols = protocols
         self._git = executable
         self._ssh_command = ssh_command
+        self._threaded = threaded
         self._home = repo_dir.parent / f".{repo_dir.name}-home"
         self._hooks = self._home / "no-hooks"
         self.invocations = 0
@@ -145,18 +157,28 @@ class GitCli:
 
         ``secret_config`` entries become ``GIT_CONFIG_KEY_n``/``GIT_CONFIG_VALUE_n`` for this one
         process (e.g. ``http.extraHeader``); they are never logged or put in an exception.
-        Raises ``ReadOnlyViolation`` (refused argv, nothing started) or ``SourceTimeout``.
+        Raises ``ReadOnlyViolation`` (refused argv, nothing started), ``SourceTimeout``, or
+        ``SourceUnavailable`` when no process could be started (with a safe code: error type and
+        errno, never a path or an argument).
         """
         args = list(argv)
         self.check(args)
-        self._home.mkdir(parents=True, exist_ok=True)
-        self._hooks.mkdir(parents=True, exist_ok=True)
+        try:
+            self._home.mkdir(parents=True, exist_ok=True)
+            self._hooks.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise SourceUnavailable(
+                f"git: the mirror cache is not writable ({_os_error_code(exc)})"
+            ) from None
         env = self.environment(seconds=seconds, secret_config=secret_config)
+        command = [self._git, *args]
         self.invocations += 1
+        threaded = self._threaded if self._threaded is not None else not _loop_runs_subprocesses()
+        if threaded:
+            return await _run_threaded(command, self._repo_dir, env, seconds, output_cap)
         try:
             process = await asyncio.create_subprocess_exec(
-                self._git,
-                *args,
+                *command,
                 cwd=self._repo_dir,
                 env=env,
                 stdin=asyncio.subprocess.DEVNULL,
@@ -164,8 +186,15 @@ class GitCli:
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=sys.platform != "win32",
             )
-        except OSError:
-            raise SourceUnavailable("git: the git process could not be started") from None
+        except OSError as exc:
+            raise SourceUnavailable(
+                f"git: the git process could not be started ({_os_error_code(exc)})"
+            ) from None
+        except NotImplementedError:
+            raise SourceUnavailable(
+                "git: the git process could not be started"
+                " (NotImplementedError: the event loop cannot run subprocesses)"
+            ) from None
         try:
             async with asyncio.timeout(seconds):
                 stdout, stderr, truncated = await _collect(process, output_cap)
@@ -276,11 +305,7 @@ async def _kill(process: asyncio.subprocess.Process) -> None:
     machines only): ``taskkill /T`` ends the process tree.
     """
     if process.returncode is None:
-        if sys.platform == "win32":
-            await _taskkill_tree(process.pid)
-        else:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(process.pid, signal.SIGKILL)
+        await _kill_tree(process.pid)
         with contextlib.suppress(ProcessLookupError):
             process.kill()
     with contextlib.suppress(TimeoutError, ProcessLookupError):
@@ -288,20 +313,135 @@ async def _kill(process: asyncio.subprocess.Process) -> None:
             await process.wait()
 
 
-async def _taskkill_tree(pid: int) -> None:
+async def _kill_tree(pid: int) -> None:
+    if sys.platform == "win32":
+        # A blocking ``subprocess.run`` in a worker thread: works on every event loop, including
+        # the SelectorEventLoop that cannot start subprocesses itself.
+        await asyncio.to_thread(_taskkill_tree_blocking, pid)
+    else:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pid, signal.SIGKILL)
+
+
+def _taskkill_tree_blocking(pid: int) -> None:
     taskkill = shutil.which("taskkill")
     if taskkill is None:
         return
-    with contextlib.suppress(OSError, TimeoutError):
-        killer = await asyncio.create_subprocess_exec(
-            taskkill,
-            "/F",
-            "/T",
-            "/PID",
-            str(pid),
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [taskkill, "/F", "/T", "/PID", str(pid)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=_KILL_WAIT_SECONDS,
+            check=False,
         )
-        async with asyncio.timeout(_KILL_WAIT_SECONDS):
-            await killer.wait()
+
+
+# --- event loops without subprocess support (Windows SelectorEventLoop) -------------------------
+
+
+def _loop_runs_subprocesses() -> bool:
+    """``False`` on a Windows event loop other than the Proactor loop.
+
+    The worker and api run on ``asyncio.SelectorEventLoop`` on Windows (psycopg's async driver
+    requires it), and that loop raises ``NotImplementedError`` from ``create_subprocess_exec``.
+    """
+    if sys.platform == "win32":
+        return isinstance(asyncio.get_running_loop(), asyncio.ProactorEventLoop)
+    return True
+
+
+def _os_error_code(exc: OSError) -> str:
+    """A safe diagnostic code for an ``OSError``: type and errno only, never the path."""
+    return f"{type(exc).__name__}, errno {exc.errno}"
+
+
+def _start_popen(
+    command: Sequence[str], cwd: Path, env: Mapping[str, str]
+) -> subprocess.Popen[bytes]:
+    """Start git (process creation only; it does not wait, so it may run on the event loop)."""
+    try:
+        return subprocess.Popen(  # noqa: S603 - fixed argv checked by GitCli.check, no shell
+            command,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=sys.platform != "win32",
+        )
+    except OSError as exc:
+        raise SourceUnavailable(
+            f"git: the git process could not be started ({_os_error_code(exc)})"
+        ) from None
+
+
+async def _run_threaded(
+    command: Sequence[str], cwd: Path, env: Mapping[str, str], seconds: float, output_cap: int
+) -> GitOutput:
+    """``GitCli.run`` on ``subprocess.Popen``: pipes read by worker threads, same bounds."""
+    process = _start_popen(command, cwd, env)
+    stdout_pipe, stderr_pipe = process.stdout, process.stderr
+    assert stdout_pipe is not None  # noqa: S101 - PIPE was requested
+    assert stderr_pipe is not None  # noqa: S101 - PIPE was requested
+    loop = asyncio.get_running_loop()
+    stdout_job = loop.run_in_executor(None, _read_capped_blocking, stdout_pipe, output_cap)
+    stderr_job = loop.run_in_executor(None, _drain_stderr_blocking, stderr_pipe)
+    try:
+        try:
+            async with asyncio.timeout(seconds):
+                stdout, truncated = await asyncio.shield(stdout_job)
+                if truncated:
+                    await _kill_popen(process)
+                    return GitOutput(returncode=0, stdout=stdout, stderr=b"", truncated=True)
+                stderr = await asyncio.shield(stderr_job)
+                returncode = await asyncio.to_thread(process.wait)
+        except TimeoutError:
+            await _kill_popen(process)
+            raise SourceTimeout("git: command exceeded its timeout") from None
+        except BaseException:
+            await _kill_popen(process)
+            raise
+    finally:
+        # The readers end at EOF once git (and its helpers) exited; close the pipes only then
+        # (closing a pipe another thread is blocked reading would block on its buffer lock).
+        _, pending = await asyncio.wait({stdout_job, stderr_job}, timeout=_KILL_WAIT_SECONDS)
+        if not pending:
+            stdout_pipe.close()
+            stderr_pipe.close()
+    return GitOutput(returncode=returncode, stdout=stdout, stderr=stderr, truncated=False)
+
+
+async def _kill_popen(process: subprocess.Popen[bytes]) -> None:
+    if process.poll() is None:
+        await _kill_tree(process.pid)
+        with contextlib.suppress(OSError):
+            process.kill()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        await asyncio.to_thread(process.wait, _KILL_WAIT_SECONDS)
+
+
+def _read_capped_blocking(stream: IO[bytes], cap: int) -> tuple[bytes, bool]:
+    """Read a pipe (unbuffered, whatever is available) up to ``cap`` bytes or EOF."""
+    fd = stream.fileno()
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        chunk = os.read(fd, _READ_CHUNK)
+        if not chunk:
+            return b"".join(chunks), False
+        if size + len(chunk) > cap:
+            chunks.append(chunk[: cap - size])
+            return b"".join(chunks), True
+        chunks.append(chunk)
+        size += len(chunk)
+
+
+def _drain_stderr_blocking(stream: IO[bytes]) -> bytes:
+    data, cut = _read_capped_blocking(stream, _STDERR_CAP)
+    if cut:
+        fd = stream.fileno()
+        while os.read(fd, _READ_CHUNK):
+            pass
+    return data

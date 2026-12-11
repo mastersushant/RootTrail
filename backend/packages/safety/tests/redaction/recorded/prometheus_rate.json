@@ -1,0 +1,119 @@
+{
+ "_comment": "Recorded from the local stack (T098), trimmed and scrubbed; see test_redacting_connector_recorded.py",
+ "query": {
+  "capability": "METRICS_RANGE_QUERY",
+  "data_source": "local-prometheus",
+  "promql": "rate(http_requests_total{service=\"podinfo\"}[5m])",
+  "range": {
+   "start": "2026-12-11T01:33:53.667895Z",
+   "end": "2026-12-11T02:18:53.667895Z"
+  }
+ },
+ "result": {
+  "status": "OK",
+  "executed_query": "GET /api/v1/query_range?query=rate(http_requests_total{service=\"podinfo\"}[5m])&start=2026-12-11T01:33:53.667Z&end=2026-12-11T02:18:53.667Z&step=10&timeout=30",
+  "range": {
+   "start": "2026-12-11T01:33:53.667895Z",
+   "end": "2026-12-11T02:18:53.667895Z"
+  },
+  "records": [
+   {
+    "kind": "series",
+    "labels": {
+     "cluster": "kind-roottrail",
+     "instance": "roottrail-control-plane:30898",
+     "job": "podinfo",
+     "namespace": "demo",
+     "service": "podinfo",
+     "status": "200"
+    },
+    "points": [
+     {
+      "timestamp": "2026-12-11T01:33:53.667000Z",
+      "value": 2.23448275862069
+     },
+     {
+      "timestamp": "2026-12-11T01:34:13.667000Z",
+      "value": 2.23448275862069
+     },
+     {
+      "timestamp": "2026-12-11T01:34:33.667000Z",
+      "value": 2.231034482758621
+     },
+     {
+      "timestamp": "2026-12-11T01:34:53.667000Z",
+      "value": 2.23448275862069
+     }
+    ],
+    "truncated": true
+   },
+   {
+    "kind": "series",
+    "labels": {
+     "cluster": "kind-roottrail",
+     "instance": "roottrail-control-plane:30898",
+     "job": "podinfo",
+     "namespace": "demo",
+     "service": "podinfo",
+     "status": "400"
+    },
+    "points": [
+     {
+      "timestamp": "2026-12-11T02:05:53.667000Z",
+      "value": 0.020867999999999998
+     },
+     {
+      "timestamp": "2026-12-11T02:06:03.667000Z",
+      "value": 0.02753466666666667
+     },
+     {
+      "timestamp": "2026-12-11T02:06:13.667000Z",
+      "value": 0.023333333333333334
+     },
+     {
+      "timestamp": "2026-12-11T02:06:23.667000Z",
+      "value": 0.023333333333333334
+     }
+    ],
+    "truncated": false
+   },
+   {
+    "kind": "series",
+    "labels": {
+     "cluster": "kind-roottrail",
+     "instance": "roottrail-control-plane:30898",
+     "job": "podinfo",
+     "namespace": "demo",
+     "service": "podinfo",
+     "status": "409"
+    },
+    "points": [
+     {
+      "timestamp": "2026-12-11T02:05:53.667000Z",
+      "value": 0.012100666666666666
+     },
+     {
+      "timestamp": "2026-12-11T02:06:03.667000Z",
+      "value": 0.015434000000000002
+     },
+     {
+      "timestamp": "2026-12-11T02:06:13.667000Z",
+      "value": 0.013333333333333334
+     },
+     {
+      "timestamp": "2026-12-11T02:06:23.667000Z",
+      "value": 0.013333333333333334
+     }
+    ],
+    "truncated": false
+   }
+  ],
+  "next_page_token": null,
+  "source_link": "http://127.0.0.1:9090/graph?g0.expr=rate%28http_requests_total%7Bservice%3D%22podinfo%22%7D%5B5m%5D%29&g0.tab=0&g0.range_input=2700s&g0.end_input=2026-12-11T02%3A18%3A53.667Z",
+  "metadata": {
+   "series_total": "8",
+   "result_type": "matrix",
+   "step_s": "10"
+  }
+ }
+}

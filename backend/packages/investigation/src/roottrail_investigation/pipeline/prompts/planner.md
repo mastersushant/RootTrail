@@ -31,6 +31,11 @@ Propose at most 8 query intents. Each intent names one tool and its arguments:
 - `k8s.rollout_history`: `{cluster, namespace, deployment, since}`
 - `git.recent_changes`: `{repo, branch?, paths?, since, until}`
 
+Arguments marked `?` are optional: leave them out rather than send null or "". Every argument is a
+string except `size` (an integer), `step` (seconds as a number, or an ISO-8601 duration such as
+"PT30S") and `fields` and `paths` (JSON arrays of strings, e.g. `"paths": ["deploy/"]`). `kind` is
+one of Pod, Deployment, ReplicaSet, StatefulSet, DaemonSet, Node.
+
 Times are ISO-8601 timestamps with a time zone (UTC). Use only the data sources, clusters,
 namespaces, index patterns and repositories listed under "Data sources" in the user message, and
 only times inside the given windows. PromQL selectors must carry the listed required label

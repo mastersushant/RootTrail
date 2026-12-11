@@ -7,6 +7,17 @@ no records, no query text, no link) and a trace step through the ``RedactionFail
 content is withheld, never passed on (fail closed). Per-type redaction counts (counts only) travel
 in ``ConnectorResult.metadata`` for ``EvidenceItem.redaction_counts``.
 
+Typed fields of the SPI records are not free text and pass through unchanged, so a redacted result
+always re-validates (T098): the ``kind`` discriminator, timestamps, numbers, booleans and the
+hex-validated commit ``sha`` (``STRUCTURAL_RECORD_FIELDS``). Every ``str`` field, label/field map
+(keys and values) and list of strings is free text and is redacted. Links the connectors build
+(``ConnectorResult.source_link``, ``Commit.link``) are redacted part by part (``_redact_link``):
+scheme, host and port come from the connection's configuration (``base-url``, ``public-url``,
+``web-url``, the kubeconfig server, the git remote), not from the source, and are kept, so an IP
+host (``http://127.0.0.1:9090``) stays a valid URL; user info is dropped; every path segment, query
+key and value and the fragment is percent-decoded, redacted and re-encoded, so a value is found
+even when the link carries it encoded (``user%40example.com``).
+
 A ``ConnectorError`` from the wrapped connector is re-raised with its message redacted; any other
 exception (from ``execute`` or ``health_check``) becomes ``SourceUnavailable("connector failed
 (<ExceptionType>)")``, raised ``from None``, so its message and cause never cross the boundary.
@@ -15,9 +26,10 @@ exception (from ``execute`` or ``health_check``) becomes ``SourceUnavailable("co
 import asyncio
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import timedelta
 from typing import TYPE_CHECKING, Final, Protocol
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
 from pydantic import AnyUrl, TypeAdapter, ValidationError
@@ -44,9 +56,11 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFAULT_REDACTION_TIMEOUT",
+    "LINK_RECORD_FIELDS",
     "PLACEHOLDER_LINK",
     "REDACTION_COUNTS_KEY",
     "REDACTION_STATUS_KEY",
+    "STRUCTURAL_RECORD_FIELDS",
     "WITHHELD_QUERY",
     "RedactingConnector",
     "RedactionFailureSink",
@@ -63,6 +77,28 @@ PLACEHOLDER_LINK: Final = "https://redaction-failed.invalid/withheld"
 DEFAULT_REDACTION_TIMEOUT = timedelta(seconds=5)
 
 _RECORD: TypeAdapter[ResultRecord] = TypeAdapter(ResultRecord)
+
+STRUCTURAL_RECORD_FIELDS: Final[Mapping[str, frozenset[str]]] = {
+    "series": frozenset({"kind", "points", "truncated"}),
+    "log_line": frozenset({"kind", "timestamp", "truncated"}),
+    "k8s_event": frozenset({"kind", "count", "first_timestamp", "last_timestamp", "truncated"}),
+    "workload_state": frozenset(
+        {"kind", "replicas_desired", "replicas_ready", "restarts", "truncated"}
+    ),
+    "rollout": frozenset({"kind", "revision", "created_at", "truncated"}),
+    "commit": frozenset(
+        {"kind", "sha", "committed_at", "files_changed", "insertions", "deletions", "truncated"}
+    ),
+}
+"""Per record ``kind``: the typed fields kept verbatim (timestamps, numbers, flags,
+``Series.points`` = timestamps and floats only, the hex-validated commit sha). The rest is text."""
+
+LINK_RECORD_FIELDS: Final[Mapping[str, frozenset[str]]] = {"commit": frozenset({"link"})}
+"""Per record ``kind``: links the connector builds, redacted like ``source_link``."""
+
+# RFC 3986 sub-delims, ':' and '@' are legal in a path segment; '/' is not (it separates them).
+_SEGMENT_SAFE: Final = "!$&'()*+,;=:@-._~"
+_FRAGMENT_SAFE: Final = _SEGMENT_SAFE + "/?"
 
 
 class RedactionFailureSink(Protocol):
@@ -100,6 +136,25 @@ def _opaque_failure(exc: Exception) -> SourceUnavailable:
     """A connector bug or an unmapped library error: only the exception type crosses the
     boundary, never its message or chained cause (which may carry source content)."""
     return SourceUnavailable(f"connector failed ({type(exc).__name__})")
+
+
+def _redact_link(link: str, text: Callable[[str], str]) -> str:
+    """``link`` with its path, query and fragment redacted (decoded, redacted, re-encoded).
+
+    Scheme, host and port are connection configuration and are kept; user info is dropped.
+    """
+    parts = urlsplit(link)
+    netloc = parts.netloc.rpartition("@")[2]
+    path = "/".join(
+        quote(text(unquote(segment)), safe=_SEGMENT_SAFE) for segment in parts.path.split("/")
+    )
+    query = urlencode(
+        [(text(k), text(v)) for k, v in parse_qsl(parts.query, keep_blank_values=True)],
+        quote_via=quote,
+        safe=_SEGMENT_SAFE.replace("&", "").replace("=", "").replace("+", ""),
+    )
+    fragment = quote(text(unquote(parts.fragment)), safe=_FRAGMENT_SAFE)
+    return urlunsplit((parts.scheme, netloc, path, query, fragment))
 
 
 def _counts_json(counts: Mapping[SensitiveKind, int]) -> str:
@@ -188,16 +243,9 @@ class RedactingConnector:
                 counts[kind] = counts.get(kind, 0) + n
             return redacted.value
 
-        records: list[ResultRecord] = []
-        for record in result.records:
-            raw: JsonValue = record.model_dump(mode="json")
-            redacted = self._redactor.redact_json(raw, scope)
-            for kind, n in redacted.counts.items():
-                counts[kind] = counts.get(kind, 0) + n
-            records.append(_RECORD.validate_python(redacted.value))
-
+        records = tuple(self._redact_record(r, scope, text, counts) for r in result.records)
         executed_query = text(result.executed_query)
-        link = text(str(result.source_link))
+        link = _redact_link(str(result.source_link), text)
         metadata = {text(k): text(v) for k, v in result.metadata.items()}
         next_token = result.next_page_token
         status = result.status
@@ -211,11 +259,42 @@ class RedactingConnector:
             status=status,
             executed_query=executed_query,
             range=result.range,
-            records=tuple(records),
+            records=records,
             next_page_token=next_token,
             source_link=AnyUrl(link),
             metadata=metadata,
         )
+
+    def _redact_record(
+        self,
+        record: ResultRecord,
+        scope: str,
+        text: Callable[[str], str],
+        counts: dict[SensitiveKind, int],
+    ) -> ResultRecord:
+        """Free-text fields redacted, typed fields kept verbatim, then re-validated. A record that
+        still fails validation raises ``ValidationError`` (the whole result is withheld)."""
+        dumped = record.model_dump(mode="python")
+        as_json: dict[str, JsonValue] = record.model_dump(mode="json")
+        structural = STRUCTURAL_RECORD_FIELDS[record.kind]
+        links = LINK_RECORD_FIELDS.get(record.kind, frozenset[str]())
+        free: dict[str, JsonValue] = {
+            key: value
+            for key, value in as_json.items()
+            if key not in structural and key not in links
+        }
+        redacted = self._redactor.redact_json(free, scope)
+        for kind, n in redacted.counts.items():
+            counts[kind] = counts.get(kind, 0) + n
+        if not isinstance(redacted.value, dict) or redacted.value.keys() != free.keys():
+            msg = "redaction changed the record's field names"
+            raise RedactionError(msg)
+        rebuilt: dict[str, object] = {key: dumped[key] for key in structural if key in dumped}
+        rebuilt.update(redacted.value)
+        for key in links:
+            value = dumped.get(key)
+            rebuilt[key] = _redact_link(value, text) if isinstance(value, str) else value
+        return _RECORD.validate_python(rebuilt)
 
     @staticmethod
     def _placeholder(query: ConnectorQuery) -> ConnectorResult:

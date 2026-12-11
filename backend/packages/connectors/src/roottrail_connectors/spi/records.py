@@ -24,7 +24,8 @@ __all__ = [
 
 class SamplePoint(FrozenModel):
     timestamp: UtcDatetime
-    value: float
+    value: Annotated[float, Field(allow_inf_nan=False)]
+    """Finite only: evidence is hashed and persisted as strict JSON (connectors drop NaN/Inf)."""
 
 
 class Series(FrozenModel):

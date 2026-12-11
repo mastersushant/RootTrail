@@ -268,8 +268,11 @@ class GitConnector:
             if not self._layout_written:
                 try:
                     self._write_layout()
-                except OSError:
-                    raise SourceUnavailable("git: the mirror cache is not writable") from None
+                except OSError as exc:
+                    raise SourceUnavailable(
+                        "git: the mirror cache is not writable"
+                        f" ({type(exc).__name__}, errno {exc.errno})"
+                    ) from None
             output = await self._cli.run(
                 ["fetch", "--prune", "--no-tags", "--quiet", "origin"],
                 seconds=seconds,
@@ -499,17 +502,44 @@ _BAD_QUERY = (
 )
 
 
+# Fixed diagnostic codes for an otherwise unclassified failure (first match wins). Only the code
+# reaches the error message and so the trace; stderr itself never does (C9).
+_REASON_CODES: Final = (
+    ("unsafe-repository", ("dubious ownership", "safe.directory")),
+    ("network", ("could not resolve host", "connection refused", "failed to connect",
+                 "couldn't connect", "connection timed out", "connection reset", "timed out")),
+    ("tls", ("ssl", "certificate")),
+    ("http-5xx", ("returned error: 5",)),
+    ("not-a-repository", ("not a git repository",)),
+    ("corrupt-mirror", ("bad config", "unknown repository format", "fatal: bad object",
+                        "missing object", "corrupt")),
+    ("lock-held", (".lock': file exists", "unable to create", "another git process")),
+)  # fmt: skip
+
+
+def _reason_code(stderr: str) -> str:
+    for code, markers in _REASON_CODES:
+        if any(marker in stderr for marker in markers):
+            return code
+    return "unclassified" if stderr.strip() else "no-stderr"
+
+
 def _classify_failure(output: GitOutput, *, fetch: bool) -> ConnectorError:
-    """Map a failed git process to an SPI error; stderr never reaches the message (C9)."""
+    """Map a failed git process to an SPI error; stderr never reaches the message (C9).
+
+    The message carries the exit code and a fixed reason code (``_REASON_CODES``) so a
+    ``SourceUnavailable`` in the trace is diagnosable without exposing git's output.
+    """
     stderr = output.stderr.decode("utf-8", errors="replace").lower()
     if any(marker in stderr for marker in _REJECTED):
         return SourceRejected("git: the remote refused the credentials or access")
     if "not allowed" in stderr and "transport" in stderr:
         return SourceRejected("git: the remote protocol is not allowed")
+    detail = f"exit {output.returncode}, reason {_reason_code(stderr)}"
     if fetch:
         if any(marker in stderr for marker in _NOT_FOUND):
             return QueryInvalid("git: the remote repository was not found")
-        return SourceUnavailable(f"git: fetch from the remote failed (exit {output.returncode})")
+        return SourceUnavailable(f"git: fetch from the remote failed ({detail})")
     if any(marker in stderr for marker in _BAD_QUERY):
         return QueryInvalid("git: the repository rejected the revision or path")
-    return SourceUnavailable(f"git: command failed (exit {output.returncode})")
+    return SourceUnavailable(f"git: command failed ({detail})")

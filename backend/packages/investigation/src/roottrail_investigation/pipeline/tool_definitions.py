@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 from pydantic.alias_generators import to_camel
 
 from roottrail_connectors.spi import (
@@ -75,6 +75,26 @@ class ToolArgumentsInvalid(ValueError):  # noqa: N818 - maps to the MCP error IN
         self.errors = errors
 
 
+def _one_or_many(value: object) -> object:
+    """A lone string where a list of strings is expected becomes a one-element list, and ``null``
+    the empty list (the field's default).
+
+    Models often send ``"paths": "src/app.py"`` (T098); the meaning is unambiguous, and the
+    coercion lives in the input model, so the plan executor and the MCP tools (one definition)
+    accept the same. Anything else is validated as the declared list.
+    """
+    if value is None:
+        return []
+    return [value] if isinstance(value, str) else value
+
+
+_TIMESTAMP = "ISO-8601 timestamp with a time zone, e.g. 2026-12-10T12:00:00Z."
+_Timestamp = Annotated[AwareDatetime, Field(description=_TIMESTAMP)]
+_DataSource = Annotated[
+    str, Field(pattern=_NAME, description="A data source name listed in the service scope.")
+]
+
+
 class ToolInput(BaseModel):
     """Closed, frozen, camelCase input (contracts/mcp-tools.md)."""
 
@@ -84,37 +104,54 @@ class ToolInput(BaseModel):
 
 
 class MetricsRangeInput(ToolInput):
-    data_source: Annotated[str, Field(pattern=_NAME)]
+    data_source: _DataSource
     promql: Annotated[str, Field(min_length=1, max_length=4000)]
-    start: AwareDatetime
-    end: AwareDatetime
-    step: Annotated[timedelta, Field(gt=timedelta(0))] | None = None
+    start: _Timestamp
+    end: _Timestamp
+    step: (
+        Annotated[
+            timedelta,
+            Field(
+                gt=timedelta(0),
+                description="Optional resolution: seconds (number) or ISO-8601 duration (PT30S).",
+            ),
+        ]
+        | None
+    ) = None
 
 
 class MetricsInstantInput(ToolInput):
-    data_source: Annotated[str, Field(pattern=_NAME)]
+    data_source: _DataSource
     promql: Annotated[str, Field(min_length=1, max_length=4000)]
-    time: AwareDatetime
+    time: _Timestamp
 
 
 class LogsSearchInput(ToolInput):
-    data_source: Annotated[str, Field(pattern=_NAME)]
+    data_source: _DataSource
     index_pattern: Annotated[str, Field(min_length=1, max_length=255)]
-    query: Annotated[str, Field(max_length=4000)]
-    start: AwareDatetime
-    end: AwareDatetime
-    size: Annotated[int, Field(ge=1, le=500)] = 100
+    query: Annotated[str, Field(max_length=4000, description="Lucene query string; '' for all.")]
+    start: _Timestamp
+    end: _Timestamp
+    size: Annotated[int, Field(ge=1, le=500, description="Number of lines, 1..500.")] = 100
     fields: Annotated[
-        list[Annotated[str, Field(min_length=1, max_length=255)]], Field(max_length=50)
+        list[Annotated[str, Field(min_length=1, max_length=255)]],
+        BeforeValidator(_one_or_many),
+        Field(
+            max_length=50,
+            description='Optional JSON array of field names to return, e.g. ["level", "msg"].',
+        ),
     ] = Field(default_factory=list[str])
 
 
 class K8sEventsInput(ToolInput):
     cluster: Annotated[str, Field(pattern=_NAME)]
     namespace: Annotated[str, Field(pattern=_K8S_NAME)]
-    involved_object: Annotated[str, Field(max_length=253)] | None = None
-    start: AwareDatetime
-    end: AwareDatetime
+    involved_object: (
+        Annotated[str, Field(max_length=253, description="Optional object name, e.g. a pod.")]
+        | None
+    ) = None
+    start: _Timestamp
+    end: _Timestamp
 
 
 class K8sWorkloadStateInput(ToolInput):
@@ -129,17 +166,24 @@ class K8sRolloutHistoryInput(ToolInput):
     cluster: Annotated[str, Field(pattern=_NAME)]
     namespace: Annotated[str, Field(pattern=_K8S_NAME)]
     deployment: Annotated[str, Field(pattern=_K8S_NAME)]
-    since: AwareDatetime
+    since: _Timestamp
 
 
 class GitRecentChangesInput(ToolInput):
-    repo: Annotated[str, Field(min_length=1, max_length=512)]
+    repo: Annotated[
+        str, Field(min_length=1, max_length=512, description="A repository listed in the scope.")
+    ]
     branch: Annotated[str, Field(min_length=1, max_length=255)] | None = None
     paths: Annotated[
-        list[Annotated[str, Field(min_length=1, max_length=1024)]], Field(max_length=20)
+        list[Annotated[str, Field(min_length=1, max_length=1024)]],
+        BeforeValidator(_one_or_many),
+        Field(
+            max_length=20,
+            description='Optional JSON array of path prefixes, e.g. ["deploy/"]; omit for all.',
+        ),
     ] = Field(default_factory=list[str])
-    since: AwareDatetime
-    until: AwareDatetime
+    since: _Timestamp
+    until: _Timestamp
 
 
 # -- outputs ---------------------------------------------------------------------------------

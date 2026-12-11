@@ -12,8 +12,8 @@ $script:PidFile     = Join-Path $script:RunDir 'roottrail.pids.json'
 $script:Kubeconfig  = Join-Path $script:RtHome 'kind\roottrail-reader.kubeconfig'
 $script:DemoRepo    = if ($env:ROOTTRAIL_DEMO_REPO) { $env:ROOTTRAIL_DEMO_REPO } else { Join-Path $script:RtHome 'demo-repo' }
 $script:GitRemote   = 'file:///' + ($script:DemoRepo -replace '\\', '/')
-$script:OllamaUrl   = if ($env:ROOTTRAIL_OLLAMA_URL) { $env:ROOTTRAIL_OLLAMA_URL } else { 'http://localhost:11434/v1' }
-$script:OllamaModel = if ($env:ROOTTRAIL_OLLAMA_MODEL) { $env:ROOTTRAIL_OLLAMA_MODEL } else { 'qwen3.6' }
+$script:OllamaUrl   = if ($env:ROOTTRAIL_OLLAMA_URL) { $env:ROOTTRAIL_OLLAMA_URL } else { 'http://127.0.0.1:11434/v1' }
+$script:OllamaModel = if ($env:ROOTTRAIL_OLLAMA_MODEL) { $env:ROOTTRAIL_OLLAMA_MODEL } else { 'qwen3:8b' }
 
 function Write-SecretFile([string]$Path, [string]$Value) {
     # Writes without a trailing newline; the content never reaches the console.
@@ -55,9 +55,14 @@ function Set-RootTrailEnvironment {
     $migratorPassword = Require-EnvValue $envMap 'ROOTTRAIL_MIGRATOR_PASSWORD'
 
     $env:ROOTTRAIL_PROFILE = 'local'
-    $env:ROOTTRAIL__DB__URL = "postgresql+psycopg://roottrail_app:$appPassword@localhost:5432/roottrail"
-    $env:ROOTTRAIL__DB__MIGRATOR_URL = "postgresql+psycopg://roottrail_migrator:$migratorPassword@localhost:5432/roottrail"
+    $env:ROOTTRAIL__DB__URL = "postgresql+psycopg://roottrail_app:$appPassword@127.0.0.1:5432/roottrail"
+    $env:ROOTTRAIL__DB__MIGRATOR_URL = "postgresql+psycopg://roottrail_migrator:$migratorPassword@127.0.0.1:5432/roottrail"
     $env:ROOTTRAIL__REDACTION__HMAC_KEY_FILE = Join-Path $script:SecretsDir 'redaction-hmac\key'
+    # One local model serves every role: run one investigation at a time (alerts that arrive
+    # meanwhile stay QUEUED) instead of several competing for it.
+    $env:ROOTTRAIL__INVESTIGATION__MAX_CONCURRENT = '1'
+    # Unbuffered stdout/stderr: the logs redirected to files are written as they happen.
+    $env:PYTHONUNBUFFERED = '1'
 
     $env:ROOTTRAIL__ALERT_SOURCES = ConvertTo-CompactJson @{
         'local-alertmanager' = @{
@@ -68,11 +73,11 @@ function Set-RootTrailEnvironment {
 
     $env:ROOTTRAIL__CONNECTORS = ConvertTo-CompactJson @{
         connections = @{
-            'local-prometheus' = @{ type = 'prometheus'; options = @{ 'base-url' = 'http://localhost:9090' } }
+            'local-prometheus' = @{ type = 'prometheus'; options = @{ 'base-url' = 'http://127.0.0.1:9090' } }
             'local-elasticsearch' = @{
                 type    = 'elasticsearch'
                 options = @{
-                    'base-url'        = 'http://localhost:9200'
+                    'base-url'        = 'http://127.0.0.1:9200'
                     'timestamp-field' = '@timestamp'
                     'message-fields'  = 'msg,message,log'
                 }
@@ -96,20 +101,25 @@ function Set-RootTrailEnvironment {
     # One local OpenAI-compatible model (Ollama) for every role. The embedding route is required by
     # the settings but unused by US1 (incident memory arrives with US6). Loopback is allowed for
     # model endpoints only because ROOTTRAIL_PROFILE=local.
+    # reasoning=off sends reasoning_effort "none": qwen3.6 otherwise "thinks" for thousands of
+    # tokens before the JSON reply (a planner call took 134 s / 5288 tokens and the next one timed
+    # out; with thinking off the same call takes about 20 s / 1000 tokens). max-tokens 4096 is
+    # ample for every structured reply (a full plan is about 1000 tokens); timeout-seconds 300
+    # bounds one call (the service wall clock is 900 s).
     $env:ROOTTRAIL__MODELS = ConvertTo-CompactJson @{
         profiles = @{
-            local    = @{ 'base-url' = $script:OllamaUrl; model = $script:OllamaModel; 'max-tokens' = 4096; 'timeout-seconds' = 300 }
+            local    = @{ 'base-url' = $script:OllamaUrl; model = $script:OllamaModel; 'max-tokens' = 4096; 'timeout-seconds' = 300; reasoning = 'off' }
             embedder = @{ 'base-url' = $script:OllamaUrl; model = $script:OllamaModel; dimensions = 1024 }
         }
         routes = @{ planner = 'local'; analyst = 'local'; verifier = 'local'; summarizer = 'local'; embedding = 'embedder' }
     }
 
-    $env:ROOTTRAIL__MATTERMOST__BASE_URL = 'http://localhost:8065'
+    $env:ROOTTRAIL__MATTERMOST__BASE_URL = 'http://127.0.0.1:8065'
     $env:ROOTTRAIL__MATTERMOST__BOT_USER_ID = Require-EnvValue $envMap 'MATTERMOST_BOT_USER_ID'
     $env:ROOTTRAIL__MATTERMOST__TOKEN_FILE = Join-Path $script:SecretsDir 'mattermost\token'
     $env:ROOTTRAIL__MATTERMOST__CALLBACK_HMAC_KEY_FILE = Join-Path $script:SecretsDir 'callback-hmac\key'
     # Mattermost runs in Docker: it reaches the API on the host through host.docker.internal.
     $env:ROOTTRAIL__MATTERMOST__ACTIONS_URL = 'http://host.docker.internal:8080/api/v1/integrations/mattermost/actions'
-    $env:ROOTTRAIL__UI__BASE_URL = 'http://localhost:8080'
+    $env:ROOTTRAIL__UI__BASE_URL = 'http://127.0.0.1:8080'
     return $envMap
 }

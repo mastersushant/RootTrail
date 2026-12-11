@@ -352,7 +352,15 @@ def _point(raw: object) -> SamplePoint | None:
     if not isinstance(ts, int | float) or not isinstance(value, str):
         return None
     try:
-        return SamplePoint(timestamp=datetime.fromtimestamp(float(ts), UTC), value=float(value))
+        number = float(value)
+    except ValueError:
+        return None
+    if not math.isfinite(number):
+        # "NaN"/"+Inf"/"-Inf" (e.g. histogram_quantile over an idle window): Prometheus graphs
+        # them as gaps; dropped, since evidence is hashed and stored as strict JSON.
+        return None
+    try:
+        return SamplePoint(timestamp=datetime.fromtimestamp(float(ts), UTC), value=number)
     except ValueError:
         return None
 

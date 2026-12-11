@@ -284,7 +284,11 @@ async def test_instant_query_vector(prom_server: HTTPServer, release: threading.
             "status": "success",
             "data": {
                 "resultType": "vector",
-                "result": [{"metric": {"pod": "a"}, "value": [NOW.timestamp(), "NaN"]}],
+                "result": [
+                    {"metric": {"pod": "a"}, "value": [NOW.timestamp(), "0.25"]},
+                    {"metric": {"pod": "b"}, "value": [NOW.timestamp(), "NaN"]},
+                    {"metric": {"pod": "c"}, "value": [NOW.timestamp(), "+Inf"]},
+                ],
             },
         }
     )
@@ -293,9 +297,9 @@ async def test_instant_query_vector(prom_server: HTTPServer, release: threading.
     )
     result = await harness.connector.execute(query, harness.context())
     assert result.status is ResultStatus.OK
-    record = result.records[0]
-    assert isinstance(record, Series)
-    assert len(record.points) == 1
+    series = [r for r in result.records if isinstance(r, Series)]
+    assert [len(s.points) for s in series] == [1, 0, 0]  # non-finite samples are dropped (T098)
+    assert series[0].points[0].value == 0.25
     assert prom_server.log[-1][0].args["time"] == "2026-12-10T12:00:00.000Z"
 
 

@@ -87,7 +87,7 @@ local stack with a local Ollama model; another onboards the demo service:
 # repo (kind-demo.ps1), Ollama with the model pulled, and `uv sync --all-packages`
 pwsh deploy/local/scripts/up.ps1
 pwsh deploy/local/scripts/kind-demo.ps1
-ollama pull qwen3.6                     # any OpenAI-compatible model: $env:ROOTTRAIL_OLLAMA_MODEL / _URL
+ollama pull qwen3:8b                    # any OpenAI-compatible model: $env:ROOTTRAIL_OLLAMA_MODEL / _URL
 pwsh deploy/local/scripts/run-roottrail.ps1        # keys + env, migrate, start api + worker, wait ready
 pwsh deploy/local/scripts/onboard-demo.ps1         # once: service "podinfo" (SHADOW, rt-shadow)
 pwsh deploy/local/scripts/trigger-fault.ps1 -Mode errors -Minutes 3

@@ -1,0 +1,93 @@
+{
+ "_comment": "Recorded from the local stack (T098), trimmed and scrubbed; see test_redacting_connector_recorded.py",
+ "query": {
+  "capability": "K8S_WORKLOAD_STATE",
+  "cluster": "kind-roottrail",
+  "namespace": "demo",
+  "kind": "Deployment",
+  "range": {
+   "start": "2026-12-11T01:33:53.667895Z",
+   "end": "2026-12-11T02:18:53.667895Z"
+  }
+ },
+ "result": {
+  "status": "OK",
+  "executed_query": "GET /apis/apps/v1/namespaces/demo/deployments?limit=500",
+  "range": {
+   "start": "2026-12-11T01:33:53.667895Z",
+   "end": "2026-12-11T02:18:53.667895Z"
+  },
+  "records": [
+   {
+    "kind": "workload_state",
+    "workload_kind": "Deployment",
+    "namespace": "demo",
+    "name": "loadgen",
+    "replicas_desired": 1,
+    "replicas_ready": 1,
+    "restarts": 0,
+    "images": [
+     "curlimages/curl:8.11.1"
+    ],
+    "node": null,
+    "conditions": [
+     {
+      "type": "Available",
+      "status": "True",
+      "reason": "MinimumReplicasAvailable",
+      "message": "Deployment has minimum availability."
+     },
+     {
+      "type": "Progressing",
+      "status": "True",
+      "reason": "NewReplicaSetAvailable",
+      "message": "ReplicaSet \"loadgen-c5cc8d9d9\" has successfully progressed."
+     }
+    ],
+    "resources": {
+     "loadgen.limits.memory": "32Mi"
+    },
+    "truncated": false
+   },
+   {
+    "kind": "workload_state",
+    "workload_kind": "Deployment",
+    "namespace": "demo",
+    "name": "podinfo",
+    "replicas_desired": 1,
+    "replicas_ready": 1,
+    "restarts": 0,
+    "images": [
+     "ghcr.io/stefanprodan/podinfo:6.7.1"
+    ],
+    "node": null,
+    "conditions": [
+     {
+      "type": "Available",
+      "status": "True",
+      "reason": "MinimumReplicasAvailable",
+      "message": "Deployment has minimum availability."
+     },
+     {
+      "type": "Progressing",
+      "status": "True",
+      "reason": "NewReplicaSetAvailable",
+      "message": "ReplicaSet \"podinfo-54c8d897c7\" has successfully progressed."
+     }
+    ],
+    "resources": {
+     "podinfod.requests.cpu": "10m",
+     "podinfod.requests.memory": "32Mi",
+     "podinfod.limits.memory": "64Mi"
+    },
+    "truncated": false
+   }
+  ],
+  "next_page_token": null,
+  "source_link": "https://127.0.0.1:6443/apis/apps/v1/namespaces/demo/deployments",
+  "metadata": {
+   "cluster": "kind-roottrail",
+   "connection": "local-kind"
+  }
+ }
+}

@@ -34,8 +34,10 @@ from roottrail_safety.redaction import (
 )
 
 __all__ = [
+    "DROPPED_KEY",
     "LOG_FIELDS",
     "PASSTHROUGH_FIELDS",
+    "QUIET_LOGGERS",
     "WITHHELD",
     "RedactingProcessor",
     "configure_logging",
@@ -44,6 +46,9 @@ __all__ = [
 LOG_SCOPE: Final = "log"
 WITHHELD: Final = "[withheld]"
 DROPPED_KEY: Final = "dropped_fields"
+
+QUIET_LOGGERS: Final = ("httpx", "httpx2", "httpcore", "elastic_transport", "kubernetes_asyncio")
+"""Libraries whose INFO records carry request URLs; raised to WARNING."""
 
 PASSTHROUGH_FIELDS: Final = frozenset({"level", "timestamp", "logger", DROPPED_KEY})
 """Fields set by the logging chain itself; never redacted."""
@@ -192,4 +197,8 @@ def configure_logging(
         uvicorn_logger = logging.getLogger(name)
         uvicorn_logger.handlers.clear()
         uvicorn_logger.propagate = True
+    # HTTP client libraries log every request URL (PromQL, index patterns, search terms) at INFO:
+    # content, not operational metadata. Only their warnings are kept.
+    for name in QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(max(logging.WARNING, root.level))
     return processor

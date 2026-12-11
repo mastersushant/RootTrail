@@ -6,7 +6,7 @@ Shape (R7; kebab-case keys as in the Helm values, snake_case names also accepted
       allowed-cidrs: [10.0.0.0/8, ...]
       profiles:
         large-reasoner: { base-url: http://vllm-large:8000/v1, model: <m>, temperature: 0.1,
-                          max-tokens: 4096, api-key: <secret> }
+                          max-tokens: 4096, api-key: <secret>, reasoning: off }
         embedder:       { base-url: http://vllm-embed:8000/v1, model: <m>, dimensions: 1024 }
       routes: { planner: small-fast, analyst: large-reasoner, verifier: large-reasoner,
                 summarizer: small-fast, embedding: embedder }
@@ -14,10 +14,18 @@ Shape (R7; kebab-case keys as in the Helm values, snake_case names also accepted
       role-api-keys: { verifier: <secret> }   # optional per-role key, overrides the profile key
 
 A profile with ``dimensions`` is an embedding profile; every other profile is a chat profile.
+
+``reasoning`` (chat profiles) controls a reasoning model's "thinking" before the structured reply:
+``off`` sends ``reasoning_effort: "none"``, ``on`` sends ``reasoning_effort: "medium"``, ``default``
+(the default) sends nothing and leaves it to the server. ``reasoning_effort`` is what vLLM and
+Ollama's OpenAI-compatible API honour (Ollama ignores ``think: false`` and
+``chat_template_kwargs`` there; measured with qwen3.6 on Ollama 0.40, T098). Thinking tokens count
+against ``max-tokens`` and can exhaust it before any JSON is produced.
 """
 
 import hashlib
 import json
+from enum import StrEnum
 from typing import Annotated, Self
 
 from pydantic import (
@@ -49,6 +57,14 @@ class _ConfigModel(BaseModel):
     )
 
 
+class Reasoning(StrEnum):
+    """Reasoning ("thinking") of a chat profile; see the module docstring."""
+
+    DEFAULT = "default"
+    OFF = "off"
+    ON = "on"
+
+
 class ModelProfile(_ConfigModel):
     """One OpenAI-compatible endpoint + model on the platform vLLM service (plan P2)."""
 
@@ -57,6 +73,7 @@ class ModelProfile(_ConfigModel):
     api_key: SecretStr | None = None
     temperature: Annotated[float, Field(ge=0, le=2)] | None = None
     max_tokens: PositiveInt | None = None
+    reasoning: Reasoning = Reasoning.DEFAULT
     dimensions: PositiveInt | None = None
     timeout_seconds: PositiveFloat = 120.0
     cost_units_per_1k_tokens: NonNegativeFloat = 0.0
