@@ -110,9 +110,9 @@ class InvestigationRuntime:
         default_factory=list[Callable[[], Awaitable[None]]]
     )
 
-    async def run_claimed(self, claim: ClaimedInvestigation) -> None:
-        """Run one claimed investigation to a final status (its own cancel token, T106 later)."""
-        await self.pipeline.run_claimed(claim, CancelToken())
+    async def run_claimed(self, claim: ClaimedInvestigation, cancel: CancelToken) -> None:
+        """Run one claimed investigation to a final status; the worker holds `cancel` (T106)."""
+        await self.pipeline.run_claimed(claim, cancel)
 
     async def retry_deliveries(self) -> None:
         """Scheduler tick: deliver due re-tries and operator re-deliveries; never raises."""

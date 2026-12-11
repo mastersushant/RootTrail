@@ -1,0 +1,52 @@
+{{- /*
+Internal Ingress (security review H1(e); plan P3): the machine-to-machine paths of roottrail-api,
+kept off the public Ingress. Alert intake webhooks (/api/v1/intake: Alertmanager, Grafana) and the
+Mattermost button and dialog callbacks (/api/v1/integrations/mattermost). Give it an Ingress class
+that only internal callers can reach, and list its controller pods in
+networkPolicy.internalIngressController.from. /mcp joins it with T182.
+*/ -}}
+{{- with .Values.ingress.internal }}
+{{- if .enabled }}
+{{- $paths := list }}
+{{- if .intake }}{{ $paths = append $paths "/api/v1/intake" }}{{ end }}
+{{- if .mattermost }}{{ $paths = append $paths "/api/v1/integrations/mattermost" }}{{ end }}
+{{- if not $paths }}
+{{- fail "ingress.internal: enabled, but neither intake nor mattermost is routed" }}
+{{- end }}
+{{- if and $.Values.ingress.public.enabled (eq .host $.Values.ingress.public.host) (eq (.className | default "") ($.Values.ingress.public.className | default "")) }}
+{{- fail "ingress.internal: host and className equal the public Ingress, which would make the intake and callback paths public; use an internal class or host" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: roottrail-internal
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" $ "component" "ingress") | nindent 4 }}
+  {{- with .annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .tlsSecretName }}
+  tls:
+    - hosts: [{{ .host | quote }}]
+      secretName: {{ .tlsSecretName }}
+  {{- end }}
+  rules:
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          {{- range $paths }}
+          - path: {{ . }}
+            pathType: Prefix
+            backend:
+              service:
+                name: roottrail-api
+                port:
+                  name: http
+          {{- end }}
+{{- end }}
+{{- end }}

@@ -251,11 +251,57 @@ async def test_source_flood_guard_rate_limits_new_investigations(
     (event,) = rows(
         postgres,
         "SELECT actor, target_type, after FROM roottrail.audit_event "
-        "WHERE action = 'ALERT_SOURCE_RATE_LIMITED'",
+        "WHERE action = 'ALERT_SOURCE_RATE_LIMITED' AND actor = 'capped-alertmanager'",
     )
     assert event["actor"] == "capped-alertmanager"
     assert event["after"]["rate_limited_alerts"] == 2
     assert event["after"]["limit_per_hour"] == 2
+
+
+async def test_stopped_and_capped_groups_do_not_use_up_the_flood_guard(
+    api: ApiClient, postgres: RoottrailPostgres
+) -> None:
+    """`stopped-alertmanager` may open 1 investigation per hour; groups recorded as STOPPED (kill
+    switch) or CAPPED (per-service cap) run no investigation and do not count."""
+    source = "stopped-alertmanager"
+    blocked_service = await onboard(api, new_service())
+    with postgres.connect() as conn:
+        for reason in ("STOPPED", "CAPPED"):
+            investigation_id = uuid.uuid4()
+            conn.execute(
+                "INSERT INTO roottrail.investigation (id, service_id, status, "
+                "not_investigated_reason, severity_rank, group_opened_at, first_alert_at) "
+                "VALUES (%s, %s, 'NOT_INVESTIGATED', %s, 1, now(), now())",
+                (investigation_id, blocked_service, reason),
+            )
+            conn.execute(
+                "INSERT INTO roottrail.alert (id, alert_key, source_type, source_instance, "
+                "investigation_id, service_id, name, severity, severity_rank, status, starts_at, "
+                "first_received_at, last_seen_at, membership, intake_disposition) VALUES (%s, "
+                "%s, 'ALERTMANAGER', %s, %s, %s, 'A', 'CRITICAL', 1, 'FIRING', now(), now(), "
+                "now(), 'PRIMARY', %s)",
+                (
+                    uuid.uuid4(),
+                    uuid.uuid4().hex * 2,
+                    source,
+                    investigation_id,
+                    blocked_service,
+                    reason,
+                ),
+            )
+
+    dispositions: list[str] = []
+    for _ in range(2):
+        service = new_service()
+        await onboard(api, service)
+        response = await api.client.post(
+            f"/api/v1/intake/alertmanager?source={source}",
+            json=payload("alertmanager_firing.json", service),
+            headers=bearer(AM_TOKEN),
+        )
+        assert response.status_code == 202, response.text
+        dispositions.extend(r["disposition"] for r in response.json()["alerts"])
+    assert dispositions == ["INVESTIGATED"] * 2 + ["RATE_LIMITED"] * 2
 
 
 @pytest.mark.parametrize(

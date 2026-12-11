@@ -60,14 +60,14 @@ describe("application shell", () => {
       .map((link) => link.textContent);
     expect(labels).toContain("Investigations");
     expect(labels).toContain("Kill switch");
-    expect(labels).not.toContain("Audit");
+    expect(labels).toContain("Audit");
     expect(screen.getByText("Alice")).toBeInTheDocument();
     expect(screen.getByText("Investigate MVP")).toBeInTheDocument();
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(init.credentials).toBe("same-origin");
   });
 
-  it("shows the audit screen to auditors only", async () => {
+  it("shows the audit screen to auditors", async () => {
     stubMe(() =>
       json(200, { subject: "sam", displayName: "Sam", roles: ["AUDITOR"], services: [] }),
     );

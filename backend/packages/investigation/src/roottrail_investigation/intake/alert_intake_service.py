@@ -4,8 +4,17 @@ Called by `roottrail-api` in the intake request. Inside a single transaction it 
 (FR-003), takes the grouping locks of the services involved (sorted by lock key, so concurrent
 deliveries cannot deadlock), deduplicates known alert keys (`Deduplicator`), groups new alerts of
 onboarded services into `QUEUED` investigations (`AlertGrouper`, enqueued in the same transaction)
-and records alerts of services that are not onboarded as `NOT_ONBOARDED`. Kill-switch (`STOPPED`,
-T106) and hourly-cap (`CAPPED`, T111) dispositions are added by those tasks.
+and records alerts of services that are not onboarded as `NOT_ONBOARDED`.
+
+Kill switch (T106; FR-017, FR-038), checked on arrival: `kill_switch` is the API replica's
+`KillSwitchGuard`, and its state is snapshotted when the notification arrives (`arrival()`, before
+any database access), not when the transaction holds its locks. A new alert of an onboarded service
+whose global or service switch was active at arrival, or whose state the replica could not confirm
+then (fail closed), is recorded `STOPPED`, even if the database recovers before the write: the
+grouper puts its group in a `NOT_INVESTIGATED` investigation (reason `STOPPED`, never queued,
+T111a) and it takes no part in the flood guard below. The grouper's hourly cap gives `CAPPED` the
+same way (T111). The decision is taken once per service per notification, so one notification's
+group never splits.
 
 Interim flood guard (security review M3, until the per-service cap T111 and the per-source rate
 limit T118): a `SourcePolicy` caps the investigations that alerts of one source may open per
@@ -21,7 +30,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum, unique
-from typing import Final
+from typing import Final, Protocol
 from uuid import UUID
 
 from roottrail_domain.clock import Clock
@@ -35,6 +44,29 @@ from roottrail_investigation.intake.intake_store import IntakeUnitOfWork
 from roottrail_safety.trace import AlertSourceRateLimitedAudit, AuditEvents
 
 FLOOD_WINDOW: Final = timedelta(hours=1)
+
+
+class KillSwitchView(Protocol):
+    """A frozen kill-switch state (`KillSwitchSnapshot`)."""
+
+    def is_blocked(self, service_id: UUID | None = None) -> bool:
+        """True when the service's (or the global) switch is active or the state unconfirmed."""
+        ...
+
+
+class IntakeKillSwitch(Protocol):
+    """`KillSwitchGuard`: `snapshot()` freezes the replica's state (monotonic staleness)."""
+
+    def snapshot(self) -> KillSwitchView: ...
+
+
+class _NeverBlocked:
+    def is_blocked(self, service_id: UUID | None = None) -> bool:
+        del service_id
+        return False
+
+    def snapshot(self) -> KillSwitchView:
+        return self
 
 
 @unique
@@ -73,17 +105,29 @@ class AlertIntakeService:
         *,
         deduplicator: Deduplicator | None = None,
         grouper: AlertGrouper | None = None,
+        kill_switch: IntakeKillSwitch | None = None,
     ) -> None:
         self._unit_of_work = unit_of_work
         self._clock = clock
         self._deduplicator = deduplicator or Deduplicator()
         self._grouper = grouper or AlertGrouper()
+        self._kill_switch: IntakeKillSwitch = kill_switch or _NeverBlocked()
+
+    def arrival(self) -> KillSwitchView:
+        """The kill-switch state now; take it when the request arrives (check on arrival)."""
+        return self._kill_switch.snapshot()
 
     async def ingest(
-        self, alerts: Sequence[NormalisedAlert], policy: SourcePolicy | None = None
+        self,
+        alerts: Sequence[NormalisedAlert],
+        policy: SourcePolicy | None = None,
+        *,
+        arrival: KillSwitchView | None = None,
     ) -> list[IntakeResult]:
         """Record the alerts of one notification (all from one source); one result per alert, in
-        payload order. Without a `policy` nothing is capped or filtered (tests, tools)."""
+        payload order. Without a `policy` nothing is capped or filtered (tests, tools). `arrival`:
+        the kill-switch state when the request arrived (`arrival()`); taken now when omitted."""
+        switch = arrival or self.arrival()
         if not alerts:
             return []
         received_at = self._clock.now()
@@ -109,6 +153,7 @@ class AlertIntakeService:
             ):
                 await store.lock_service(service_id)
             batch = self._grouper.new_batch(received_at)
+            stopped: dict[UUID, bool] = {}
             grouped: set[UUID] = set()
             limited: list[UUID] = []
             for alert, service_id in routed:
@@ -132,7 +177,14 @@ class AlertIntakeService:
                         IntakeResult(alert_id, IntakeDispositionResult.NOT_ONBOARDED, None)
                     )
                     continue
-                if remaining is not None and service_id not in grouped and remaining <= 0:
+                if service_id not in stopped:
+                    stopped[service_id] = switch.is_blocked(service_id)
+                if (
+                    not stopped[service_id]
+                    and remaining is not None
+                    and service_id not in grouped
+                    and remaining <= 0
+                ):
                     await store.insert_alert(
                         _new_alert(
                             alert,
@@ -150,7 +202,13 @@ class AlertIntakeService:
                         IntakeResult(alert_id, IntakeDispositionResult.RATE_LIMITED, None)
                     )
                     continue
-                placement = await batch.place(store, service_id, alert.severity, alert.starts_at)
+                placement = await batch.place(
+                    store,
+                    service_id,
+                    alert.severity,
+                    alert.starts_at,
+                    stopped=stopped[service_id],
+                )
                 await store.insert_alert(
                     _new_alert(
                         alert,
@@ -160,14 +218,17 @@ class AlertIntakeService:
                         service_id,
                         placement.investigation_id,
                         placement.membership,
+                        placement.disposition,
                     )
                 )
                 grouped.add(service_id)
-                if placement.opened and remaining is not None:
+                if placement.queued and remaining is not None:
                     remaining -= 1
                 results.append(
                     IntakeResult(
-                        alert_id, IntakeDispositionResult.INVESTIGATED, placement.investigation_id
+                        alert_id,
+                        IntakeDispositionResult(placement.disposition.value),
+                        placement.investigation_id,
                     )
                 )
             if limited and policy is not None:
@@ -181,7 +242,7 @@ class AlertIntakeService:
                         )
                     )
                 )
-            if batch.opened_any:
+            if batch.queued_any:
                 await store.notify_queued()
         return results
 

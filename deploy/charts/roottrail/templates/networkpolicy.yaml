@@ -1,8 +1,9 @@
 {{- /*
 NetworkPolicies (T057; plan P15, P16, P18; HLD §8.1, §9.4.8; quickstart V12).
 Default deny (ingress and egress) for every RootTrail pod, then per-workload allow-lists:
-- roottrail-api: ingress from the (public and internal) Ingress controllers and Prometheus;
-  egress Postgres, the OIDC IdP, the OTel Collector and Mattermost (the three callback
+- roottrail-api: ingress to the API port from the (public and internal) Ingress controllers
+  (and networkPolicy.apiExtraIngressFrom); Prometheus reaches only the separate metrics port
+  (api.metricsPort, security review M1), never the API port; egress Postgres, the OIDC IdP, the OTel Collector and Mattermost (the three callback
   follow-ups only) - no data sources, no vLLM, no Kubernetes API.
 - roottrail-worker: ingress only for metrics scraping; egress Postgres, the platform vLLM, the
   Kubernetes API, Prometheus, Elasticsearch/OpenSearch, Git, Alertmanager/Grafana, Mattermost and
@@ -51,14 +52,25 @@ spec:
     matchLabels:
       {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "api") | nindent 6 }}
   policyTypes: [Ingress, Egress]
-  {{- $apiFrom := concat $np.ingressController.from $np.internalIngressController.from $np.monitoring.from $np.apiExtraIngressFrom }}
-  {{- if $apiFrom }}
+  {{- $apiFrom := concat $np.ingressController.from $np.internalIngressController.from $np.apiExtraIngressFrom }}
+  {{- $scrape := and $np.monitoring.from .Values.api.metricsPort }}
+  {{- if or $apiFrom $scrape }}
   ingress:
+    {{- if $apiFrom }}
     - from:
         {{- toYaml $apiFrom | nindent 8 }}
       ports:
         - port: {{ .Values.api.port }}
           protocol: TCP
+    {{- end }}
+    {{- if $scrape }}
+    # Prometheus: the /metrics listener only
+    - from:
+        {{- toYaml $np.monitoring.from | nindent 8 }}
+      ports:
+        - port: {{ .Values.api.metricsPort }}
+          protocol: TCP
+    {{- end }}
   {{- else }}
   ingress: []
   {{- end }}

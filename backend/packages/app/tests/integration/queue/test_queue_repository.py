@@ -16,7 +16,10 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from roottrail_app.testing.postgres import DbRole, RoottrailPostgres
+from roottrail_investigation.pipeline.cancellation import CancelToken
 from roottrail_investigation.queue import (
+    KILL_SWITCH,
+    KILL_SWITCH_UNCONFIRMED,
     LEASE_EXPIRED,
     WORKER_ERROR,
     ClaimedInvestigation,
@@ -272,7 +275,8 @@ async def test_worker_runs_claimed_investigations_end_to_end(
     ids = {enqueue(postgres, svc, 2, T0 + timedelta(seconds=i)) for i in range(3)}
     seen: list[uuid.UUID] = []
 
-    async def run(claim: ClaimedInvestigation) -> None:
+    async def run(claim: ClaimedInvestigation, token: CancelToken) -> None:
+        del token
         seen.append(claim.id)
         sql(
             postgres,
@@ -302,3 +306,68 @@ async def test_worker_runs_claimed_investigations_end_to_end(
         row = status(postgres, investigation)
         assert row["status"] == "COMPLETED"
         assert row["lease_owner"] is None
+
+
+# --- T106: kill switch, fail closed (FR-038) ---------------------------------------------------
+
+
+def db_now(postgres: RoottrailPostgres) -> datetime:
+    (row,) = sql(postgres, "SELECT now() AS now")
+    now: datetime = row["now"]
+    return now
+
+
+def halted_row(postgres: RoottrailPostgres, investigation_id: uuid.UUID) -> dict[str, Any]:
+    (row,) = sql(
+        postgres,
+        "SELECT status, lease_owner, completed_at, verification_status, excluded_from_accuracy, "
+        "limitations FROM roottrail.investigation WHERE id = %s",
+        investigation_id,
+    )
+    return row
+
+
+async def test_leases_expired_in_the_unconfirmed_window_are_halted_not_requeued(
+    queue: PostgresQueueRepository, postgres: RoottrailPostgres
+) -> None:
+    svc = service(postgres)
+    outage = enqueue(postgres, svc, 1, T0)
+    crashed = enqueue(postgres, svc, 1, T0 + timedelta(seconds=1))
+    await queue.claim("w1", max_active=10, lease_ttl=TTL)
+    await queue.claim("w2", max_active=10, lease_ttl=TTL)
+    expire(postgres, outage)  # expired a second ago: inside the window
+    sql(
+        postgres,
+        "UPDATE roottrail.investigation SET lease_expires_at = now() - interval '1 hour' "
+        "WHERE id = %s",
+        crashed,
+    )
+    window_start = db_now(postgres) - timedelta(seconds=10)
+
+    report = await queue.recover_expired(halt_since=lambda: window_start)
+
+    assert report.halted == (outage,)
+    assert report.requeued == (crashed,), "an expiry before the window is a crash: re-queued"
+    row = halted_row(postgres, outage)
+    assert row["status"] == "HALTED"
+    assert row["lease_owner"] is None
+    assert row["completed_at"] is not None
+    assert row["verification_status"] == "UNVERIFIED_KILL_SWITCH"
+    assert row["excluded_from_accuracy"] is True
+    assert row["limitations"][-1]["problem"] == KILL_SWITCH_UNCONFIRMED
+    assert row["limitations"][-1]["source"] == "kill-switch"
+
+
+async def test_owner_halts_its_unfinished_investigation(
+    queue: PostgresQueueRepository, postgres: RoottrailPostgres
+) -> None:
+    investigation = enqueue(postgres, service(postgres), 1, T0)
+    await queue.claim("w1", max_active=10, lease_ttl=TTL)
+
+    assert not await queue.halt_if_unfinished(investigation, "w2", KILL_SWITCH), "not the owner"
+    assert await queue.halt_if_unfinished(investigation, "w1", KILL_SWITCH)
+    assert not await queue.halt_if_unfinished(investigation, "w1", KILL_SWITCH), "already ended"
+    row = halted_row(postgres, investigation)
+    assert row["status"] == "HALTED"
+    assert row["limitations"][-1]["problem"] == KILL_SWITCH
+    await queue.release(investigation, "w1")

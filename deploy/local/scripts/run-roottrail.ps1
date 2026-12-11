@@ -29,18 +29,30 @@ param(
 )
 . (Join-Path $PSScriptRoot '_roottrail.ps1')
 
+function Test-RootTrailProcess([int]$Id, [string]$Module) {
+    # A pid can be reused after a reboot or crash: only a live process started by this script
+    # (`uv run python -m <module>`) counts, never whatever now holds the pid.
+    $process = Get-CimInstance Win32_Process -Filter "ProcessId = $Id" -ErrorAction SilentlyContinue
+    return [bool]($process -and $process.CommandLine -and $process.CommandLine.Contains($Module))
+}
+
 function Stop-RootTrail {
     if (-not (Test-Path $script:PidFile)) { Write-Host 'RootTrail is not running (no pid file).'; return }
     $pids = Get-Content $script:PidFile -Raw | ConvertFrom-Json
+    $modules = @{ api = 'roottrail_app.api_main'; worker = 'roottrail_app.worker_main' }
     foreach ($name in 'api', 'worker') {
         $id = $pids.$name
-        if ($id -and (Get-Process -Id $id -ErrorAction SilentlyContinue)) {
+        if (-not $id) { continue }
+        if (Test-RootTrailProcess $id $modules[$name]) {
             # uv starts python as a child process: end the whole tree.
             & taskkill /PID $id /T /F | Out-Null
             Write-Host "Stopped roottrail-$name (pid $id)."
+        } else {
+            Write-Host "roottrail-$name (pid $id) is not running or the pid now belongs to another process; not killed."
         }
     }
     Remove-Item $script:PidFile -Force
+    Write-Host "Removed $script:PidFile."
 }
 
 function Wait-Ready([string]$Name, [string]$Url, [System.Diagnostics.Process]$Process, [string]$Log) {

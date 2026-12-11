@@ -6,6 +6,7 @@
   - team          roottrail
   - channels      rt-shadow (private), incidents (public)
   - bot           roottrail-bot, member of the team and both channels
+  - bot role      system_user_access_token + create_post_ephemeral (ephemeral Confirm posts)
   - bot token     written to deploy/local/.env as MATTERMOST_BOT_TOKEN (plus bot/team/channel ids)
   Safe to re-run: existing objects are reused; a new token is issued only if the one in .env
   no longer works.
@@ -97,7 +98,28 @@ if (-not $botUser) {
 Invoke-Mm POST "/teams/$($team.id)/members" @{ team_id = $team.id; user_id = $botUserId } | Out-Null
 foreach ($c in @($shadow, $incidents)) { Invoke-Mm POST "/channels/$($c.id)/members" @{ user_id = $botUserId } | Out-Null }
 
-# 6. Bot access token (reuse the one in .env if it still authenticates as the bot).
+# 6. Bot role: create_post_ephemeral, needed for the ephemeral Confirm after Useful / Not useful
+#    (POST /api/v4/posts/ephemeral checks this system-wide permission; without it the opener
+#    happy path fails with 403). Team Edition has no API to create a new role (bulk-import scheme
+#    roles are team/channel scoped and do not satisfy a system-wide check), so a dedicated built-in
+#    system role stands in for the custom bot role: system_user_access_token, which by default only
+#    carries the personal-access-token permissions and is held by no one else locally. Exactly one
+#    permission, create_post_ephemeral, is added to it, and the bot gets that role on top of its
+#    defaults. Both steps are idempotent.
+$botRoleName = 'system_user_access_token'
+$botRole = Invoke-Mm GET "/roles/name/$botRoleName"
+$rolePermissions = @($botRole.permissions)
+if ($rolePermissions -notcontains 'create_post_ephemeral') {
+    Write-Host "Adding create_post_ephemeral to role $botRoleName..."
+    Invoke-Mm PUT "/roles/$($botRole.id)/patch" @{ permissions = @($rolePermissions + 'create_post_ephemeral') } | Out-Null
+} else { Write-Host "Role $botRoleName already has create_post_ephemeral." }
+$botRoles = @("$((Invoke-Mm GET "/users/$botUserId").roles)".Split(' ', [StringSplitOptions]::RemoveEmptyEntries))
+if ($botRoles -notcontains $botRoleName) {
+    Write-Host "Assigning role $botRoleName to roottrail-bot..."
+    Invoke-Mm PUT "/users/$botUserId/roles" @{ roles = (@($botRoles + $botRoleName) -join ' ') } | Out-Null
+} else { Write-Host "roottrail-bot already has role $botRoleName." }
+
+# 7. Bot access token (reuse the one in .env if it still authenticates as the bot).
 $token = $cfg.MATTERMOST_BOT_TOKEN
 $valid = $false
 if ($token) {

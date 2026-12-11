@@ -73,6 +73,12 @@ class SecurityServices:
     """None when `roottrail.security.oidc` is not configured; login then answers 503."""
     cookies: CookieNames = HOST_COOKIES
     """`cookie_names_for(profile)`: plain names only in the local and test profiles."""
+    owner_allowed_channels: frozenset[str] = frozenset()
+    """`roottrail.security.owner-allowed-channel-ids` (security review L8)."""
+    owner_changeable_fields: frozenset[str] = frozenset()
+    """`roottrail.security.owner-changeable-service-fields` (T108): restricted service fields an
+    owning-group OPERATOR may change (channels only; `create_app` callers pass the setting, which
+    defaults to both channels); empty keeps them all to the platform-operator group."""
 
 
 @dataclass(frozen=True, slots=True)

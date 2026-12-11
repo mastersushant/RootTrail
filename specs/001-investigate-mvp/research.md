@@ -573,7 +573,9 @@ last time the replica read the `kill_switch` table (or received a `NOTIFY` on a 
 If `now − confirmedAt` exceeds `roottrail.kill-switch.max-staleness` (default 6 s, accepted by the product owner on 2026-12-09; must be < 10 s so
 FR-017 still holds) or the read fails, the state is `UNCONFIRMED` and is treated exactly like an
 active global kill switch at every enforcement point: no dequeue, intake records new alerts as
-`STOPPED` when it can write at all, and running investigations are cancelled and finalised as
+`STOPPED` when it can write at all (checked on arrival, user decision 2026-12-11: the intake
+snapshots the replica's state when the request arrives, so an alert that arrived `UNCONFIRMED`
+stays `STOPPED` even if the database recovers before the write), and running investigations are cancelled and finalised as
 `HALTED` (reason `KILL_SWITCH_UNCONFIRMED`) once the database is reachable again (until then the
 worker stops all model/connector calls and its lease simply expires). The worker resumes only after
 a successful read; a `roottrail_safety.killswitch` test cuts the DB connection (testcontainers-python pause) and
@@ -648,6 +650,22 @@ implementation, `MattermostChatDelivery` (`roottrail_delivery.mattermost`, over 
   (10 min for the second step), that the request's `user_id` equals `mattermostUserId`, and
   atomically marks the nonce used; any failure → 401/409, nothing recorded, and a
   `CALLBACK_REJECTED` audit event. Grades are recorded with `channel=MATTERMOST`.
+  **Decision 2026-12-11 (product owner, callback identity)**: the mapping stays as built: the
+  clicking Mattermost user is matched to an unexpired `ACTIVE` RootTrail `web_session` (by
+  `auth_data`, then username, then email) and that session's groups (the group claim captured at
+  login) decide access. A user without such a session gets an ephemeral reply asking them to sign
+  in to RootTrail once, and nothing is recorded. Hardened within that decision (security review
+  M3, L2): `auth_data` is matched only when the user's Mattermost `auth_service` equals
+  `roottrail.mattermost.identity.auth-service` (default `openid`), the username/email fallback is
+  opt-in (`roottrail.mattermost.identity.allow-username-email-fallback`, default false, set only
+  for the local profile, whose Mattermost has no SSO; refused in pilot), and every opener press
+  gets the same outcome-independent answer, so the sign-in hint no longer reveals who has a
+  session.
+- **Callback key rotation (security review L9)**: during a rotation `roottrail-api` also accepts
+  contexts signed with the previous key (`previous-key` of the callback-HMAC Secret). The previous
+  key must be removed within 30 days of the rotation (opener contexts live 30 days);
+  `roottrail.mattermost.callback-hmac-previous-key-not-after` (optional) makes the signer reject
+  the previous key after that instant even if the Secret still holds it.
 - **Actual cause entry**: Grade buttons open an **interactive dialog** (`POST
   /api/v4/actions/dialogs/open` with the `trigger_id` from the callback) with a grade select, an
   "actual root cause" textarea and a usefulness select; submission goes to `POST
@@ -750,6 +768,15 @@ A rule whose matchers all match everything (every matcher a `!=`/`!~`, a `=` wit
 or a `=~` whose expression matches a set of arbitrary probe values such as `.*` or `.+`) is
 rejected as a 422 for everybody. The `roottrail-worker job onboard` runs with the deployer's
 (platform) authority.
+
+**Decision 2026-12-11 (product owner, T108)**: with group scoping in place, an `OPERATOR` of an
+owning group may change the `shadowChannel` and `incidentChannel` of their own service; routing
+rules, data sources and owning groups stay with the platform-operator group (403
+`restricted-change`). `roottrail.security.owner-changeable-service-fields` defaults to
+`["shadowChannel","incidentChannel"]` and accepts only those two values (any other value is
+refused when the settings are parsed); an empty list restores the interim rule for the channels.
+Platform operators (OPERATOR + platform-operator group) keep reading every service and configuring
+any service, restricted fields included.
 
 Mattermost callbacks apply the same check to the
 resolved SSO identity; MCP calls apply it to the token's groups. BFF endpoints (product owner,

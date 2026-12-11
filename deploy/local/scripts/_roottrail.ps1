@@ -120,6 +120,10 @@ function Set-RootTrailEnvironment {
     $env:ROOTTRAIL__MATTERMOST__CALLBACK_HMAC_KEY_FILE = Join-Path $script:SecretsDir 'callback-hmac\key'
     # Mattermost runs in Docker: it reaches the API on the host through host.docker.internal.
     $env:ROOTTRAIL__MATTERMOST__ACTIONS_URL = 'http://host.docker.internal:8080/api/v1/integrations/mattermost/actions'
+    # LOCAL ONLY: the local Mattermost has no SSO, so its users carry no OpenID auth_data; let the
+    # callback identity mapping fall back to username/email (off by default, never in the pilot;
+    # roottrail.mattermost.identity.allow-username-email-fallback, research R13).
+    $env:ROOTTRAIL__MATTERMOST__IDENTITY__ALLOW_USERNAME_EMAIL_FALLBACK = 'true'
     $env:ROOTTRAIL__UI__BASE_URL = 'http://127.0.0.1:8080'
     return $envMap
 }

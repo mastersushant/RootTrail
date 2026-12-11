@@ -1,6 +1,7 @@
 """Alert deduplication and grouping inside the intake transaction (R4, FR-004)."""
 
 from roottrail_investigation.correlation.alert_grouper import (
+    HOURLY_CAP_WINDOW,
     AlertGrouper,
     GroupingBatch,
     Placement,
@@ -8,6 +9,7 @@ from roottrail_investigation.correlation.alert_grouper import (
 )
 from roottrail_investigation.correlation.alert_store import (
     AlertStore,
+    HourlyCap,
     NewAlert,
     NewInvestigation,
     OpenAlert,
@@ -16,10 +18,12 @@ from roottrail_investigation.correlation.deduplicator import Deduplicator, Repea
 from roottrail_investigation.correlation.sql_alert_store import SqlAlertStore
 
 __all__ = [
+    "HOURLY_CAP_WINDOW",
     "AlertGrouper",
     "AlertStore",
     "Deduplicator",
     "GroupingBatch",
+    "HourlyCap",
     "NewAlert",
     "NewInvestigation",
     "OpenAlert",

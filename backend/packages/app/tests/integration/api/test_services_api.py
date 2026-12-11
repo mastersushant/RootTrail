@@ -258,7 +258,8 @@ async def test_unknown_service_is_404(api: ApiClient) -> None:
 
 
 async def test_restricted_fields_need_the_platform_group(api: ApiClient) -> None:
-    """Security review H1 (interim until T108): routing, data sources and channels."""
+    """Security review H1: routing, data sources, owning groups and, with an empty
+    `owner-changeable-service-fields` (this fixture), the channels too."""
     await api.login("ops", "platform")
     key = new_key()
     await create(api, service_body(key))

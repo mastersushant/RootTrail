@@ -52,7 +52,7 @@ paths:
     post:
       tags: [intake]
       summary: Receive an Alertmanager webhook (FR-001)
-      description: Alertmanager webhook_config payload, version "4". Returns 202 once alerts are recorded; investigation starts asynchronously. A re-fire with a known alert key updates the existing alert (notificationCount, last-seen time, status) instead of creating a new one and never opens a second investigation (research R4). Authentication failures (401) and callers outside the allow-list (403) are audited as WEBHOOK_AUTH_REJECTED. A malformed payload from an authenticated, allow-listed source (invalid JSON, schema violation, more than 1000 alerts) gets 400 and an oversized body 413; nothing is recorded or investigated, the rejection is logged and counted in metrics, and it is not audited (spec edge cases).
+      description: Alertmanager webhook_config payload, version "4". Returns 202 once alerts are recorded; investigation starts asynchronously. A re-fire with a known alert key updates the existing alert (notificationCount, last-seen time, status) instead of creating a new one and never opens a second investigation (research R4). Authentication failures and callers outside the allow-list both get 401 (the same answer, so configured source names cannot be enumerated) and are audited as WEBHOOK_AUTH_REJECTED, bounded per caller network and minute. A malformed payload from an authenticated, allow-listed source (invalid JSON, schema violation, more than 1000 alerts) gets 400 and an oversized body 413; nothing is recorded or investigated, the rejection is logged and counted in metrics, and it is not audited (spec edge cases).
       security: [{ webhookToken: [] }]
       parameters:
         - $ref: '#/components/parameters/SourceInstance'
@@ -65,7 +65,6 @@ paths:
         '202': { $ref: '#/components/responses/IntakeAccepted' }
         '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Problem' }
-        '403': { description: 'Caller address not in the source allow-list (FR-041); audited', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
         '413': { $ref: '#/components/responses/Problem' }
         '429': { description: 'Per-source rate limit exceeded (FR-041); Retry-After header set', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
   /api/v1/intake/grafana:
@@ -85,7 +84,6 @@ paths:
         '202': { $ref: '#/components/responses/IntakeAccepted' }
         '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Problem' }
-        '403': { description: 'Caller address not in the source allow-list (FR-041); audited', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
         '413': { $ref: '#/components/responses/Problem' }
         '429': { description: 'Per-source rate limit exceeded (FR-041); Retry-After header set', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
 
@@ -192,6 +190,10 @@ paths:
       parameters: [ { $ref: '#/components/parameters/Id' } ]
       responses:
         '204': { description: Recorded (idempotent; only an earlier acknowledgement replaces the stored one) }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /api/v1/investigations/{id}/delivery/retry:
     post:
       tags: [investigations]
@@ -200,9 +202,11 @@ paths:
       parameters: [ { $ref: '#/components/parameters/Id' } ]
       responses:
         '202': { description: Queued }
+        '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
 
   /api/v1/alerts:
     get:
@@ -223,6 +227,9 @@ paths:
                   items: { type: array, items: { $ref: '#/components/schemas/Alert' } }
                   nextCursor: { type: [string, 'null'] }
           description: OK
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /api/v1/queue:
     get:
       tags: [investigations]
@@ -290,9 +297,11 @@ paths:
       tags: [services]
       summary: Update service configuration - OPERATOR, audited (If-Match = version)
       description: |
-        Interim rule until group scoping (T108, security review H1): routing rules, data sources
-        (connection, scope, link template), the shadow/incident channels and the owning groups (they
-        grant access) may be changed only by the platform-operator group; another OPERATOR changing any of them gets 403 (problem type
+        Restricted fields (security review H1, research R14): routing rules, data sources
+        (connection, scope, link template) and the owning groups (they grant access) may be changed
+        only by the platform-operator group; an OPERATOR of an owning group may also change the
+        shadow/incident channels of their own service (`roottrail.security.owner-changeable-service-fields`,
+        channels only, decided 2026-12-11). Any other restricted change gets 403 (problem type
         `restricted-change`, extension `fields` naming them) and nothing is stored. A routing rule
         whose matchers all match everything (only wildcard `=~`, `!=` or `!~`) is a 422.
       parameters:
@@ -402,6 +411,9 @@ paths:
         '200':
           content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/KillSwitch' } } } }
           description: OK
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /api/v1/kill-switch/global:
     put:
       tags: [safety]
@@ -411,6 +423,10 @@ paths:
         '200':
           content: { application/json: { schema: { $ref: '#/components/schemas/KillSwitch' } } }
           description: Applied; propagation to all replicas within seconds
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /api/v1/services/{key}/kill-switch:
     put:
       tags: [safety]
@@ -421,6 +437,11 @@ paths:
         '200':
           content: { application/json: { schema: { $ref: '#/components/schemas/KillSwitch' } } }
           description: OK
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
 
   /api/v1/audit-events:
     get:
@@ -444,6 +465,10 @@ paths:
                   items: { type: array, items: { $ref: '#/components/schemas/AuditEvent' } }
                   nextCursor: { type: [string, 'null'] }
           description: OK
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
 
   /api/v1/admin/imports:
     post:
@@ -578,6 +603,7 @@ paths:
           content: { application/json: { schema: { $ref: '#/components/schemas/MattermostActionResponse' } } }
         '401': { description: 'Signature invalid or expired, or acting user differs from the bound user (audited as CALLBACK_REJECTED, FR-039)' }
         '409': { description: 'Nonce already used (replay; audited as CALLBACK_REJECTED, FR-039)' }
+        '429': { description: 'Too many requests from this caller address; Retry-After set (not audited)' }
   /api/v1/integrations/mattermost/dialogs:
     post:
       tags: [integrations]

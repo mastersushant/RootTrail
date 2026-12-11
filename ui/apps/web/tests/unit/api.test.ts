@@ -154,7 +154,8 @@ describe("login and navigation", () => {
       navigationFor(user(roles)).map((item) => item.label);
     expect(labels(["VIEWER"])).toEqual(["Investigations", "Queue", "Alerts", "KPIs", "Services"]);
     expect(labels(["OPERATOR"])).toContain("Kill switch");
-    expect(labels(["OPERATOR"])).not.toContain("Audit");
+    expect(labels(["VIEWER"])).not.toContain("Audit");
+    expect(labels(["OPERATOR"])).toContain("Audit");
     expect(labels(["AUDITOR"])).toContain("Audit");
     expect(labels([])).toEqual([]);
   });

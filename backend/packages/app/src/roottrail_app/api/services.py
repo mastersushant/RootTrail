@@ -5,10 +5,12 @@
 - `PUT /services/{key}`: OPERATOR allowed to configure the service; `If-Match` names the version
   read (`"3"`, `W/"3"` or `3`), else 412; the posting mode is changed only through
   `PUT /services/{key}/posting-mode` (T150), so a PUT must keep it.
-- Restricted fields (security review H1, interim until T108 group scoping; research R14): routing
-  rules, data sources (connection, scope, link template), the shadow/incident channels and the
-  owning groups (they grant access) may be
-  set or changed only by the platform-operator group; any other OPERATOR changing one gets 403
+- Restricted fields (security review H1, research R14): routing rules, data sources (connection,
+  scope, link template), the shadow/incident channels and the owning groups (they grant access)
+  may be set or changed only by the platform-operator group, except the fields named in
+  `roottrail.security.owner-changeable-service-fields` (channels only, decided 2026-12-11; both
+  by default), which an OPERATOR of an owning group may change on their own service. Any other
+  OPERATOR change to a restricted field gets 403
   `restricted-change` naming the fields (`fields`), nothing is stored. Routing priorities are
   0-10000; below 100 they are reserved for the platform group, and a rule that matches every alert
   (only wildcard `=~`, `!=`, `!~` matchers) is a 422.
@@ -576,6 +578,8 @@ async def update_service(
             role=Role.OPERATOR,
             platform_operator=principal.is_platform_operator,
             scope=scope,
+            owner_changeable=security.owner_changeable_fields,
+            owner_allowed_channels=security.owner_allowed_channels,
         )
     except RestrictedChangeError as exc:
         return _restricted_response(request, exc.fields)

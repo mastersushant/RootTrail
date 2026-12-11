@@ -26,8 +26,10 @@ _RULES: Final = text(
 _SOURCE_LOCK: Final = text("SELECT pg_advisory_xact_lock(:key)")
 _NEW_INVESTIGATIONS: Final = text(
     "SELECT count(*) FROM roottrail.alert WHERE source_instance = :source "
-    "AND membership = 'PRIMARY' AND first_received_at > :since"
+    "AND membership = 'PRIMARY' AND intake_disposition = 'INVESTIGATED' "
+    "AND first_received_at > :since"
 )
+"""Primaries of new investigations that run: STOPPED and CAPPED groups do not use up the cap."""
 _SOURCE_LOCK_NAMESPACE: Final = b"roottrail:alert-source:"
 
 

@@ -1,10 +1,12 @@
 """T051: telemetry carries IDs, timings and counts only; health endpoints; worker listener."""
 
 import asyncio
+import socket
 from collections.abc import Sequence
 from datetime import timedelta
 
 import httpx
+import pytest
 from fastapi import FastAPI
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.sdk.trace import ReadableSpan
@@ -12,10 +14,11 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from opentelemetry.trace import Status, StatusCode
 
 from roottrail_app.api_main import create_app
+from roottrail_app.config import Settings
 from roottrail_app.config.observability_settings import ObservabilitySettings
 from roottrail_app.observability.health import CheckKind, HealthRegistry, health_router
 from roottrail_app.observability.telemetry import configure_telemetry
-from roottrail_app.observability.worker_http import create_worker_http_app
+from roottrail_app.observability.worker_http import MetricsListener, create_worker_http_app
 from roottrail_app.worker.scheduler import SchedulerHeartbeat
 
 SECRET = "the-authorization-code-value"  # noqa: S105 - canary, not a credential
@@ -140,3 +143,38 @@ async def test_worker_listener_liveness_follows_the_scheduler_heartbeat() -> Non
 def test_health_routes_are_not_in_the_openapi_document() -> None:
     paths = create_app().openapi()["paths"]
     assert not [p for p in paths if p.startswith(("/health", "/metrics"))]
+
+
+async def test_api_metrics_port_moves_metrics_off_the_api_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Security review M1: with `api-metrics-port` the API port serves no `/metrics`; the
+    separate listener does (the NetworkPolicy gives Prometheus only that port)."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = int(probe.getsockname()[1])
+    monkeypatch.setenv("ROOTTRAIL_PROFILE", "test")
+    settings = Settings(  # pyright: ignore[reportCallIssue] - the profile comes from the environment
+        observability=ObservabilitySettings(api_metrics_port=port)
+    )
+    telemetry = configure_telemetry("t", settings.observability)
+    app = create_app(settings=settings, telemetry=telemetry)
+    listener = MetricsListener("127.0.0.1", port, telemetry.registry)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://t"
+        ) as client:
+            assert (await client.get("/metrics")).status_code == 404
+        listener.start()
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as client:
+            for _ in range(50):
+                if listener.server.started:
+                    break
+                await asyncio.sleep(0.05)
+            scraped = await client.get("/metrics")
+            assert scraped.status_code == 200
+            assert (await client.get("/api/v1/me")).status_code == 404
+    finally:
+        await listener.stop()
+        FastAPIInstrumentor.uninstrument_app(app)
+        telemetry.shutdown()

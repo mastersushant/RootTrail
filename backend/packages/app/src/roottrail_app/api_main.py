@@ -12,6 +12,7 @@ import os
 import sys
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import uvicorn
 from fastapi import FastAPI
@@ -21,11 +22,23 @@ from opentelemetry.instrumentation.sqlalchemy import (  # pyright: ignore[report
 )
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
-from roottrail_app.api import auth, delivery, intake, me, services
+from roottrail_app.api import (
+    acknowledge,
+    alerts,
+    audit,
+    auth,
+    delivery,
+    intake,
+    kill_switch,
+    mattermost,
+    me,
+    services,
+)
 from roottrail_app.api.intake import IntakeEndpoints
 from roottrail_app.api.openapi import install_openapi
 from roottrail_app.api.problems import install_problem_handlers
 from roottrail_app.config import Profile, Settings
+from roottrail_app.config.safety_config_validator import SafetyConfigValidator
 from roottrail_app.db.schema_check import SchemaCheck
 from roottrail_app.db.urls import libpq_conninfo
 from roottrail_app.observability.health import (
@@ -40,8 +53,9 @@ from roottrail_app.observability.telemetry import (
     configure_telemetry,
     install_global_telemetry,
 )
-from roottrail_app.observability.worker_http import metrics_route
+from roottrail_app.observability.worker_http import MetricsListener, metrics_route
 from roottrail_app.security.dependencies import SecurityServices
+from roottrail_app.security.group_service_access_policy import GroupServiceAccessPolicy
 from roottrail_app.security.oidc import OidcClient
 from roottrail_app.security.role_mapper import RoleMapper
 from roottrail_app.security.service_keys import PostgresServiceKeyLookup
@@ -53,8 +67,10 @@ from roottrail_app.security.sessions import (
 from roottrail_app.workercall.client import WorkerCallClient
 from roottrail_app.workercall.listener import NotificationListener
 from roottrail_app.workercall.tables import WORKER_CALL_DONE_CHANNEL
-from roottrail_domain.ports import RoleOnlyServiceAccessPolicy
 from roottrail_investigation.catalog import ServiceCatalogService
+
+if TYPE_CHECKING:  # imported lazily at runtime: an API without Mattermost loads no client (P18)
+    from roottrail_app.wiring.callback_wiring import CallbackRuntime
 
 API_TITLE = "RootTrail Investigate API"
 API_VERSION = "1.0.0"
@@ -74,8 +90,22 @@ class ApiResources:
     service_catalog: ServiceCatalogService | None = None
     intake: IntakeEndpoints | None = None
     redelivery: delivery.RedeliveryEndpoint | None = None
+    audit_events: audit.AuditEventQuery | None = None
+    acknowledgement: acknowledge.AcknowledgeEndpoint | None = None
+    callbacks: "CallbackRuntime | None" = None
+    """Mattermost callbacks (T114, plan P18); only with `roottrail.mattermost` configured."""
+    callback_gate: mattermost.CallbackGate | None = None
+    """Per-address rate limit of the callback endpoint (security review H1b)."""
+    kill_switch_api: kill_switch.KillSwitchApi | None = None
+    """Kill-switch routes and this replica's switch state for intake (T105, T106)."""
+    alert_query: alerts.AlertQuery | None = None
+    """`GET /api/v1/alerts` (T107)."""
 
     async def aclose(self) -> None:
+        if self.kill_switch_api is not None:
+            await self.kill_switch_api.stop()
+        if self.callbacks is not None:
+            await self.callbacks.aclose()
         if self.listener is not None:
             await self.listener.stop()
         if self.security.oidc is not None:
@@ -94,6 +124,7 @@ def lifetimes_from(settings: Settings) -> SessionLifetimes:
 
 def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> ApiResources:
     """Construct the API's resources from settings (no outbound connector or model clients)."""
+    SafetyConfigValidator(settings).validate()  # T119: refuse to start on an unsafe configuration
     db_url = settings.db.require_url()
     engine = create_async_engine(
         db_url,
@@ -119,11 +150,14 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
         session_store=PostgresSessionStore(engine, lifetimes_from(settings)),
         lifetimes=lifetimes_from(settings),
         role_mapper=RoleMapper.from_settings(settings.security),
-        # Group-scoped policy (Service.owning_groups) arrives with T108.
-        access_policy=RoleOnlyServiceAccessPolicy(),
+        access_policy=GroupServiceAccessPolicy(
+            engine, platform_operator_group=settings.security.platform_operator_group
+        ),
         service_keys=PostgresServiceKeyLookup(engine),
         oidc=oidc,
         cookies=cookie_names_for(settings.profile),
+        owner_changeable_fields=frozenset(settings.security.owner_changeable_service_fields),
+        owner_allowed_channels=frozenset(settings.security.owner_allowed_channel_ids),
     )
     schema = SchemaCheck(engine)
     health = HealthRegistry()
@@ -132,6 +166,28 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
     listener = NotificationListener(libpq_conninfo(db_url), [WORKER_CALL_DONE_CHANNEL])
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     redactor = intake.api_redactor(settings)  # None only in local/test without a key and sources
+    catalog = services.build_service_catalog(settings, sessions, redactor) if redactor else None
+    switches = (
+        kill_switch.build_kill_switch_api(settings, sessions, redactor, libpq_conninfo(db_url))
+        if redactor
+        else None
+    )
+    callbacks: CallbackRuntime | None = None
+    mm = settings.mattermost
+    if redactor is not None and catalog is not None and mm.base_url and mm.bot_user_id:
+        # Lazy: only an API with Mattermost settings loads the callback client (plan P18).
+        from roottrail_app.wiring.callback_wiring import build_callback_runtime
+
+        callbacks = build_callback_runtime(
+            settings,
+            engine,
+            redactor,
+            services=catalog,
+            access=security.access_policy,
+            role_mapper=security.role_mapper,
+            # The replica's shared kill-switch state (T105/T106), kept current by its listener.
+            kill_switch=switches.guard if switches is not None else None,
+        )
     return ApiResources(
         security=security,
         health=health,
@@ -139,12 +195,40 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
         schema=schema,
         listener=listener,
         worker_calls=WorkerCallClient(engine, settings.worker_call, listener=listener),
-        service_catalog=(
-            services.build_service_catalog(settings, sessions, redactor) if redactor else None
+        service_catalog=catalog,
+        intake=(
+            intake.build_intake_endpoints(settings, sessions, redactor, kill_switch=switches.guard)
+            if redactor and switches
+            else None
         ),
-        intake=intake.build_intake_endpoints(settings, sessions, redactor) if redactor else None,
         redelivery=delivery.build_redelivery(engine),
+        audit_events=audit.AuditEventQuery(engine),
+        acknowledgement=acknowledge.build_acknowledge(engine, catalog) if catalog else None,
+        callbacks=callbacks,
+        callback_gate=mattermost.CallbackGate.create(
+            requests_per_second=mm.callback_rate_limit.requests_per_second,
+            burst=mm.callback_rate_limit.burst,
+            trusted_proxy_hops=settings.intake.trusted_proxy_hops,
+            trusted_proxy_cidrs=settings.intake.trusted_proxy_cidrs,
+        ),
+        kill_switch_api=switches,
+        alert_query=alerts.AlertQuery(engine),
     )
+
+
+def _install_callback_state(app: FastAPI, resources: ApiResources) -> None:
+    """`POST …/acknowledge` (T115) and Mattermost callbacks (T114)."""
+    app.state.acknowledge = resources.acknowledgement
+    app.state.mattermost_actions = (
+        resources.callbacks.handler if resources.callbacks is not None else None
+    )
+    app.state.mattermost_callback_gate = resources.callback_gate
+
+
+def _install_kill_switch_state(app: FastAPI, resources: ApiResources) -> None:
+    """Kill switch (T105) and alerts (T107)."""
+    app.state.kill_switch = resources.kill_switch_api
+    app.state.alerts = resources.alert_query
 
 
 def create_app(
@@ -160,6 +244,12 @@ def create_app(
     fetched from outside and the contract lives in contracts/openapi.yaml.
     """
     health = resources.health if resources is not None else HealthRegistry()
+    metrics_port = settings.observability.api_metrics_port if settings is not None else None
+    metrics_listener = (
+        MetricsListener(settings.observability.api_metrics_host, metrics_port, telemetry.registry)
+        if telemetry is not None and settings is not None and metrics_port is not None
+        else None
+    )
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
@@ -170,6 +260,8 @@ def create_app(
             if owned.schema is not None:
                 try:
                     await owned.schema.require_at_head()  # never DDL: refuse to start instead
+                    if owned.engine is not None:
+                        await SafetyConfigValidator(settings).validate_service_budgets(owned.engine)
                 except BaseException:
                     await owned.aclose()
                     raise
@@ -181,11 +273,24 @@ def create_app(
             app.state.service_catalog = active.service_catalog
             app.state.intake = active.intake
             app.state.redelivery = active.redelivery
+            app.state.audit_events = active.audit_events
+            _install_callback_state(app, active)
+            _install_kill_switch_state(app, active)
             if active.listener is not None:
                 active.listener.start()
+            if active.kill_switch_api is not None:
+                active.kill_switch_api.start()  # intake is fail closed until its first read
+            if owned is not None and owned.callbacks is not None:
+                owned.callbacks.start()
+        if metrics_listener is not None:
+            metrics_listener.start()
         try:
             yield
         finally:
+            if metrics_listener is not None:
+                await metrics_listener.stop()
+            if active is not None and active.kill_switch_api is not None:
+                await active.kill_switch_api.stop()
             if owned is not None:
                 await owned.aclose()
 
@@ -203,6 +308,9 @@ def create_app(
         app.state.service_catalog = resources.service_catalog
         app.state.intake = resources.intake
         app.state.redelivery = resources.redelivery
+        app.state.audit_events = resources.audit_events
+        _install_callback_state(app, resources)
+        _install_kill_switch_state(app, resources)
     install_problem_handlers(app)
     install_openapi(app)
     app.include_router(health_router(health))
@@ -211,8 +319,14 @@ def create_app(
     app.include_router(services.router)
     app.include_router(intake.router)
     app.include_router(delivery.router)
+    app.include_router(audit.router)
+    app.include_router(acknowledge.router)
+    app.include_router(mattermost.router)
+    app.include_router(kill_switch.router)
+    app.include_router(alerts.router)
     if telemetry is not None:
-        metrics_route(app, telemetry.registry)
+        if metrics_listener is None:  # local runs: /metrics on the API port
+            metrics_route(app, telemetry.registry)
         FastAPIInstrumentor.instrument_app(
             app,
             tracer_provider=telemetry.tracer_provider,

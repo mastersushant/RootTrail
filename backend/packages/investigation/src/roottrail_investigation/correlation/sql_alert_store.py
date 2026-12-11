@@ -11,7 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from roottrail_domain.model import AlertStatus, IntakeDisposition, InvestigationStatus
 from roottrail_investigation.correlation.alert_grouper import service_lock_key
-from roottrail_investigation.correlation.alert_store import NewAlert, NewInvestigation, OpenAlert
+from roottrail_investigation.correlation.alert_store import (
+    HourlyCap,
+    NewAlert,
+    NewInvestigation,
+    OpenAlert,
+)
 from roottrail_investigation.queue.queue_repository import INVESTIGATION_QUEUED_CHANNEL
 
 _LOCK: Final = text("SELECT pg_advisory_xact_lock(:key)")
@@ -34,6 +39,14 @@ _INSERT_INVESTIGATION: Final = text(
     "INSERT INTO roottrail.investigation (id, service_id, status, severity_rank, group_opened_at, "
     "first_alert_at, queued_at) VALUES (:id, :service_id, :status, :severity_rank, "
     ":group_opened_at, :first_alert_at, :queued_at)"
+)
+_NOT_INVESTIGATED: Final = text(
+    "UPDATE roottrail.investigation SET status = :status, not_investigated_reason = :reason "
+    "WHERE id = :id AND status = :received"
+)
+_HOURLY_CAP: Final = text(
+    "SELECT s.max_investigations_per_hour, (SELECT count(*) FROM roottrail.investigation i "
+    "WHERE i.service_id = s.id AND i.queued_at > :since) FROM roottrail.service s WHERE s.id = :id"
 )
 _JOIN: Final = text(
     "UPDATE roottrail.investigation SET severity_rank = least(severity_rank, :severity_rank), "
@@ -86,19 +99,36 @@ class SqlAlertStore:
             },
         )
 
+    async def hourly_cap(self, service_id: UUID, since: datetime) -> HourlyCap:
+        row = (await self._session.execute(_HOURLY_CAP, {"id": service_id, "since": since})).one()
+        return HourlyCap(max_per_hour=int(row[0]), started=int(row[1]))
+
     async def insert_investigation(self, investigation: NewInvestigation) -> None:
+        reason = investigation.not_investigated_reason
         await self._session.execute(
             _INSERT_INVESTIGATION,
             {
                 "id": investigation.id,
                 "service_id": investigation.service_id,
-                "status": InvestigationStatus.QUEUED.value,
+                "status": (
+                    InvestigationStatus.QUEUED if reason is None else InvestigationStatus.RECEIVED
+                ).value,
                 "severity_rank": investigation.severity_rank,
                 "group_opened_at": investigation.group_opened_at,
                 "first_alert_at": investigation.first_alert_at,
                 "queued_at": investigation.queued_at,
             },
         )
+        if reason is not None:  # RECEIVED -> NOT_INVESTIGATED, never queued
+            await self._session.execute(
+                _NOT_INVESTIGATED,
+                {
+                    "id": investigation.id,
+                    "status": InvestigationStatus.NOT_INVESTIGATED.value,
+                    "reason": reason.value,
+                    "received": InvestigationStatus.RECEIVED.value,
+                },
+            )
 
     async def join_investigation(
         self, investigation_id: UUID, *, severity_rank: int, starts_at: datetime

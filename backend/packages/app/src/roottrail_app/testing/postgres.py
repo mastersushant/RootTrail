@@ -83,6 +83,14 @@ class RoottrailPostgres:
         self._container.stop()
         self._endpoint = None
 
+    def pause(self) -> None:
+        """Freeze the container (`docker pause`): open connections hang, nothing fails fast, as in
+        a network partition (kill-switch fail-closed tests, FR-038)."""
+        self._container.get_wrapped_container().pause()
+
+    def unpause(self) -> None:
+        self._container.get_wrapped_container().unpause()
+
     def __enter__(self) -> Self:
         return self.start()
 

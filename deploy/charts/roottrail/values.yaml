@@ -27,8 +27,84 @@ images:
 
 # Settings passed to roottrail-api and roottrail-worker as environment variables
 # (`roottrail.<group>.<key>` = ROOTTRAIL__<GROUP>__<KEY>; tasks.md "Settings").
+# Free-form extras; they override the ConfigMap below.
 config:
   env: {}
+
+# ---------------------------------------------------------------------------------------------
+# Safety and governance settings (T118). Rendered by templates/configmap.yaml into the ConfigMap
+# roottrail-config as ROOTTRAIL__... variables for roottrail-api and roottrail-worker (envFrom).
+# Both processes validate them at start-up (SafetyConfigValidator, T119) and refuse to start on a
+# violation. Defaults and ranges: data-model.md "Deployment configuration defaults".
+# Durations accept `6s`, `10m`, `1h` (rendered as ISO 8601) or an ISO 8601 duration.
+# ---------------------------------------------------------------------------------------------
+settings:
+  killSwitch:
+    # roottrail.kill-switch.max-staleness: above the 2 s poll interval, below 10 s (FR-017, FR-038)
+    maxStaleness: 6s
+  verification:
+    # roottrail.verification.unverified-confidence-cap: 0.0-0.49 (FR-037); rendered as
+    # ROOTTRAIL__PIPELINE__UNVERIFIED_CONFIDENCE_CAP, where the pipeline settings read it
+    unverifiedConfidenceCap: "0.49"
+  budget:
+    # roottrail.budget.verifier-reserve.*; the per-service budget minimums are derived from the
+    # reserves, never configured (FR-016, FR-037)
+    verifierReserve:
+      seconds: 90
+      tokens: 12000
+  benchmark:
+    waiver:
+      # roottrail.benchmark.waiver.approver-groups: two distinct SSO groups (FR-042, FR-045)
+      approverGroups: [tech-lead, product-lead]
+  postingMode:
+    assistGate:
+      # FR-044; below 0.50 / 20 only with global.profile local or test
+      minTop1Accuracy: "0.50"
+      minGraded: 20
+      # 7-365
+      lookbackDays: 90
+      waiver:
+        # FR-045, plan P19: 1-365 and 1-30
+        validityDays: 90
+        pendingTimeoutDays: 7
+  workerCall:
+    # plan P15: 1-300 s, 1-32, 1-168
+    mcpTimeout: 60s
+    slots: 4
+    retentionHours: 24
+  contentAudit:
+    # plan P16: five-field cron, 10-10000 rows per table
+    schedule: "0 4 1 * *"
+    sampleSize: 200
+  kpi:
+    storm:
+      # SC-009
+      window: 10m
+      minNotifications: 20
+  retention:
+    # roottrail.retention.audit-days: at least 365 (FR-035)
+    auditDays: 2557
+  intake:
+    # roottrail.intake.trusted-proxy-hops: reverse proxies (Ingress) in front of roottrail-api whose
+    # X-Forwarded-For entry is trusted for alertSources.<name>.allowed_cidrs (0-5; FR-041)
+    trustedProxyHops: 1
+    # roottrail.intake.trusted-proxy-cidrs: X-Forwarded-For is read only when the TCP peer is in
+    # one of these networks (the Ingress controller pods, e.g. their pod CIDR); any other peer is
+    # judged by its own address. Required in pilot while trustedProxyHops > 0 (the start-up
+    # validator refuses an empty list); empty = X-Forwarded-For is never trusted (security review M1)
+    trustedProxyCidrs: []
+
+# Alert sources allowed to call the intake webhooks (roottrail.alert-sources.<name>; FR-001,
+# FR-041, research R4). Rendered as one JSON value ROOTTRAIL__ALERT_SOURCES; the keys of each entry
+# are the settings fields of roottrail_app.config.alert_sources (snake_case). The bearer token is
+# never a value: it is the key `<name>` of secrets.webhookTokens, mounted in roottrail-api at
+# /var/run/secrets/roottrail/webhook-tokens/<name>.
+#   alertmanager:
+#     type: ALERTMANAGER
+#     allowed_cidrs: [10.42.0.0/16]        # caller address (trusted Ingress hop) -> else 403
+#     rate_limit: {requests_per_second: 10, burst: 50}   # per replica -> else 429
+#     services: [payments, checkout]       # services this source may route to (pilot: set it)
+alertSources: {}
 
 # OIDC BFF and SSO group -> role mapping for roottrail-api (roottrail.security.*; research R14).
 # The client secret is not a value: key `client-secret` of secrets.oidcClient, read from
@@ -46,6 +122,46 @@ security:
     auditor: []
   # Global actions need OPERATOR plus this group
   platformOperatorGroup: ""
+  # Restricted service fields an OPERATOR of an owning group may change on their own services
+  # (roottrail.security.owner-changeable-service-fields; channels only, decided 2026-12-11,
+  # research R14). Allowed values: shadowChannel, incidentChannel; [] keeps them to the platform
+  # group. Routing rules, data sources and owning groups always stay with the platform group.
+  ownerChangeableServiceFields: [shadowChannel, incidentChannel]
+  # roottrail.security.owner-allowed-channel-ids (security review L8): the Mattermost channel ids
+  # an owning-group OPERATOR may set as shadowChannel/incidentChannel. Maintained by hand (the API
+  # cannot look channels up); empty = owners cannot change channels at all. See the chart README.
+  ownerAllowedChannelIds: []
+
+# Mattermost server (roottrail.mattermost.*; research R13, R14a), read by roottrail-worker
+# (delivery) and roottrail-api (the three callback follow-ups, CALLBACK_ONLY guard; plan P18).
+# The bot token is key `token` of secrets.mattermost (/var/run/secrets/roottrail/mattermost/token).
+mattermost:
+  # e.g. https://mattermost.internal; empty: delivery is off and callbacks get no follow-ups
+  baseUrl: ""
+  # The bot's user id (the bot cannot call GET /api/v4/users/me)
+  botUserId: ""
+  # Button callback URL as Mattermost reaches it: the internal Ingress (ingress.internal), never
+  # the public one, e.g. https://roottrail-int.internal/api/v1/integrations/mattermost/actions
+  actionsUrl: ""
+  # ChatWriteGuard allow-list of interactive-dialog callback URLs
+  dialogCallbackUrls: []
+  # Callback identity (roottrail.mattermost.identity.*; decision 2026-12-11, security review M3):
+  # a clicking user is matched to a RootTrail SSO session on auth_data only when Mattermost signed
+  # them in through `authService` (the same IdP as RootTrail).
+  identity:
+    authService: openid
+    # Also match username/email: only for the local profile (no SSO in local Mattermost). The
+    # chart and the start-up validator refuse true with global.profile=pilot.
+    allowUsernameEmailFallback: false
+  # roottrail.mattermost.callback-rate-limit.*: token bucket per caller address in front of the
+  # button callback, per replica (security review H1b); over it, 429
+  callbackRateLimit:
+    requestsPerSecond: 5
+    burst: 20
+  # roottrail.mattermost.callback-hmac-previous-key-not-after: RFC 3339 instant with offset (e.g.
+  # 2027-01-10T00:00:00Z) after which callbacks signed with `previous-key` of secrets.callbackHmac
+  # no longer verify. Set it to at most 30 days after a rotation; empty = no cut-off (README).
+  callbackHmacPreviousKeyNotAfter: ""
 
 otel:
   # OTLP endpoint of the OTel Collector (in-boundary), e.g. http://otel-collector.observability:4317
@@ -60,7 +176,9 @@ secrets:
   # roottrail-api only
   oidcClient: roottrail-oidc
   webhookTokens: roottrail-webhook-tokens
-  # roottrail-api (verifies callbacks) and roottrail-worker (signs the opener buttons it posts)
+  # roottrail-api (verifies callbacks) and roottrail-worker (signs the opener buttons it posts).
+  # Keys: `key` (required) and `previous-key` (optional, only during a rotation: callbacks signed
+  # with it still verify in roottrail-api; T113, research R14a)
   callbackHmac: roottrail-callback-hmac
   # roottrail-api and roottrail-worker
   redactionHmac: roottrail-redaction-hmac
@@ -142,6 +260,11 @@ database:
 api:
   replicas: 2
   port: 8080
+  # roottrail.observability.api-metrics-port (security review M1): roottrail-api serves /metrics
+  # only on this separate listener (container port and headless Service roottrail-api-metrics
+  # port `metrics`); the NetworkPolicy lets networkPolicy.monitoring reach this port and not the
+  # API port. null: /metrics on the API port and Prometheus gets no access to roottrail-api.
+  metricsPort: 9465
   env: {}
   resources:
     requests:
@@ -197,8 +320,10 @@ ui:
       cpu: 250m
       memory: 128Mi
 
-# Public Ingress: `/` (UI), `/api` and `/auth` (roottrail-api); never `/mcp` (plan P3, P17)
 ingress:
+  # Public Ingress: `/` (UI), `/auth` and the browser API prefixes of roottrail-api (plan P3, P17).
+  # It never routes the machine-to-machine paths: the alert intake webhooks (/api/v1/intake), the
+  # Mattermost callbacks (/api/v1/integrations) or /mcp (security review H1(e)).
   public:
     enabled: true
     className: ""
@@ -206,6 +331,21 @@ ingress:
     annotations: {}
     # Secret with the TLS certificate for the host; empty = no TLS section
     tlsSecretName: ""
+  # Internal Ingress for the machine-to-machine paths only: /api/v1/intake/* (Alertmanager,
+  # Grafana) and /api/v1/integrations/mattermost/* (button and dialog callbacks). Use an Ingress
+  # class reachable only from inside the network (own controller or internal load balancer) and
+  # allow its controller pods in networkPolicy.internalIngressController.from. Disabled: callers
+  # reach roottrail-api in-cluster (networkPolicy.apiExtraIngressFrom) or not at all.
+  internal:
+    enabled: false
+    className: ""
+    host: roottrail-int.internal
+    annotations: {}
+    tlsSecretName: ""
+    # Route only the intake webhooks or only the Mattermost callbacks if the other caller reaches
+    # roottrail-api another way
+    intake: true
+    mattermost: true
 
 # ---------------------------------------------------------------------------------------------
 # Jobs (shared defaults in templates/_job-defaults.tpl)
@@ -278,10 +418,12 @@ networkPolicy:
           matchLabels:
             kubernetes.io/metadata.name: ingress-nginx
   internalIngressController:
-    # Internal Ingress controller pods (/mcp only, plan P3); may equal the public one
+    # Internal Ingress controller pods (ingress.internal: intake webhooks, Mattermost callbacks;
+    # later /mcp, plan P3); may equal the public one
     from: []
   monitoring:
-    # Prometheus (ServiceMonitor scraping)
+    # Prometheus scraping: only the metrics ports (worker.healthPort, api.metricsPort), never the
+    # API port
     from:
       - namespaceSelector:
           matchLabels:

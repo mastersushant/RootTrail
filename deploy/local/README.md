@@ -147,7 +147,7 @@ serving `qwen3:8b` (fits a 12 GB GPU; larger models that spill into RAM can exha
 | Database | `roottrail_app` at runtime, `roottrail_migrator` for `roottrail-worker job migrate` |
 | Connections | `local-prometheus` (`http://localhost:9090`), `local-elasticsearch` (`http://localhost:9200`, message fields `msg,message,log`), `local-kind` (reader kubeconfig, cluster `kind-roottrail`), `demo-repo` (`file:///.../RootTrail/demo-repo`) |
 | Model | every role on the Ollama profile (the embedding route is required but unused in US1) |
-| Mattermost | `http://localhost:8065`, bot `MATTERMOST_BOT_USER_ID`; button callbacks to `http://host.docker.internal:8080/api/v1/integrations/mattermost/actions` |
+| Mattermost | `http://localhost:8065`, bot `MATTERMOST_BOT_USER_ID`; button callbacks to `http://host.docker.internal:8080/api/v1/integrations/mattermost/actions`; `ROOTTRAIL__MATTERMOST__IDENTITY__ALLOW_USERNAME_EMAIL_FALLBACK=true` (local only: the local Mattermost has no SSO, so a callback matches a RootTrail session by username/email) |
 | Logs | `%LOCALAPPDATA%\RootTrail\logs\{api,worker}.log` (and `.err.log`) |
 | Demo service | `roottrail/demo-service.template.yaml` rendered to `%LOCALAPPDATA%\RootTrail\demo-service.yaml` with `MATTERMOST_SHADOW_CHANNEL_ID`, applied by `roottrail-worker job onboard --file` as the system actor (no IdP locally) |
 

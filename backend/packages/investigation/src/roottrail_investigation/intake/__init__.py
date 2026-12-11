@@ -4,7 +4,9 @@ from roottrail_investigation.intake.alert_intake_service import (
     FLOOD_WINDOW,
     AlertIntakeService,
     IntakeDispositionResult,
+    IntakeKillSwitch,
     IntakeResult,
+    KillSwitchView,
     SourcePolicy,
 )
 from roottrail_investigation.intake.alert_record import (
@@ -30,10 +32,12 @@ __all__ = [
     "AlertmanagerNormaliser",
     "GrafanaNormaliser",
     "IntakeDispositionResult",
+    "IntakeKillSwitch",
     "IntakeResult",
     "IntakeStore",
     "IntakeUnitOfWork",
     "InvalidAlertPayloadError",
+    "KillSwitchView",
     "NormalisedAlert",
     "RouteMatcher",
     "RoutingRule",

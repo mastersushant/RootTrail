@@ -55,6 +55,8 @@ spec:
     metadata:
       labels:
         {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "worker") | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       serviceAccountName: roottrail-reader
       automountServiceAccountToken: true
@@ -75,6 +77,10 @@ spec:
             - name: metrics
               containerPort: {{ .Values.worker.healthPort }}
               protocol: TCP
+          envFrom:
+            # Safety and governance settings (T118); `env` below overrides them
+            - configMapRef:
+                name: roottrail-config
           env:
             {{- include "roottrail.backendEnv" (dict "ctx" . "service" "roottrail-worker") | trim | nindent 12 }}
             # The internal health/metrics listener must accept the kubelet probes and scraping

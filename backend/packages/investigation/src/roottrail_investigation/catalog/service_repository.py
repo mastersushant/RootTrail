@@ -20,6 +20,7 @@ from roottrail_domain.model import (
     ConnectorType,
     DataSourceKind,
     PostingMode,
+    ServiceScope,
     new_id,
 )
 from roottrail_investigation.catalog.models import (
@@ -46,6 +47,7 @@ _SELECT: Final = (
 _BY_ID = text(_SELECT + " WHERE s.id = :id")
 _BY_KEY = text(_SELECT + " WHERE s.key = :key")
 _ALL = text(_SELECT + " ORDER BY s.key")
+_IN_SCOPE = text(_SELECT + " WHERE s.id = ANY(:ids) ORDER BY s.key")
 _SOURCES = text(
     "SELECT service_id, kind, connector_type, connection_ref, scope, link_template "
     "FROM roottrail.service_data_source WHERE service_id = ANY(:ids) ORDER BY created_at, id"
@@ -105,8 +107,15 @@ class ServiceRepository:
         records = await self._assemble(rows)
         return records[0] if records else None
 
-    async def list_all(self) -> list[ServiceRecord]:
-        rows = (await self._session.execute(_ALL)).mappings().all()
+    async def list_all(self, scope: ServiceScope | None = None) -> list[ServiceRecord]:
+        """Every service, or only those in `scope` (the caller's visible services, FR-040)."""
+        if scope is None or scope.all_services:
+            rows = (await self._session.execute(_ALL)).mappings().all()
+        elif not scope.service_ids:
+            return []
+        else:
+            params = {"ids": list(scope.service_ids)}
+            rows = (await self._session.execute(_IN_SCOPE, params)).mappings().all()
         return await self._assemble(rows)
 
     async def key_exists(self, key: str) -> bool:

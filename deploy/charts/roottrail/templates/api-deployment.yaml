@@ -2,9 +2,15 @@
 roottrail-api (T056; plan P15, P17, P18): FastAPI on Uvicorn; serves HTTP, runs intake and
 dedup/correlation, never runs investigations or tool calls. Own ServiceAccount without RBAC and
 without a token. Mounts only: the roottrail_app DB Secret, the OIDC client, the webhook tokens,
-the callback HMAC key, the redaction HMAC key and the Mattermost bot token (used only by
-MattermostCallbackClient behind the CALLBACK_ONLY guard). No connector Secret, no vLLM key.
+the callback HMAC key (`key`, and `previous-key` during a rotation), the redaction HMAC key and
+the Mattermost bot token (used only by MattermostCallbackClient behind the CALLBACK_ONLY guard;
+the roottrail.mattermost.* settings come from roottrail-config). No connector Secret, no vLLM
+key. With api.metricsPort set, /metrics is served only on that separate port (container port and
+headless Service roottrail-api-metrics, both named `metrics`; security review M1).
 */ -}}
+{{- if and .Values.api.metricsPort (eq (int .Values.api.metricsPort) (int .Values.api.port)) }}
+{{- fail "api.metricsPort must differ from api.port (the NetworkPolicy gives Prometheus only the metrics port)" }}
+{{- end }}
 {{- $secrets := list
   (list "oidc" .Values.secrets.oidcClient)
   (list "webhook-tokens" .Values.secrets.webhookTokens)
@@ -34,6 +40,26 @@ spec:
       port: {{ .Values.api.port }}
       targetPort: http
       protocol: TCP
+{{- with .Values.api.metricsPort }}
+---
+# /metrics listener of roottrail-api (roottrail.observability.api-metrics-port; security review
+# M1): scraped through this headless Service, never through roottrail-api or an Ingress.
+apiVersion: v1
+kind: Service
+metadata:
+  name: roottrail-api-metrics
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" $ "component" "api") | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "roottrail.selectorLabels" (dict "ctx" $ "component" "api") | nindent 4 }}
+  ports:
+    - name: metrics
+      port: {{ . }}
+      targetPort: metrics
+      protocol: TCP
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -50,6 +76,8 @@ spec:
     metadata:
       labels:
         {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "api") | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       serviceAccountName: roottrail-api
       automountServiceAccountToken: false
@@ -69,12 +97,28 @@ spec:
             - name: http
               containerPort: {{ .Values.api.port }}
               protocol: TCP
+            {{- with .Values.api.metricsPort }}
+            - name: metrics
+              containerPort: {{ . }}
+              protocol: TCP
+            {{- end }}
+          envFrom:
+            # Safety and governance settings (T118); `env` below overrides them
+            - configMapRef:
+                name: roottrail-config
           env:
             {{- include "roottrail.backendEnv" (dict "ctx" . "service" "roottrail-api") | trim | nindent 12 }}
             - name: ROOTTRAIL__API__HOST
               value: "0.0.0.0"
             - name: ROOTTRAIL__API__PORT
               value: {{ .Values.api.port | quote }}
+            {{- with .Values.api.metricsPort }}
+            # /metrics only on this separate listener (security review M1)
+            - name: ROOTTRAIL__OBSERVABILITY__API_METRICS_HOST
+              value: "0.0.0.0"
+            - name: ROOTTRAIL__OBSERVABILITY__API_METRICS_PORT
+              value: {{ . | quote }}
+            {{- end }}
             {{- include "roottrail.dbUrlEnv" (dict "ctx" . "role" "app" "env" "ROOTTRAIL__DB__URL") | trim | nindent 12 }}
             # OIDC BFF and role mapping (roottrail.security.*; research R14). The client secret is
             # read from the file (key `client-secret` of the OIDC Secret), never from an env var.
@@ -99,10 +143,12 @@ spec:
               value: {{ toJson .roles.operator | quote }}
             - name: ROOTTRAIL__SECURITY__ROLES__AUDITOR
               value: {{ toJson .roles.auditor | quote }}
-            {{- with .platformOperatorGroup }}
-            - name: ROOTTRAIL__SECURITY__PLATFORM_OPERATOR_GROUP
-              value: {{ . | quote }}
-            {{- end }}
+            # Restricted service fields owners may change (channels only; research R14)
+            - name: ROOTTRAIL__SECURITY__OWNER_CHANGEABLE_SERVICE_FIELDS
+              value: {{ toJson (.ownerChangeableServiceFields | default list) | quote }}
+            # Mattermost channel ids owners may pick (maintained by hand; security review L8)
+            - name: ROOTTRAIL__SECURITY__OWNER_ALLOWED_CHANNEL_IDS
+              value: {{ toJson (.ownerAllowedChannelIds | default list) | quote }}
             {{- end }}
             {{- range $k, $v := .Values.api.env }}
             - name: {{ $k }}

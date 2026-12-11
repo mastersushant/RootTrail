@@ -2731,6 +2731,7 @@ dependencies = [
     { name = "httpx" },
     { name = "roottrail-domain" },
     { name = "roottrail-safety" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
 ]
 
 [package.metadata]
@@ -2738,6 +2739,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "roottrail-domain", editable = "backend/packages/domain" },
     { name = "roottrail-safety", editable = "backend/packages/safety" },
+    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36" },
 ]
 
 [[package]]

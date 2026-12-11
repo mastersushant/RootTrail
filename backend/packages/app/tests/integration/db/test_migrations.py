@@ -411,3 +411,63 @@ def test_migrate_job_runs_against_the_database(
     assert MIGRATE_JOB.run(settings, argparse.Namespace()) == 0
     with postgres.connect(DbRole.APP) as conn:
         assert _version(conn) == head_revision()
+
+
+def test_retention_purges_expired_callback_nonces(
+    postgres: RoottrailPostgres, seeded: dict[str, uuid.UUID]
+) -> None:
+    """Revision 0007a: `roottrail_retention` deletes nonces one day after `expires_at`."""
+    expired, fresh = uuid.uuid4().hex, uuid.uuid4().hex
+    now = datetime.now(UTC)
+    with postgres.connect(DbRole.APP) as conn:
+        for nonce, expires_at in ((expired, now - timedelta(days=2)), (fresh, now)):
+            conn.execute(
+                "INSERT INTO roottrail.callback_nonce (nonce, investigation_id, action, "
+                "mattermost_user_id, expires_at) VALUES (%s, %s, 'ACKNOWLEDGE', 'mm-user', %s)",
+                (nonce, seeded["investigation"], expires_at),
+            )
+    with postgres.connect(DbRole.RETENTION) as conn:
+        deleted = conn.execute(
+            "DELETE FROM roottrail.callback_nonce WHERE expires_at < now() - interval '1 day' "
+            "AND nonce IN (%s, %s)",
+            (expired, fresh),
+        ).rowcount
+        assert deleted == 1
+        with pytest.raises(errors.InsufficientPrivilege):
+            conn.execute("UPDATE roottrail.callback_nonce SET used_at = now(), used_by = 'x'")
+
+
+def test_app_role_can_only_mark_a_nonce_used_once(
+    postgres: RoottrailPostgres, seeded: dict[str, uuid.UUID]
+) -> None:
+    """Revision 0007b (security review L5): `roottrail_app` cannot delete nonces, may update only
+    `used_at`/`used_by`, and a used nonce can never be changed (also not by the owner)."""
+    nonce = uuid.uuid4().hex
+    with postgres.connect(DbRole.APP) as conn:
+        conn.execute(
+            "INSERT INTO roottrail.callback_nonce (nonce, investigation_id, action, "
+            "mattermost_user_id, expires_at) VALUES (%s, %s, 'ACKNOWLEDGE', 'mm-user', now())",
+            (nonce, seeded["investigation"]),
+        )
+        assert (
+            conn.execute(
+                "UPDATE roottrail.callback_nonce SET used_at = now(), used_by = 'mm-user' "
+                "WHERE nonce = %s AND used_at IS NULL",
+                (nonce,),
+            ).rowcount
+            == 1
+        )
+    for statement in (
+        "DELETE FROM roottrail.callback_nonce WHERE nonce = %s",
+        "UPDATE roottrail.callback_nonce SET expires_at = now() WHERE nonce = %s",
+        "UPDATE roottrail.callback_nonce SET mattermost_user_id = 'other' WHERE nonce = %s",
+    ):
+        with postgres.connect(DbRole.APP) as conn, pytest.raises(errors.InsufficientPrivilege):
+            conn.execute(statement, (nonce,))
+    for role in (DbRole.APP, DbRole.MIGRATOR):
+        with postgres.connect(role) as conn, pytest.raises(errors.RaiseException):
+            conn.execute(
+                "UPDATE roottrail.callback_nonce SET used_at = NULL, used_by = NULL "
+                "WHERE nonce = %s",
+                (nonce,),
+            )

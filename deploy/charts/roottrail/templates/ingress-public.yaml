@@ -1,7 +1,23 @@
 {{- /*
-Public Ingress (T056; plan P3, P17): `/` to the UI, `/api` and `/auth` to roottrail-api, on one
-origin. It never routes `/mcp`; that path is only on the internal Ingress (T182).
+Public Ingress (T056; plan P3, P17; security review H1(e)): `/` to the UI, `/auth` and the
+browser API prefixes to roottrail-api, on one origin. The API prefixes are listed one by one
+(roottrail.publicApiPaths) so the machine-to-machine paths are never public: the alert intake
+webhooks (/api/v1/intake/*), the Mattermost callbacks (/api/v1/integrations/*) and /mcp go only
+through the internal Ingress (ingress-internal.yaml). A new browser API prefix must be added to
+the list below.
 */ -}}
+{{- define "roottrail.publicApiPaths" -}}
+- /auth
+- /api/v1/me
+- /api/v1/investigations
+- /api/v1/alerts
+- /api/v1/queue
+- /api/v1/kpis
+- /api/v1/services
+- /api/v1/kill-switch
+- /api/v1/audit-events
+- /api/v1/admin
+{{- end -}}
 {{- with .Values.ingress.public }}
 {{- if .enabled }}
 apiVersion: networking.k8s.io/v1
@@ -27,20 +43,15 @@ spec:
     - host: {{ .host | quote }}
       http:
         paths:
-          - path: /api
+          {{- range (include "roottrail.publicApiPaths" $ | fromYamlArray) }}
+          - path: {{ . }}
             pathType: Prefix
             backend:
               service:
                 name: roottrail-api
                 port:
                   name: http
-          - path: /auth
-            pathType: Prefix
-            backend:
-              service:
-                name: roottrail-api
-                port:
-                  name: http
+          {{- end }}
           - path: /
             pathType: Prefix
             backend:

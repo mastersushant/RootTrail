@@ -14,6 +14,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from roottrail_app.config.alert_sources import AlertSources
 from roottrail_app.config.connector_settings import ConnectorsSettings
 from roottrail_app.config.db_settings import DbSettings
+from roottrail_app.config.governance_settings import (
+    BenchmarkSettings,
+    ContentAuditSettings,
+    KpiSettings,
+    PostingModeSettings,
+    RetentionSettings,
+)
+from roottrail_app.config.intake_settings import IntakeSettings
 from roottrail_app.config.mattermost_settings import MattermostSettings
 from roottrail_app.config.observability_settings import ObservabilitySettings
 from roottrail_app.config.redaction_settings import RedactionSettings
@@ -67,6 +75,8 @@ class Settings(BaseSettings):
     connectors: ConnectorsSettings = ConnectorsSettings()
     redaction: RedactionSettings = RedactionSettings()
     alert_sources: AlertSources = Field(default_factory=dict)
+    intake: IntakeSettings = IntakeSettings()
+    """`roottrail.intake.*`: the trusted proxy hops in front of the intake webhooks (FR-041)."""
     models: ModelProfilesSettings | None = None
     """`roottrail.models` (R7); required by `roottrail-worker`, unused by `roottrail-api`.
     Environment: one JSON value, `ROOTTRAIL__MODELS='{"profiles": ..., "routes": ...}'`."""
@@ -79,3 +89,9 @@ class Settings(BaseSettings):
     kill_switch: KillSwitchSettings = KillSwitchSettings()
     mattermost: MattermostSettings = MattermostSettings()
     ui: UiSettings = UiSettings()
+    # --- Governance settings (T118, T119); ranges checked by SafetyConfigValidator ---
+    benchmark: BenchmarkSettings = BenchmarkSettings()
+    posting_mode: PostingModeSettings = PostingModeSettings()
+    retention: RetentionSettings = RetentionSettings()
+    content_audit: ContentAuditSettings = ContentAuditSettings()
+    kpi: KpiSettings = KpiSettings()

@@ -17,6 +17,11 @@ class ObservabilitySettings(BaseModel):
     worker_http_host: str = "127.0.0.1"
     worker_http_port: int = Field(default=9464, ge=1, le=65535)
     """Port of the worker's internal listener (`/health/*`, `/metrics`), plan T056."""
+    api_metrics_host: str = "127.0.0.1"
+    api_metrics_port: int | None = Field(default=None, ge=1, le=65535)
+    """`api-metrics-port` (security review M1): when set, `roottrail-api` serves `/metrics` only
+    on this separate listener, so the NetworkPolicy can give Prometheus the metrics port and not
+    the API port. Unset: `/metrics` on the API port (local runs)."""
 
     scheduler_liveness: timedelta = Field(default=timedelta(seconds=30), gt=timedelta(0))
     """Worker liveness fails when the scheduler loop has not ticked for this long."""

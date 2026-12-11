@@ -1,16 +1,21 @@
 """`POST /api/v1/intake/alertmanager` and `/intake/grafana`: alert webhooks (FR-001, R4).
 
-`?source=<name>` selects `roottrail.alert-sources.<name>`; the bearer token is compared in constant
-time with that source's token (an unknown source, a source of the other type, a missing token file
-and a wrong token all look the same: 401). Then the body (at most `MAX_BODY_BYTES`, else 413) is
-parsed and normalised (400 when malformed, nothing recorded), and all alerts are recorded,
-deduplicated and grouped in one transaction (`AlertIntakeService`) before the 202. Investigation
-starts asynchronously in `roottrail-worker`.
+`?source=<name>` selects `roottrail.alert-sources.<name>`. Before the body is read,
+`roottrail_app.security.webhook_guard.WebhookGuard` checks the caller address against the source's
+`allowed-cidrs` and the bearer token in constant time (401 for both; an unknown source, a source
+of the other type, a caller outside the allow-list, a missing token file and a wrong token all look
+the same), auditing rejections as `WEBHOOK_AUTH_REJECTED` (bounded per caller network and per
+minute); then
+`SourceRateLimiter` applies the per-source token bucket (429 + `Retry-After`, counted in metrics,
+not audited) (FR-041, research R4). Then the body (at most `MAX_BODY_BYTES`, else 413) is parsed
+and normalised (400 when malformed: nothing recorded, not audited, logged and counted in
+`roottrail.intake.rejected{reason}`), and all alerts are recorded, deduplicated and grouped in one
+transaction (`AlertIntakeService`; the per-service hourly cap gives `CAPPED`) before the 202.
+Investigation starts asynchronously in `roottrail-worker`.
 
-The source allow-list (403), rate limit (429) and `WEBHOOK_AUTH_REJECTED` audit are added in US7
-(T117, T118); the contract already documents those responses. Until then each source has an interim
-flood guard (security review M3): a cap on new investigations per rolling hour (`RATE_LIMITED`
-dispositions, audited) and an optional service allow-list (`SourcePolicy`, config/alert_sources).
+Each source also keeps its interim flood guard (security review M3): a cap on new investigations
+per rolling hour (`RATE_LIMITED` dispositions, audited) and an optional service allow-list
+(`SourcePolicy`, config/alert_sources).
 
 The request and response schemas are declared literally from contracts/openapi.yaml
 (`AlertmanagerWebhook`, `GrafanaWebhook`, `IntakeAccepted`) because the body is read raw (size
@@ -18,9 +23,8 @@ limit, own error handling) rather than through a FastAPI model.
 """
 
 import asyncio
-import hmac
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import Annotated, Any, Final
 
@@ -28,18 +32,28 @@ import structlog
 from fastapi import APIRouter, Query, Request, Security
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from opentelemetry import metrics
+from opentelemetry.metrics import Counter, Meter
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from roottrail_app.api.openapi import problem_responses
-from roottrail_app.config.alert_sources import AlertSourceSettings, normalise_source_name
+from roottrail_app.config.alert_sources import AlertSourceSettings
 from roottrail_app.config.settings import Profile, Settings
 from roottrail_app.problem_details import ProblemError
+from roottrail_app.security.source_rate_limiter import SourceRateLimiter
+from roottrail_app.security.webhook_guard import (
+    RejectionAuditor,
+    WebhookGuard,
+    WebhookUnauthorizedError,
+    sql_audit_writer,
+)
 from roottrail_domain.clock import Clock, SystemClock
 from roottrail_domain.model import AlertSourceType
 from roottrail_investigation.intake import (
     AlertIntakeService,
     AlertmanagerNormaliser,
     GrafanaNormaliser,
+    IntakeKillSwitch,
     InvalidAlertPayloadError,
     NormalisedAlert,
     SourcePolicy,
@@ -52,11 +66,27 @@ MAX_BODY_BYTES: Final = 8 * 1024 * 1024
 """Upper bound of a webhook body (1000 alerts with labels and annotations fit easily)."""
 
 _log = structlog.get_logger(__name__)
-_DUMMY_TOKEN: Final = b"roottrail-no-such-token-" + b"x" * 40
 
 webhook_token = HTTPBearer(scheme_name="webhookToken", auto_error=False)
 
 router = APIRouter(prefix="/api/v1/intake", tags=["intake"])
+
+
+@dataclass(frozen=True, slots=True)
+class IntakeMetrics:
+    """`roottrail.intake.rejected{reason}`: malformed or oversized bodies (400/413)."""
+
+    rejected: Counter
+
+    @classmethod
+    def create(cls, meter: Meter | None = None) -> "IntakeMetrics":
+        return cls(
+            rejected=(meter or metrics.get_meter("roottrail_app")).create_counter(
+                "roottrail.intake.rejected",
+                unit="{request}",
+                description="Intake webhook bodies rejected as malformed (400) or too large (413)",
+            )
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,17 +100,12 @@ class IntakeEndpoints:
     policies: Mapping[str, SourcePolicy]
     """Per-source flood guard and service allow-list, keyed like `sources`."""
     max_body_bytes: int = MAX_BODY_BYTES
-
-
-class WebhookUnauthorizedError(ProblemError):
-    def __init__(self) -> None:
-        super().__init__(
-            HTTPStatus.UNAUTHORIZED,
-            "Missing or invalid webhook token for this source.",
-            problem_type="webhook-unauthorized",
-            title="Unauthorized",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+    guard: WebhookGuard | None = None
+    """Allow-list, token and `WEBHOOK_AUTH_REJECTED` audit; `build_intake_endpoints` always sets
+    it. `None` (tests only): token check over `sources` without allow-list hops or auditing."""
+    rate_limiter: SourceRateLimiter | None = None
+    """Per-source token bucket; `build_intake_endpoints` always sets it. `None`: no limit."""
+    metrics: IntakeMetrics = field(default_factory=IntakeMetrics.create)
 
 
 class PayloadTooLargeError(ProblemError):
@@ -204,8 +229,8 @@ def _responses() -> dict[int | str, dict[str, Any]]:
     responses = problem_responses(
         {
             400: "Malformed payload (invalid JSON, schema violation, more than 1000 alerts)",
-            401: "Missing or invalid webhook token",
-            403: "Caller address not in the source allow-list (FR-041); audited",
+            401: "Missing or invalid webhook token, or caller address not in the source"
+            " allow-list (FR-041); audited",
             413: "Body too large",
             429: "Per-source rate limit exceeded (FR-041); Retry-After header set",
         }
@@ -259,27 +284,33 @@ async def _receive(
     credentials: HTTPAuthorizationCredentials | None,
     source_type: AlertSourceType,
 ) -> JSONResponse:
-    endpoints: object = getattr(request.app.state, "intake", None)
-    name = normalise_source_name(source)
-    config = endpoints.sources.get(name) if isinstance(endpoints, IntakeEndpoints) else None
-    if config is not None and config.type is not source_type:
-        config = None
-    expected = await asyncio.to_thread(config.read_token, name) if config is not None else None
-    if not _token_matches(credentials, expected.get_secret_value() if expected else None):
-        _log.info("intake_unauthorized", source_type=source_type.value)
+    state: object = getattr(request.app.state, "intake", None)
+    endpoints = state if isinstance(state, IntakeEndpoints) else None
+    # Check on arrival (FR-017, FR-038): freeze the kill-switch state before anything can wait on
+    # the database, so a recovery before the write cannot start an alert that arrived blocked.
+    arrival = endpoints.intake.arrival() if endpoints is not None else None
+    guard = (endpoints.guard if endpoints is not None else None) or WebhookGuard(
+        endpoints.sources if endpoints is not None else {}, trusted_proxy_hops=0
+    )
+    name = await guard.authorise(request, source, credentials, source_type)
+    if endpoints is None:  # pragma: no cover - without sources every call is rejected above
         raise WebhookUnauthorizedError
-    if not isinstance(endpoints, IntakeEndpoints):  # pragma: no cover - no source configured
-        raise WebhookUnauthorizedError
-    body = await _read_body(request, endpoints.max_body_bytes)
+    if endpoints.rate_limiter is not None:
+        endpoints.rate_limiter.check(name)
+    try:
+        body = await _read_body(request, endpoints.max_body_bytes)
+    except PayloadTooLargeError:
+        _rejected(endpoints, name, source_type, "PAYLOAD_TOO_LARGE")
+        raise
     normaliser = (
         endpoints.alertmanager if source_type is AlertSourceType.ALERTMANAGER else endpoints.grafana
     )
     try:
         alerts: list[NormalisedAlert] = await asyncio.to_thread(normaliser.normalise, body, name)
     except InvalidAlertPayloadError as exc:
-        _log.info("intake_payload_rejected", source=name, source_type=source_type.value)
+        _rejected(endpoints, name, source_type, "INVALID_PAYLOAD")
         raise InvalidPayloadError(str(exc)) from None
-    results = await endpoints.intake.ingest(alerts, endpoints.policies[name])
+    results = await endpoints.intake.ingest(alerts, endpoints.policies[name], arrival=arrival)
     return JSONResponse(
         status_code=HTTPStatus.ACCEPTED,
         content={
@@ -297,17 +328,14 @@ async def _receive(
     )
 
 
-def _token_matches(credentials: HTTPAuthorizationCredentials | None, expected: str | None) -> bool:
-    """Constant-time comparison; also spends the comparison when nothing is configured."""
-    given = (
-        credentials.credentials.encode()
-        if credentials is not None and credentials.scheme.lower() == "bearer"
-        else b""
+def _rejected(
+    endpoints: IntakeEndpoints, source: str, source_type: AlertSourceType, reason: str
+) -> None:
+    """A malformed or oversized body: logged and counted, never audited (spec edge cases)."""
+    _log.info(
+        "intake_payload_rejected", source=source, source_type=source_type.value, reason=reason
     )
-    if expected is None:
-        hmac.compare_digest(given, _DUMMY_TOKEN)
-        return False
-    return hmac.compare_digest(given, expected.encode()) and bool(given)
+    endpoints.metrics.rejected.add(1, {"reason": reason})
 
 
 async def _read_body(request: Request, limit: int) -> bytes:
@@ -340,8 +368,11 @@ def build_intake_endpoints(
     sessions: async_sessionmaker[AsyncSession],
     redactor: Redactor,
     clock: Clock | None = None,
+    *,
+    kill_switch: IntakeKillSwitch | None = None,
 ) -> IntakeEndpoints:
-    """The intake routes' dependencies; inline tokens only in the local and test profiles."""
+    """The intake routes' dependencies. Inline tokens and sources without `allowed-cidrs` only in
+    the local and test profiles (FR-041)."""
     if not settings.profile.allows_dev_overrides:
         inline = sorted(name for name, s in settings.alert_sources.items() if s.token is not None)
         if inline:
@@ -349,14 +380,30 @@ def build_intake_endpoints(
                 f"alert sources {inline} set an inline token; use the token file outside local/test"
             )
             raise ValueError(msg)
+        open_sources = sorted(
+            name for name, s in settings.alert_sources.items() if s.allowed_cidrs is None
+        )
+        if open_sources:
+            msg = f"alert sources {open_sources} need allowed-cidrs outside local/test (FR-041)"
+            raise ValueError(msg)
     clock = clock or SystemClock()
     dev = settings.profile.allows_dev_overrides
+    audit = AuditEventStore(redactor)
     return IntakeEndpoints(
+        guard=WebhookGuard(
+            settings.alert_sources,
+            RejectionAuditor(sql_audit_writer(sessions, audit), clock),
+            trusted_proxy_hops=settings.intake.trusted_proxy_hops,
+            trusted_proxy_cidrs=settings.intake.trusted_proxy_cidrs,
+        ),
+        rate_limiter=SourceRateLimiter(
+            {name: source.rate_limit for name, source in settings.alert_sources.items()}
+        ),
         sources=dict(settings.alert_sources),
         alertmanager=AlertmanagerNormaliser(redactor, clock),
         grafana=GrafanaNormaliser(redactor, clock),
         intake=AlertIntakeService(
-            sql_intake_unit_of_work(sessions, AuditEventStore(redactor)), clock
+            sql_intake_unit_of_work(sessions, audit), clock, kill_switch=kill_switch
         ),
         policies={
             name: SourcePolicy(

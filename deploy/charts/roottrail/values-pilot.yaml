@@ -17,6 +17,33 @@ ingress:
     className: nginx
     host: roottrail.internal
     tlsSecretName: roottrail-tls
+  # Intake webhooks and Mattermost callbacks only, on an internal-only Ingress class (README
+  # "Pilot hardening"); placeholders until the platform team names the class and host
+  internal:
+    enabled: true
+    className: nginx-internal
+    host: roottrail-int.internal
+    tlsSecretName: roottrail-int-tls
+
+# Safety settings the start-up validator requires in pilot (README "Pilot hardening")
+settings:
+  intake:
+    # Pod CIDR of the Ingress controllers (placeholder: replace with the cluster's value)
+    trustedProxyCidrs: [10.42.0.0/16]
+
+security:
+  # SSO group of the platform operators (placeholder: replace with the real group)
+  platformOperatorGroup: roottrail-platform-operators
+  # Mattermost channel ids owners may pick; maintained by hand (README)
+  ownerAllowedChannelIds: []
+
+# Each alert source needs allowed_cidrs and services in pilot; its token is key <name> of the
+# roottrail-webhook-tokens Secret, never a value here:
+# alertSources:
+#   alertmanager:
+#     type: ALERTMANAGER
+#     allowed_cidrs: [10.43.12.0/24]
+#     services: [payments]
 
 database:
   instances: 3
@@ -35,6 +62,12 @@ database:
 # Egress targets are filled in per environment from the platform team's service names and
 # private CIDRs (HLD §9.4.8); every target left empty stays denied.
 networkPolicy:
+  # Internal Ingress controller pods (placeholder namespace)
+  internalIngressController:
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx-internal
   egress:
     idp:
       to: []

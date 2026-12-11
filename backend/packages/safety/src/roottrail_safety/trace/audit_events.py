@@ -38,6 +38,7 @@ __all__ = [
     "MatcherAudit",
     "MemoryPromotionAudit",
     "PostingModeAudit",
+    "RejectionFloodSummaryAudit",
     "RetentionPurgeAudit",
     "RoutingRuleAudit",
     "ServiceConfigAudit",
@@ -188,6 +189,15 @@ class WebhookAuthRejectedAudit(AuditPayload):
     source_instance: _Short | None = None
     reason: WebhookAuthRejectReason
     caller_address: Annotated[str, Field(max_length=64)]
+
+
+class RejectionFloodSummaryAudit(AuditPayload):
+    """Rejections of one endpoint kind that were not audited one by one because the per-minute
+    cap of ``AuditFloodLimiter`` was reached (security review H1, M2); one per window."""
+
+    endpoint: _Short
+    window_start: datetime
+    suppressed: Annotated[int, Field(ge=1)]
 
 
 class AlertSourceRateLimitedAudit(AuditPayload):
@@ -454,6 +464,23 @@ class AuditEvents:
             target_type="endpoint",
             target_id=rejected.endpoint,
             after=rejected,
+        )
+
+    @staticmethod
+    def rejection_flood_summary(
+        action: AuditAction, summary: RejectionFloodSummaryAudit
+    ) -> AuditEventDraft:
+        """One summary of rejections dropped by the cap (``CALLBACK_REJECTED`` or
+        ``WEBHOOK_AUTH_REJECTED``)."""
+        if action not in (AuditAction.CALLBACK_REJECTED, AuditAction.WEBHOOK_AUTH_REJECTED):
+            msg = f"{action} has no rejection flood summary"
+            raise ValueError(msg)
+        return AuditEventDraft(
+            action=action,
+            actor=SYSTEM_ACTOR,
+            target_type="endpoint",
+            target_id=summary.endpoint,
+            after=summary,
         )
 
     @staticmethod

@@ -64,6 +64,10 @@ SOURCES: Final[Mapping[str, AlertSourceSettings]] = {
     "capped-alertmanager": AlertSourceSettings.model_validate(
         {"type": "ALERTMANAGER", "token": AM_TOKEN, "max_new_investigations_per_hour": 2}
     ),
+    # Flood guard: STOPPED/CAPPED groups do not use up the cap (test_intake_api.py).
+    "stopped-alertmanager": AlertSourceSettings.model_validate(
+        {"type": "ALERTMANAGER", "token": AM_TOKEN, "max_new_investigations_per_hour": 1}
+    ),
 }
 
 

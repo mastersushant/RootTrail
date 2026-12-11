@@ -2,9 +2,17 @@
 
 from datetime import timedelta
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal, get_args
 
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import (
+    AnyHttpUrl,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
 DEFAULT_CLIENT_SECRET_FILE: Final = Path("/var/run/secrets/roottrail/oidc/client-secret")
 
@@ -57,6 +65,21 @@ class OidcSettings(BaseModel):
         return self
 
 
+RESTRICTED_SERVICE_FIELDS: Final = frozenset(
+    {"dataSources", "incidentChannel", "owningGroups", "routingRules", "shadowChannel"}
+)
+"""The restricted service fields (`roottrail_investigation.catalog.RESTRICTED_FIELDS`)."""
+
+OwnerChangeableServiceField = Literal["incidentChannel", "shadowChannel"]
+"""The restricted fields an owner may be allowed to change (decided 2026-12-11: channels only;
+routing rules, data sources and owning groups stay with the platform-operator group)."""
+
+DEFAULT_OWNER_CHANGEABLE_SERVICE_FIELDS: Final[tuple[OwnerChangeableServiceField, ...]] = (
+    "shadowChannel",
+    "incidentChannel",
+)
+
+
 class RoleGroupSettings(BaseModel):
     """`roottrail.security.roles.*`: SSO groups (from the OIDC group claim) granting each role."""
 
@@ -77,10 +100,42 @@ class SecuritySettings(BaseModel):
     platform_operator_group: str | None = None
     """`roottrail.security.platform-operator-group`: global actions need OPERATOR + this group."""
 
+    # --- T108: restricted service fields (security review H1, research R14) -------------------
+    owner_changeable_service_fields: tuple[str, ...] = DEFAULT_OWNER_CHANGEABLE_SERVICE_FIELDS
+    """`roottrail.security.owner-changeable-service-fields`: restricted service fields an
+    owning-group OPERATOR may change on their own services. Only `shadowChannel` and
+    `incidentChannel` are allowed (decided 2026-12-11, research R14); both by default. An empty
+    list keeps every restricted field with the platform-operator group."""
+
+    owner_allowed_channel_ids: tuple[str, ...] = ()
+    """`roottrail.security.owner-allowed-channel-ids` (security review L8): the Mattermost channel
+    ids (of the configured team) an owning-group OPERATOR may set as `shadowChannel` or
+    `incidentChannel`. A channel outside it stays a platform-operator change; empty: owners
+    cannot change channels. (`roottrail-api` has no Mattermost channel lookup: its
+    `CALLBACK_ONLY` guard allows only user lookups, ephemeral posts and dialogs.)"""
+
     session_idle_timeout: timedelta = Field(default=timedelta(minutes=30), gt=timedelta(0))
     session_absolute_timeout: timedelta = Field(default=timedelta(hours=8), gt=timedelta(0))
     login_timeout: timedelta = Field(default=timedelta(minutes=10), gt=timedelta(0))
     """How long a started login (state, nonce, PKCE verifier) may wait for the IdP callback."""
+
+    @field_validator("owner_changeable_service_fields")
+    @classmethod
+    def _channels_only(cls, fields: tuple[str, ...]) -> tuple[str, ...]:
+        allowed = set(get_args(OwnerChangeableServiceField))
+        refused = sorted(f for f in fields if f not in allowed)
+        if refused:
+            kind = (
+                "stay with the platform-operator group"
+                if set(refused) <= RESTRICTED_SERVICE_FIELDS
+                else "are not service fields"
+            )
+            msg = (
+                "roottrail.security.owner-changeable-service-fields allows only shadowChannel and "
+                f"incidentChannel; {', '.join(refused)} {kind} (decision 2026-12-11, research R14)"
+            )
+            raise ValueError(msg)
+        return fields
 
     @model_validator(mode="after")
     def _idle_within_absolute(self) -> "SecuritySettings":

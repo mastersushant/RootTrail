@@ -30,6 +30,7 @@ __all__ = [
     "KillSwitchDecision",
     "KillSwitchReason",
     "KillSwitchSettings",
+    "KillSwitchSnapshot",
     "KillSwitchState",
     "service_scope",
 ]
@@ -79,6 +80,30 @@ class KillSwitchDecision:
 _ALLOWED: Final = KillSwitchDecision(blocked=False)
 
 
+@dataclass(frozen=True, slots=True)
+class KillSwitchSnapshot:
+    """The state as it was at one instant (``KillSwitchState.snapshot``): decisions on it never
+    change afterwards. The intake takes one when a notification arrives (check on arrival), so a
+    later recovery of the database cannot turn an alert that arrived ``UNCONFIRMED`` into an
+    investigation."""
+
+    confirmed: bool
+    active: frozenset[str]
+
+    def decision(self, service_id: uuid.UUID | None = None) -> KillSwitchDecision:
+        """Whether agent activity for ``service_id`` (``None`` = any/global) is blocked."""
+        if not self.confirmed:
+            return KillSwitchDecision(blocked=True, reason=KillSwitchReason.UNCONFIRMED)
+        if GLOBAL_SCOPE in self.active:
+            return KillSwitchDecision(blocked=True, reason=KillSwitchReason.ACTIVE_GLOBAL)
+        if service_id is not None and service_scope(service_id) in self.active:
+            return KillSwitchDecision(blocked=True, reason=KillSwitchReason.ACTIVE_SERVICE)
+        return _ALLOWED
+
+    def is_blocked(self, service_id: uuid.UUID | None = None) -> bool:
+        return self.decision(service_id).blocked
+
+
 class KillSwitchState:
     def __init__(
         self,
@@ -123,12 +148,10 @@ class KillSwitchState:
             return False
         return age <= self._settings.max_staleness.total_seconds()
 
+    def snapshot(self) -> KillSwitchSnapshot:
+        """The state now (staleness evaluated now, fail closed), frozen."""
+        return KillSwitchSnapshot(confirmed=self.confirmed, active=self._active)
+
     def decision(self, service_id: uuid.UUID | None = None) -> KillSwitchDecision:
         """Whether agent activity for ``service_id`` (``None`` = any/global) is blocked."""
-        if not self.confirmed:
-            return KillSwitchDecision(blocked=True, reason=KillSwitchReason.UNCONFIRMED)
-        if GLOBAL_SCOPE in self._active:
-            return KillSwitchDecision(blocked=True, reason=KillSwitchReason.ACTIVE_GLOBAL)
-        if service_id is not None and service_scope(service_id) in self._active:
-            return KillSwitchDecision(blocked=True, reason=KillSwitchReason.ACTIVE_SERVICE)
-        return _ALLOWED
+        return self.snapshot().decision(service_id)

@@ -15,6 +15,7 @@ from roottrail_domain.model import (
     AlertSourceType,
     AlertStatus,
     IntakeDisposition,
+    NotInvestigatedReason,
     Severity,
 )
 
@@ -57,14 +58,34 @@ class NewAlert:
 
 @dataclass(frozen=True, slots=True)
 class NewInvestigation:
-    """A new investigation, enqueued (`QUEUED`) in the intake transaction."""
+    """A new investigation of the intake transaction: enqueued (`QUEUED`, `queued_at` set), or,
+    with a `not_investigated_reason`, created in `RECEIVED` and moved straight to
+    `NOT_INVESTIGATED` without being queued (`queued_at` None; FR-017, FR-038, FR-041)."""
 
     id: UUID
     service_id: UUID
     severity_rank: int
     group_opened_at: datetime
     first_alert_at: datetime
-    queued_at: datetime
+    queued_at: datetime | None
+    not_investigated_reason: NotInvestigatedReason | None = None
+
+    def __post_init__(self) -> None:
+        if (self.not_investigated_reason is None) == (self.queued_at is None):
+            msg = "an investigation is either queued or not investigated (with its reason)"
+            raise ValueError(msg)
+
+
+@dataclass(frozen=True, slots=True)
+class HourlyCap:
+    """A service's hourly investigation cap (FR-041) and its use in the rolling hour."""
+
+    max_per_hour: int
+    started: int
+
+    @property
+    def reached(self) -> bool:
+        return self.started >= self.max_per_hour
 
 
 class AlertStore(Protocol):
@@ -93,6 +114,11 @@ class AlertStore(Protocol):
         """Update a known alert: `status` and `ends_at`; with `seen_at` also `last_seen_at`; with
         `count` also `notification_count + 1`; with `close` also `dedup_open = false` (the key's
         dedup scope ends, so a later firing notification is a new alert)."""
+        ...
+
+    async def hourly_cap(self, service_id: UUID, since: datetime) -> HourlyCap:
+        """`Service.max_investigations_per_hour` and the investigations of the service queued
+        after `since` (`NOT_INVESTIGATED` ones never count). Called under the service's lock."""
         ...
 
     async def insert_investigation(self, investigation: NewInvestigation) -> None: ...

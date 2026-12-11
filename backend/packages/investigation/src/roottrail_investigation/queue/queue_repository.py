@@ -10,11 +10,19 @@
   already re-queued, or one in `REPORTING` (the state machine has no way back), becomes `FAILED`
   with a `LEASE_EXPIRED` limitation. "Already re-queued" is `started_at < queued_at`: `queued_at`
   is the last time it was queued, `started_at` its first start.
+- **Kill switch, fail closed (T106, FR-038)**: a lease that expired while the kill-switch state
+  could not be confirmed (its worker stopped heartbeating on purpose) is not re-queued: the first
+  worker that confirms the state again passes `halt_since` (the last time it had confirmed it) and
+  every investigation whose lease expired at or after that time becomes `HALTED` with a
+  `KILL_SWITCH_UNCONFIRMED` limitation (`UNVERIFIED_KILL_SWITCH`, excluded from accuracy).
+  `halt_if_unfinished` finalises the owner's own cancelled investigation the same way when the
+  pipeline could not (the database was unreachable when it tried).
 
 Lease times use the database clock, so replicas with skewed clocks agree on expiry.
 """
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final, Protocol
@@ -65,7 +73,7 @@ _FAIL_OWNED = text(
     "WHERE id = :id AND lease_owner = :owner AND status IN ('RUNNING', 'REPORTING') RETURNING id"
 )
 _EXPIRED = text(
-    "SELECT id, status, started_at < queued_at AS requeued_before "
+    "SELECT id, status, started_at < queued_at AS requeued_before, lease_expires_at "
     "FROM roottrail.investigation "
     "WHERE status IN ('RUNNING', 'REPORTING') AND lease_expires_at < now() "
     "ORDER BY lease_expires_at FOR UPDATE SKIP LOCKED LIMIT :limit"
@@ -73,6 +81,23 @@ _EXPIRED = text(
 _REQUEUE = text(
     "UPDATE roottrail.investigation SET status = 'QUEUED', queued_at = now(), "
     "lease_owner = NULL, lease_expires_at = NULL WHERE id = :id AND status = 'RUNNING'"
+)
+_HALT_SET = (
+    "SET status = 'HALTED', completed_at = now(), lease_owner = NULL, lease_expires_at = NULL, "
+    "verification_status = coalesce(verification_status, 'UNVERIFIED_KILL_SWITCH'), "
+    "excluded_from_accuracy = coalesce(coalesce(verification_status, 'UNVERIFIED_KILL_SWITCH') "
+    "IN ('UNVERIFIED_KILL_SWITCH', 'UNVERIFIED_DEADLINE'), false), "
+    "limitations = limitations || CAST(:limitation AS jsonb) "
+)
+_HALT_OWNED = text(
+    "UPDATE roottrail.investigation "
+    + _HALT_SET
+    + "WHERE id = :id AND lease_owner = :owner AND status IN ('RUNNING', 'REPORTING') RETURNING id"
+)
+_HALT_EXPIRED = text(
+    "UPDATE roottrail.investigation "
+    + _HALT_SET
+    + "WHERE id = :id AND status IN ('RUNNING', 'REPORTING')"
 )
 _FAIL_EXPIRED = text(
     "UPDATE roottrail.investigation SET status = 'FAILED', outcome = :outcome, "
@@ -82,11 +107,29 @@ _FAIL_EXPIRED = text(
 
 LEASE_EXPIRED: Final = "LEASE_EXPIRED"
 WORKER_ERROR: Final = "WORKER_ERROR"
+KILL_SWITCH: Final = "KILL_SWITCH"
+"""Halt reason: an active global or service kill switch (the pipeline's `HALT_KILL_SWITCH`)."""
+KILL_SWITCH_UNCONFIRMED: Final = "KILL_SWITCH_UNCONFIRMED"
+"""Halt reason: the kill-switch state could not be confirmed (FR-038)."""
+HALT_REASONS: Final = frozenset({KILL_SWITCH, KILL_SWITCH_UNCONFIRMED})
+_KILL_SWITCH_SOURCE: Final = "kill-switch"  # as the pipeline's own halt limitation (T090)
+
+HaltSince = Callable[[], datetime | None]
+"""Read after the expired leases are selected: leases that expired at or after the returned time
+expired because their worker could not confirm the kill switch (`None`: no such window)."""
 
 
-def limitation(problem: str, impact: str) -> str:
+def limitation(problem: str, impact: str, *, source: str = "worker") -> str:
     """One `Investigation.limitations` entry (`{source, problem, impact}`) as a JSON array."""
-    return json.dumps([{"source": "worker", "problem": problem, "impact": impact}])
+    return json.dumps([{"source": source, "problem": problem, "impact": impact}])
+
+
+def halt_limitation(reason: str) -> str:
+    return limitation(
+        reason,
+        f"the investigation was halted ({reason}) before it finished; no RCA was published",
+        source=_KILL_SWITCH_SOURCE,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +149,7 @@ class ClaimedInvestigation:
 class RecoveryReport:
     requeued: tuple[UUID, ...] = ()
     failed: tuple[UUID, ...] = ()
+    halted: tuple[UUID, ...] = ()
 
 
 class QueueRepository(Protocol):
@@ -121,7 +165,11 @@ class QueueRepository(Protocol):
         self, investigation_id: UUID, owner: str, problem: str
     ) -> bool: ...
 
-    async def recover_expired(self, *, limit: int = 100) -> RecoveryReport: ...
+    async def halt_if_unfinished(self, investigation_id: UUID, owner: str, reason: str) -> bool: ...
+
+    async def recover_expired(
+        self, *, limit: int = 100, halt_since: HaltSince | None = None
+    ) -> RecoveryReport: ...
 
 
 class PostgresQueueRepository:
@@ -185,13 +233,39 @@ class PostgresQueueRepository:
             )
             return result.first() is not None
 
-    async def recover_expired(self, *, limit: int = 100) -> RecoveryReport:
-        """Re-queue (once) or fail investigations whose worker stopped heartbeating."""
+    async def halt_if_unfinished(self, investigation_id: UUID, owner: str, reason: str) -> bool:
+        """`HALTED` (kill switch, `reason`) if this owner's run ended without a final status."""
+        async with self._engine.begin() as conn:
+            result = await conn.execute(
+                _HALT_OWNED,
+                {"id": investigation_id, "owner": owner, "limitation": halt_limitation(reason)},
+            )
+            return result.first() is not None
+
+    async def recover_expired(
+        self, *, limit: int = 100, halt_since: HaltSince | None = None
+    ) -> RecoveryReport:
+        """Re-queue (once) or fail investigations whose worker stopped heartbeating; halt those
+        whose lease expired inside the caller's unconfirmed kill-switch window (`halt_since`)."""
         requeued: list[UUID] = []
         failed: list[UUID] = []
+        halted: list[UUID] = []
         async with self._engine.begin() as conn:
             rows = (await conn.execute(_EXPIRED, {"limit": limit})).all()
-            for investigation_id, status, requeued_before in rows:
+            # Read after the SELECT: a call that hung on an unreachable database sees the window
+            # its worker noticed meanwhile.
+            since = halt_since() if halt_since is not None and rows else None
+            for investigation_id, status, requeued_before, expired_at in rows:
+                if since is not None and expired_at >= since:
+                    await conn.execute(
+                        _HALT_EXPIRED,
+                        {
+                            "id": investigation_id,
+                            "limitation": halt_limitation(KILL_SWITCH_UNCONFIRMED),
+                        },
+                    )
+                    halted.append(investigation_id)
+                    continue
                 if status == InvestigationStatus.RUNNING.value and not requeued_before:
                     await conn.execute(_REQUEUE, {"id": investigation_id})
                     requeued.append(investigation_id)
@@ -208,4 +282,4 @@ class PostgresQueueRepository:
                     },
                 )
                 failed.append(investigation_id)
-        return RecoveryReport(requeued=tuple(requeued), failed=tuple(failed))
+        return RecoveryReport(requeued=tuple(requeued), failed=tuple(failed), halted=tuple(halted))

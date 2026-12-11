@@ -36,7 +36,7 @@ def test_unknown_keys_and_bad_names_are_rejected(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("ROOTTRAIL_PROFILE", "local")
     monkeypatch.setenv(
         "ROOTTRAIL__ALERT_SOURCES",
-        '{"am": {"type": "ALERTMANAGER", "allowed-cidrs": ["10.0.0.0/8"]}}',
+        '{"am": {"type": "ALERTMANAGER", "allowed-networks": ["10.0.0.0/8"]}}',
     )
     with pytest.raises(ValidationError):
         Settings()  # pyright: ignore[reportCallIssue]
@@ -74,6 +74,33 @@ def test_inline_tokens_only_in_local_and_test() -> None:
     assert build_intake_endpoints(local, sessions, redactor).sources["am"].token is not None
 
 
+def test_allowed_cidrs_are_required_outside_local_and_test() -> None:
+    """FR-041: a pilot source without `allowed-cidrs` refuses to start; local/test accept any."""
+    open_source = {"am": AlertSourceSettings(type=AlertSourceType.ALERTMANAGER)}
+    redactor = PipelineRedactor(HmacPseudonymiser(b"k" * 32))
+    sessions = async_sessionmaker[AsyncSession]()
+    pilot = Settings.model_validate({"ROOTTRAIL_PROFILE": "pilot"}).model_copy(
+        update={"alert_sources": open_source}
+    )
+    with pytest.raises(ValueError, match="allowed-cidrs"):
+        build_intake_endpoints(pilot, sessions, redactor)
+    local = build_intake_endpoints(
+        pilot.model_copy(update={"profile": Profile.LOCAL}), sessions, redactor
+    )
+    assert local.guard is not None
+    assert local.rate_limiter is not None
+
+
+def test_trusted_proxy_hops(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ROOTTRAIL_PROFILE", "local")
+    assert Settings().intake.trusted_proxy_hops == 1  # pyright: ignore[reportCallIssue]
+    monkeypatch.setenv("ROOTTRAIL__INTAKE__TRUSTED_PROXY_HOPS", "0")
+    assert Settings().intake.trusted_proxy_hops == 0  # pyright: ignore[reportCallIssue]
+    monkeypatch.setenv("ROOTTRAIL__INTAKE__TRUSTED_PROXY_HOPS", "-1")
+    with pytest.raises(ValidationError):
+        Settings()  # pyright: ignore[reportCallIssue]
+
+
 def test_redaction_key_is_required_with_alert_sources(tmp_path: Path) -> None:
     missing = RedactionSettings(hmac_key_file=tmp_path / "missing")
     base = Settings.model_validate({"ROOTTRAIL_PROFILE": "test"}).model_copy(
@@ -93,7 +120,9 @@ def test_redaction_key_is_required_with_alert_sources(tmp_path: Path) -> None:
 
 def test_flood_guard_defaults_and_service_allow_list(monkeypatch: pytest.MonkeyPatch) -> None:
     """Security review M3: new investigations per source per rolling hour, `services` list."""
-    plain = AlertSourceSettings(type=AlertSourceType.ALERTMANAGER)
+    plain = AlertSourceSettings.model_validate(
+        {"type": "ALERTMANAGER", "allowed_cidrs": ["10.0.0.0/8"]}
+    )
     assert plain.services == ()
     redactor = PipelineRedactor(HmacPseudonymiser(b"k" * 32))
     sessions = async_sessionmaker[AsyncSession]()

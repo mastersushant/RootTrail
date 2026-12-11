@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from decimal import Decimal
 from typing import Final, cast
 from uuid import UUID
@@ -294,10 +295,23 @@ class ServiceCatalogService:
         role: Role | None,
         platform_operator: bool,
         scope: ServiceScope | None = None,
+        owner_changeable: AbstractSet[str] = frozenset(),
+        owner_allowed_channels: AbstractSet[str] = frozenset(),
     ) -> ServiceRecord:
         """Raises `NotFoundError` (also outside `scope`), `OptimisticLockError`,
         `RestrictedChangeError` (a `RESTRICTED_FIELDS` change without `platform_operator`),
-        `ServiceValidationError`."""
+        `ServiceValidationError`.
+
+        `owner_changeable` (T108, `roottrail.security.owner-changeable-service-fields`): the
+        restricted fields the caller, already authorised to configure this service through the
+        `ServiceAccessPolicy` port, may change without `platform_operator`. Empty by default (the
+        interim rule of security review H1). Even then a non-platform caller cannot add or change
+        a routing rule with a priority below `RESERVED_PRIORITY_FLOOR`.
+
+        `owner_allowed_channels` (security review L8,
+        `roottrail.security.owner-allowed-channel-ids`):
+        a channel field changed without `platform_operator` must name one of these channel ids
+        (of the configured Mattermost team); any other channel stays a restricted change."""
         async with self._sessions() as session, session.begin():
             repo = ServiceRepository(session)
             current = await repo.get_by_key(key)
@@ -305,7 +319,13 @@ class ServiceCatalogService:
                 raise NotFoundError(key)
             if current.version != expected_version:
                 raise OptimisticLockError("the service changed since it was read")
-            _authorize(definition, current, platform_operator=platform_operator)
+            _authorize(
+                definition,
+                current,
+                platform_operator=platform_operator,
+                owner_changeable=owner_changeable,
+                owner_allowed_channels=owner_allowed_channels,
+            )
             self._require_valid(definition, current)
             new_version = await repo.update(
                 current.id, definition, expected_version=expected_version
@@ -336,8 +356,7 @@ class ServiceCatalogService:
     async def records(self, scope: ServiceScope | None = None) -> list[ServiceRecord]:
         """All services in `scope` (all without one), ordered by key."""
         async with self._sessions() as session:
-            records = await ServiceRepository(session).list_all()
-        return [r for r in records if scope is None or scope.contains(r.id)]
+            return await ServiceRepository(session).list_all(scope)
 
     # --- ServiceCatalog port ------------------------------------------------------------------
 
@@ -355,13 +374,39 @@ class ServiceCatalogService:
 
 
 def _authorize(
-    definition: ServiceDefinition, current: ServiceRecord | None, *, platform_operator: bool
+    definition: ServiceDefinition,
+    current: ServiceRecord | None,
+    *,
+    platform_operator: bool,
+    owner_changeable: AbstractSet[str] = frozenset(),
+    owner_allowed_channels: AbstractSet[str] = frozenset(),
 ) -> None:
     if platform_operator:
         return
-    fields = ServiceCatalogService.restricted_changes(definition, current)
+    changed = ServiceCatalogService.restricted_changes(definition, current)
+    fields = [f for f in changed if current is None or f not in owner_changeable]
+    channels = {
+        "shadowChannel": definition.shadow_channel_ref,
+        "incidentChannel": definition.incident_channel_ref,
+    }
+    fields.extend(
+        name
+        for name, channel in channels.items()
+        if name in changed
+        and name not in fields
+        and channel is not None
+        and channel not in owner_allowed_channels
+    )
+    if "routingRules" in changed and "routingRules" not in fields:
+        kept = set(_canonical_list(current.definition.routing_rules)) if current else set[str]()
+        if any(
+            rule.priority < RESERVED_PRIORITY_FLOOR
+            and _canonical(rule.model_dump(mode="json")) not in kept
+            for rule in definition.routing_rules
+        ):
+            fields.append("routingRules")
     if fields:
-        raise RestrictedChangeError(fields)
+        raise RestrictedChangeError(sorted(fields))
 
 
 def _restricted_view(d: ServiceDefinition | None) -> dict[str, object]:

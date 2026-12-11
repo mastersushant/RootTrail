@@ -41,6 +41,33 @@ def create_worker_http_app(health: HealthRegistry, registry: CollectorRegistry) 
     return app
 
 
+class MetricsListener:
+    """`roottrail-api`'s separate `/metrics` listener (`roottrail.observability.api-metrics-port`,
+    security review M1): Prometheus gets this port only, never the API port."""
+
+    def __init__(self, host: str, port: int, registry: CollectorRegistry) -> None:
+        app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+        metrics_route(app, registry)
+        self.server = _EmbeddedServer(
+            uvicorn.Config(
+                app, host=host, port=port, log_level="warning", access_log=False, lifespan="off"
+            )
+        )
+        self._task: asyncio.Task[None] | None = None
+
+    def start(self) -> None:
+        if self._task is None:
+            self._task = asyncio.create_task(self.server.serve(), name="api-metrics-http")
+
+    async def stop(self) -> None:
+        if self._task is None:
+            return
+        self.server.should_exit = True
+        with contextlib.suppress(asyncio.CancelledError):
+            await self._task
+        self._task = None
+
+
 async def serve_worker_http(
     settings: ObservabilitySettings,
     health: HealthRegistry,

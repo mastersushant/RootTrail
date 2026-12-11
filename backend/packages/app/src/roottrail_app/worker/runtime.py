@@ -33,6 +33,7 @@ from prometheus_client import CollectorRegistry
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from roottrail_app.config import Settings
+from roottrail_app.config.safety_config_validator import SafetyConfigValidator
 from roottrail_app.db.schema_check import SchemaCheck
 from roottrail_app.db.urls import libpq_conninfo
 from roottrail_app.observability.health import CheckKind, HealthRegistry, database_check
@@ -106,6 +107,9 @@ class WorkerRuntime:
         handlers: Mapping[WorkerCallKind, WorkerCallHandler] | None = None,
         investigation_factory: InvestigationFactory | None = None,
     ) -> "WorkerRuntime":
+        SafetyConfigValidator(
+            settings
+        ).validate()  # T119: refuse to start on an unsafe configuration
         db_url = settings.db.require_url()
         engine = create_async_engine(
             db_url,
@@ -164,7 +168,7 @@ class WorkerRuntime:
                 investigations.run_claimed,
                 owner=replica_id(),
                 settings=settings.investigation,
-                is_blocked=investigations.kill_switch.is_blocked,
+                kill_switch=investigations.kill_switch,
                 listener=listener,
             )
         return cls(
@@ -194,6 +198,7 @@ class WorkerRuntime:
         """Run until `stop` is set (refuses to start on a schema mismatch)."""
         try:
             await self.schema.require_at_head()
+            await SafetyConfigValidator(self.settings).validate_service_budgets(self.engine)
             self.listener.start()
             async with asyncio.TaskGroup() as group:
                 group.create_task(

@@ -22,6 +22,7 @@ from roottrail_safety.trace.audit_events import (
     MatcherAudit,
     MemoryPromotionAudit,
     PostingModeAudit,
+    RejectionFloodSummaryAudit,
     RetentionPurgeAudit,
     RoutingRuleAudit,
     ServiceConfigAudit,
@@ -31,6 +32,14 @@ from roottrail_safety.trace.audit_events import (
     WaiverExpiryOutcome,
     WebhookAuthRejectedAudit,
     WebhookAuthRejectReason,
+)
+from roottrail_safety.trace.audit_flood_limiter import (
+    DEFAULT_REJECTION_AUDIT_CAP,
+    REJECTION_AUDIT_WINDOW,
+    AuditFloodLimiter,
+    FloodDecision,
+    FloodSummary,
+    FloodVerdict,
 )
 from roottrail_safety.trace.chain_building import DEFAULT_MAX_CONTENT_BYTES
 from roottrail_safety.trace.chain_verifier import ChainProblem, ChainReport, ChainVerifier
@@ -57,13 +66,16 @@ from roottrail_safety.trace.writer import (
 __all__ = [
     "AUDIT_CHAIN_LOCK_KEY",
     "DEFAULT_MAX_CONTENT_BYTES",
+    "DEFAULT_REJECTION_AUDIT_CAP",
     "GENESIS_HASH",
+    "REJECTION_AUDIT_WINDOW",
     "SYSTEM_ACTOR",
     "AlertSourceRateLimitedAudit",
     "AuditEvent",
     "AuditEventDraft",
     "AuditEventStore",
     "AuditEvents",
+    "AuditFloodLimiter",
     "AuditPayload",
     "CallbackRejectReason",
     "CallbackRejectedAudit",
@@ -75,6 +87,9 @@ __all__ = [
     "EvidenceItemRow",
     "EvidenceItemStore",
     "ExternalCallAudit",
+    "FloodDecision",
+    "FloodSummary",
+    "FloodVerdict",
     "GateFigures",
     "GradeAudit",
     "ImportRunAudit",
@@ -84,6 +99,7 @@ __all__ = [
     "MatcherAudit",
     "MemoryPromotionAudit",
     "PostingModeAudit",
+    "RejectionFloodSummaryAudit",
     "RetentionPurgeAudit",
     "RoutingRuleAudit",
     "ServiceConfigAudit",

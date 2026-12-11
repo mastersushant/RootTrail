@@ -1,10 +1,12 @@
 """``KillSwitchGuard``: the check before every model/connector call, dequeue and intake (R11)."""
 
 import uuid
+from datetime import datetime
 
 from roottrail_safety.killswitch.kill_switch_state import (
     KillSwitchDecision,
     KillSwitchReason,
+    KillSwitchSnapshot,
     KillSwitchState,
 )
 
@@ -24,11 +26,20 @@ class KillSwitchGuard:
     def __init__(self, state: KillSwitchState) -> None:
         self._state = state
 
+    @property
+    def confirmed_at(self) -> datetime | None:
+        """Wall-clock time of the replica's last successful read (display and audit only)."""
+        return self._state.confirmed_at
+
     def decision(self, service_id: uuid.UUID | None = None) -> KillSwitchDecision:
         return self._state.decision(service_id)
 
     def is_blocked(self, service_id: uuid.UUID | None = None) -> bool:
         return self._state.decision(service_id).blocked
+
+    def snapshot(self) -> KillSwitchSnapshot:
+        """The replica's state now, frozen (check on arrival at intake)."""
+        return self._state.snapshot()
 
     def check(self, service_id: uuid.UUID | None = None) -> None:
         """Raise ``KillSwitchEngaged`` unless activity for ``service_id`` is confirmed allowed."""

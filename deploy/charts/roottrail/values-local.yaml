@@ -84,3 +84,9 @@ networkPolicy:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: logging
+
+# The local Mattermost has no SSO, so clicking users are also matched by username/email (refused
+# with the pilot profile).
+mattermost:
+  identity:
+    allowUsernameEmailFallback: true

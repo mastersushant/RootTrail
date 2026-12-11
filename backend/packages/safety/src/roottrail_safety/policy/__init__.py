@@ -7,6 +7,7 @@ from roottrail_safety.policy.chat_write_guard import (
     ChatWriteGuard,
     ChatWriteProfile,
 )
+from roottrail_safety.policy.keyed_rate_limiter import KeyedRateLimiter
 from roottrail_safety.policy.policy_enforcing_connector import (
     DEFAULT_PER_CALL_TIMEOUT,
     PolicyEnforcingConnector,
@@ -40,6 +41,7 @@ __all__ = [
     "ChatWriteProfile",
     "GitArgvGuard",
     "HttpRule",
+    "KeyedRateLimiter",
     "KubernetesCallGuard",
     "PolicyEnforcingConnector",
     "ReadOnlyGuard",

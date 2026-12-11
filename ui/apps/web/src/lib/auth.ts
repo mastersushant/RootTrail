@@ -108,7 +108,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { label: "Kill switch", href: "/kill-switch", roles: ["OPERATOR", "AUDITOR"] },
   { label: "Imports", href: "/admin/imports", roles: ["OPERATOR", "AUDITOR"] },
   { label: "Memory & benchmarks", href: "/admin/memory", roles: ["OPERATOR", "AUDITOR"] },
-  { label: "Audit", href: "/audit", roles: ["AUDITOR"] },
+  // OPERATOR sees the audit events of its own services, AUDITOR all of them (T116).
+  { label: "Audit", href: "/audit", roles: ["OPERATOR", "AUDITOR"] },
 ];
 
 export function navigationFor(user: CurrentUser): NavItem[] {

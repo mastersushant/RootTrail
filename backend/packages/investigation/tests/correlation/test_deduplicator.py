@@ -30,6 +30,7 @@ from roottrail_domain.model import (
 )
 from roottrail_investigation.correlation import (
     Deduplicator,
+    HourlyCap,
     NewAlert,
     NewInvestigation,
     OpenAlert,
@@ -82,6 +83,7 @@ class InMemoryIntakeStore:
         self.source_locks: list[str] = []
         self.audit: list[AuditEventDraft] = []
         self.notifications = 0
+        self.max_investigations_per_hour = 20
 
     async def load_routing_rules(self) -> Sequence[RoutingRule]:
         return self.rules
@@ -148,6 +150,14 @@ class InMemoryIntakeStore:
             stored.last_seen_at = seen_at
         if count:
             stored.notification_count += 1
+
+    async def hourly_cap(self, service_id: UUID, since: datetime) -> HourlyCap:
+        started = sum(
+            1
+            for i in self.investigations.values()
+            if i.row.service_id == service_id and i.row.queued_at and i.row.queued_at > since
+        )
+        return HourlyCap(self.max_investigations_per_hour, started)
 
     async def insert_investigation(self, investigation: NewInvestigation) -> None:
         self.investigations[investigation.id] = StoredInvestigation(

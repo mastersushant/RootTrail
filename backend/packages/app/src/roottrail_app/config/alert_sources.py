@@ -12,8 +12,15 @@ Environment form (one JSON value, so names keep their dashes):
 
 Names are normalised to lower case with `-` for `_`, so the nested form
 `ROOTTRAIL__ALERT_SOURCES__LOCAL_ALERTMANAGER__TYPE=ALERTMANAGER` names the same source.
-The allow-list (`allowed-cidrs`) and rate limit (`rate-limit`) follow with US7 (T118); until then
-they are rejected as unknown keys rather than silently ignored.
+
+Intake hardening (FR-041, research R4; enforced by `roottrail_app.security.webhook_guard` and
+`roottrail_app.security.source_rate_limiter`):
+
+- `allowed-cidrs` (or `allowed_cidrs`): networks the caller address (the trusted Ingress
+  `X-Forwarded-For` hop, see `roottrail.intake.trusted-proxy-hops`) must be in, else 403. Required
+  outside the `local` and `test` profiles; unset there means "any address".
+- `rate-limit` (or `rate_limit`): per-source token bucket, `requests_per_second` (default 10) and
+  `burst` (default 50), in memory per `roottrail-api` replica (follow-up FU-1), else 429.
 
 Interim flood guard (security review M3, until T111/T118):
 
@@ -25,11 +32,20 @@ Interim flood guard (security review M3, until T111/T118):
   a leaked webhook token can only start investigations of the services that source serves.
 """
 
+import ipaddress
 import re
 from pathlib import Path
 from typing import Annotated, Final
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, SecretStr
+from pydantic import (
+    AfterValidator,
+    AliasChoices,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    SecretStr,
+)
 
 from roottrail_app.config.connector_settings import SECRETS_ROOT
 from roottrail_domain.model import SERVICE_KEY_PATTERN, AlertSourceType
@@ -50,6 +66,33 @@ def _upper(value: object) -> object:
     return value.upper() if isinstance(value, str) else value
 
 
+# --- intake hardening (FR-041, T109/T110) ---------------------------------------------------------
+
+DEFAULT_RATE_LIMIT_PER_SECOND: Final = 10.0
+DEFAULT_RATE_LIMIT_BURST: Final = 50
+
+
+def _valid_cidrs(cidrs: tuple[str, ...] | None) -> tuple[str, ...] | None:
+    if cidrs is None:
+        return None
+    for cidr in cidrs:
+        try:
+            ipaddress.ip_network(cidr, strict=True)
+        except ValueError as exc:
+            msg = f"allowed-cidrs: {cidr!r} is not a network address ({exc})"
+            raise ValueError(msg) from None
+    return cidrs
+
+
+class RateLimitSettings(BaseModel):
+    """`roottrail.alert-sources.<name>.rate-limit`: a token bucket per source and replica."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    requests_per_second: float = Field(default=DEFAULT_RATE_LIMIT_PER_SECOND, gt=0, le=10_000)
+    burst: int = Field(default=DEFAULT_RATE_LIMIT_BURST, ge=1, le=100_000)
+
+
 class AlertSourceSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -62,6 +105,15 @@ class AlertSourceSettings(BaseModel):
     """Flood guard; `None` = 30 (pilot) or 100 (local, test), see `investigation_cap`."""
     services: tuple[Annotated[str, Field(pattern=SERVICE_KEY_PATTERN)], ...] = ()
     """Service keys this source may route to; empty = all (set it in pilot)."""
+    allowed_cidrs: Annotated[tuple[str, ...] | None, AfterValidator(_valid_cidrs)] = Field(
+        default=None, validation_alias=AliasChoices("allowed_cidrs", "allowed-cidrs")
+    )
+    """Caller networks (FR-041); `None` = any address, accepted only in the local/test profiles."""
+    rate_limit: RateLimitSettings = Field(
+        default_factory=lambda: RateLimitSettings(),
+        validation_alias=AliasChoices("rate_limit", "rate-limit"),
+    )
+    """Per-source token bucket (FR-041); 10 requests/s, burst 50 by default."""
 
     def investigation_cap(self, *, dev_profile: bool) -> int:
         if self.max_new_investigations_per_hour is not None:
