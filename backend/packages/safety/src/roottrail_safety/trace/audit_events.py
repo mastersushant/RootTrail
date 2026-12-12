@@ -159,7 +159,8 @@ class GradeAudit(AuditPayload):
     """Grade metadata; never ``actual_root_cause`` or postmortem text or link."""
 
     grade_id: uuid.UUID
-    verdict: _Short
+    verdict: _Short | None = None
+    """Null on a usefulness-only rating (data-model.md Grade)."""
     usefulness: _Short | None = None
     grader: _Short
     channel: _Short

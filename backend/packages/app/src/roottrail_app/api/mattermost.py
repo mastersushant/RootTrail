@@ -1,4 +1,5 @@
-"""`POST /api/v1/integrations/mattermost/actions`: Mattermost button callbacks (FR-039, T114).
+"""`POST /api/v1/integrations/mattermost/actions`: Mattermost button callbacks (FR-039, T114), and
+`POST /api/v1/integrations/mattermost/dialogs`: grade dialog submissions (FR-028, FR-043, T140).
 
 Authentication is the HMAC-signed context in the body (Mattermost cannot set headers; the
 `mattermostContext` scheme of the contract only documents that). The flow lives in
@@ -13,6 +14,13 @@ handler's answer to HTTP. Routers may not import `roottrail_delivery.mattermost`
 - 429: too many requests from this caller address (`CallbackGate`, security review H1b); not
   audited, counted in `roottrail.mattermost.callback_rate_limited`.
 - 503: callbacks are not configured on this API.
+
+A dialog submission is authenticated by its signed, user-bound, single-use `state` (same 401/409
+rules and audit). Its 200 body follows the Mattermost dialog protocol: empty on success (the
+dialog closes), `{"errors": {field: message}}` for field errors or `{"error": message}` for a
+general error (the dialog stays open; nothing was recorded). The handler is
+`roottrail_delivery.mattermost.grade_dialog_handler.GradeDialogHandler` on
+`app.state.mattermost_dialogs` (only when grading is wired).
 
 The endpoint is unauthenticated until the body's signature is checked, so `CallbackGate` (on
 `app.state.mattermost_callback_gate`) rate-limits each caller address before the body is read, and
@@ -43,7 +51,7 @@ from roottrail_app.security.webhook_guard import (
 )
 from roottrail_safety.policy import KeyedRateLimiter
 
-__all__ = ["CallbackGate", "MattermostActions", "router"]
+__all__ = ["CallbackGate", "MattermostActions", "MattermostDialogs", "router"]
 
 router = APIRouter(prefix="/api/v1/integrations/mattermost", tags=["integrations"])
 
@@ -92,6 +100,35 @@ _REQUEST_SCHEMA: Final[dict[str, Any]] = {
         "context": _CONTEXT_SCHEMA,
     },
 }
+_DIALOG_REQUEST_SCHEMA: Final[dict[str, Any]] = {
+    "type": "object",
+    "properties": {
+        "type": {"type": "string"},
+        "callback_id": {"type": "string"},
+        "state": {"type": "string"},
+        "user_id": {"type": "string"},
+        "channel_id": {"type": "string"},
+        "submission": {
+            "type": "object",
+            "properties": {
+                "verdict": {"type": "string", "enum": ["CORRECT", "PARTIALLY_CORRECT", "WRONG"]},
+                "actual_root_cause": {"type": "string"},
+                "actual_category": {"type": "string"},
+                "usefulness": {"type": "string", "enum": ["USEFUL", "NOT_USEFUL"]},
+                "postmortem_url": {"type": "string", "maxLength": 2048},
+                "postmortem_text": {"type": "string", "maxLength": 3000},
+            },
+        },
+        "cancelled": {"type": "boolean"},
+    },
+}
+_DIALOG_RESPONSE_SCHEMA: Final[dict[str, Any]] = {
+    "type": "object",
+    "properties": {
+        "error": {"type": "string"},
+        "errors": {"type": "object", "additionalProperties": {"type": "string"}},
+    },
+}
 _RESPONSE_SCHEMA: Final[dict[str, Any]] = {
     "type": "object",
     "properties": {"ephemeral_text": {"type": "string"}, "update": {"type": "object"}},
@@ -112,6 +149,15 @@ class MattermostActions(Protocol):
     """`roottrail_delivery.mattermost.callback_handler.MattermostActionHandler`."""
 
     async def handle_action(
+        self, payload: Mapping[str, Any], caller_network: str | None = None
+    ) -> CallbackAnswer: ...
+
+
+@runtime_checkable
+class MattermostDialogs(Protocol):
+    """`roottrail_delivery.mattermost.grade_dialog_handler.GradeDialogHandler`."""
+
+    async def handle_submission(
         self, payload: Mapping[str, Any], caller_network: str | None = None
     ) -> CallbackAnswer: ...
 
@@ -207,6 +253,45 @@ async def mattermost_action(request: Request, _context: ContextParam = None) -> 
     gate: object = getattr(request.app.state, "mattermost_callback_gate", None)
     network = gate.admit(request) if isinstance(gate, CallbackGate) else None
     answer = await handler.handle_action(await _payload(request), network)
+    if answer.body is None:
+        return Response(status_code=answer.status_code)
+    return JSONResponse(dict(answer.body), status_code=answer.status_code)
+
+
+@router.post(
+    "/dialogs",
+    summary="Mattermost interactive dialog submission (grade + actual cause + usefulness)",
+    response_model=None,
+    responses={
+        200: {
+            "description": 'Empty body on success, or `{"errors": {field: message}}` /'
+            ' `{"error": message}` (Mattermost dialog protocol; nothing recorded)',
+            "content": {"application/json": {"schema": _DIALOG_RESPONSE_SCHEMA}},
+        },
+        401: {
+            "description": "State signature invalid or expired, or submitting user differs from"
+            " the bound user (audited as CALLBACK_REJECTED, FR-039)"
+        },
+        409: {"description": "Nonce already used (replay; audited as CALLBACK_REJECTED, FR-039)"},
+        429: {
+            "description": "Too many requests from this caller address; Retry-After set"
+            " (not audited)"
+        },
+    },
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": _DIALOG_REQUEST_SCHEMA}},
+        }
+    },
+)
+async def mattermost_dialog(request: Request, _context: ContextParam = None) -> Response:
+    handler: object = getattr(request.app.state, "mattermost_dialogs", None)
+    if not isinstance(handler, MattermostDialogs):
+        raise CallbacksUnavailableError
+    gate: object = getattr(request.app.state, "mattermost_callback_gate", None)
+    network = gate.admit(request) if isinstance(gate, CallbackGate) else None
+    answer = await handler.handle_submission(await _payload(request), network)
     if answer.body is None:
         return Response(status_code=answer.status_code)
     return JSONResponse(dict(answer.body), status_code=answer.status_code)

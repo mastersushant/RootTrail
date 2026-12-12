@@ -55,6 +55,22 @@ data:
   # Alert storms (SC-009)
   ROOTTRAIL__KPI__STORM__WINDOW: {{ include "roottrail.isoDuration" $s.kpi.storm.window | quote }}
   ROOTTRAIL__KPI__STORM__MIN_NOTIFICATIONS: {{ $s.kpi.storm.minNotifications | toString | quote }}
+  # Acknowledgement tracking (FR-036, research R20): roottrail-worker polls the silences of each
+  # source; credentials are files of the source's own Secret (secret-dir), worker only
+  {{- with $s.ackTracking }}
+  ROOTTRAIL__ACK_TRACKING__INTERVAL: {{ include "roottrail.isoDuration" .interval | quote }}
+  ROOTTRAIL__ACK_TRACKING__WINDOW: {{ include "roottrail.isoDuration" .window | quote }}
+  ROOTTRAIL__ACK_TRACKING__TIMEOUT: {{ include "roottrail.isoDuration" .timeout | quote }}
+  ROOTTRAIL__ACK_TRACKING__MAX_SILENCES: {{ .maxSilences | toString | quote }}
+  {{- end }}
+  ROOTTRAIL__ACK_TRACKING__SOURCES: {{ include "roottrail.ackTrackingSources" . | quote }}
+  # Grade reminders (FR-029): hourly, `delay` after the alerts resolved, within `lookback`
+  {{- with $s.gradeReminders }}
+  ROOTTRAIL__GRADE_REMINDERS__INTERVAL: {{ include "roottrail.isoDuration" .interval | quote }}
+  ROOTTRAIL__GRADE_REMINDERS__DELAY: {{ include "roottrail.isoDuration" .delay | quote }}
+  ROOTTRAIL__GRADE_REMINDERS__LOOKBACK: {{ include "roottrail.isoDuration" .lookback | quote }}
+  ROOTTRAIL__GRADE_REMINDERS__BATCH_LIMIT: {{ .batchLimit | toString | quote }}
+  {{- end }}
   # Audit retention (FR-035)
   ROOTTRAIL__RETENTION__AUDIT_DAYS: {{ $s.retention.auditDays | toString | quote }}
   # Intake (FR-041): trusted proxy hops in front of roottrail-api, and the networks (Ingress

@@ -6,8 +6,8 @@ Default deny (ingress and egress) for every RootTrail pod, then per-workload all
   (api.metricsPort, security review M1), never the API port; egress Postgres, the OIDC IdP, the OTel Collector and Mattermost (the three callback
   follow-ups only) - no data sources, no vLLM, no Kubernetes API.
 - roottrail-worker: ingress only for metrics scraping; egress Postgres, the platform vLLM, the
-  Kubernetes API, Prometheus, Elasticsearch/OpenSearch, Git, Alertmanager/Grafana, Mattermost and
-  the OTel Collector.
+  Kubernetes API, Prometheus, Elasticsearch/OpenSearch, Git, Alertmanager/Grafana (plus the
+  per-source settings.ackTracking.sources.<name>.egress), Mattermost and the OTel Collector.
 - ui: ingress from the Ingress controller; no egress.
 - migrate Job and content-audit CronJob: Postgres only.
 - eval, release-gate and memory-promotion Jobs: Postgres and the platform vLLM.
@@ -25,6 +25,20 @@ Every egress target comes from values (networkPolicy.egress.*); an empty target 
 {{- fail (printf "networkPolicy.egress.%s: %s is not allowed; egress is limited to in-boundary targets (Principle I)" $name .ipBlock.cidr) }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- /* Per-source egress of the acknowledgement poller (settings.ackTracking.sources.<name>.egress) */}}
+{{- $ackEgress := list }}
+{{- range $name, $src := (.Values.settings.ackTracking.sources | default dict) }}
+{{- with $src.egress }}
+{{- range .to }}
+{{- if .ipBlock }}
+{{- if has .ipBlock.cidr (list "0.0.0.0/0" "::/0") }}
+{{- fail (printf "settings.ackTracking.sources.%s.egress: %s is not allowed; egress is limited to in-boundary targets (Principle I)" $name .ipBlock.cidr) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $ackEgress = append $ackEgress (dict "to" .to "ports" (.ports | default $eg.alertmanager.ports)) }}
 {{- end }}
 {{- end }}
 {{- $dbEgress := dict "to" (list (dict "podSelector" (dict "matchLabels" (dict "cnpg.io/cluster" .Values.database.clusterName)))) "ports" (list (dict "port" (int .Values.database.port) "protocol" "TCP")) }}
@@ -99,7 +113,7 @@ spec:
   ingress: []
   {{- end }}
   egress:
-    {{- include "roottrail.egressRules" (list $np.dns $dbEgress $eg.vllm $eg.kubernetesApi $eg.prometheus $eg.logs $eg.git $eg.alertmanager $eg.mattermost $eg.otelCollector) | nindent 4 }}
+    {{- include "roottrail.egressRules" (concat (list $np.dns $dbEgress $eg.vllm $eg.kubernetesApi $eg.prometheus $eg.logs $eg.git $eg.alertmanager $eg.mattermost $eg.otelCollector) $ackEgress) | nindent 4 }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

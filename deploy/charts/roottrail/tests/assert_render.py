@@ -1,4 +1,4 @@
-"""Render assertions for the RootTrail Helm chart (Phase 4 / US7 safety controls).
+"""Render assertions for the RootTrail Helm chart (Phase 4 safety controls, Phase 6 settings).
 
 Renders the chart with `helm template` and checks the output:
 
@@ -8,6 +8,8 @@ Renders the chart with `helm template` and checks the output:
   port, and the NetworkPolicy lets Prometheus reach only that port, never the API port.
 - L7: an alert-source token (or any other secret) given inline fails the render.
 - The Phase 4 settings reach roottrail-config / the API env with safe defaults.
+- Phase 6: ack-tracking sources (worker-only Secret mount, per-source egress, validation),
+  grade reminders and KPI storm keys in roottrail-config.
 
 Run from the repository root (CI job `helm`):
 
@@ -312,6 +314,120 @@ def test_ui_base_url() -> None:
     explicit = config(helm_template("--set", "ui.baseUrl=https://ops.example/roottrail/"))
     assert explicit["ROOTTRAIL__UI__BASE_URL"] == "https://ops.example/roottrail"
     expect_fail("absolute http(s) URL", "--set", "ui.baseUrl=roottrail.internal")
+
+
+# --- Phase 6 settings -------------------------------------------------------------------------
+
+ACK_SOURCES = (
+    '{"local-alertmanager":{"baseUrl":"http://alertmanager.monitoring:9093/",'
+    '"egress":{"to":[{"namespaceSelector":{"matchLabels":'
+    '{"kubernetes.io/metadata.name":"monitoring"}}}]}},'
+    '"grafana":{"baseUrl":"https://grafana.internal","type":"grafana",'
+    '"secretName":"roottrail-alertsource-grafana"}}'
+)
+
+
+def test_phase6_settings_defaults() -> None:
+    docs = helm_template()
+    data = config(docs)
+    assert data["ROOTTRAIL__ACK_TRACKING__INTERVAL"] == "PT30S"
+    assert data["ROOTTRAIL__ACK_TRACKING__WINDOW"] == "PT24H"
+    assert data["ROOTTRAIL__ACK_TRACKING__TIMEOUT"] == "PT10S"
+    assert data["ROOTTRAIL__ACK_TRACKING__MAX_SILENCES"] == "1000"
+    assert data["ROOTTRAIL__ACK_TRACKING__SOURCES"] == "{}"
+    assert data["ROOTTRAIL__GRADE_REMINDERS__INTERVAL"] == "PT1H"
+    assert data["ROOTTRAIL__GRADE_REMINDERS__DELAY"] == "PT24H"
+    assert data["ROOTTRAIL__GRADE_REMINDERS__LOOKBACK"] == "P7D"
+    assert data["ROOTTRAIL__GRADE_REMINDERS__BATCH_LIMIT"] == "100"
+    assert data["ROOTTRAIL__KPI__STORM__WINDOW"] == "PT10M"
+    assert data["ROOTTRAIL__KPI__STORM__MIN_NOTIFICATIONS"] == "20"
+    worker = container(docs, "roottrail-worker", "worker")
+    assert not any("alertsource" in m["mountPath"] for m in worker["volumeMounts"])
+
+
+def test_ack_tracking_sources_mount_and_egress() -> None:
+    docs = helm_template(
+        "--set-json",
+        f"settings.ackTracking.sources={ACK_SOURCES}",
+        "--set-json",
+        'alertSources={"local-alertmanager":{"type":"ALERTMANAGER"}}',
+        "--set",
+        "settings.gradeReminders.delay=12h,settings.kpi.storm.minNotifications=30",
+    )
+    data = config(docs)
+    assert yaml.safe_load(data["ROOTTRAIL__ACK_TRACKING__SOURCES"]) == {
+        "local-alertmanager": {"base-url": "http://alertmanager.monitoring:9093"},
+        "grafana": {
+            "base-url": "https://grafana.internal",
+            "type": "GRAFANA",
+            "secret-dir": "/var/run/secrets/roottrail/alertsource-grafana",
+        },
+    }
+    assert data["ROOTTRAIL__GRADE_REMINDERS__DELAY"] == "PT12H"
+    assert data["ROOTTRAIL__KPI__STORM__MIN_NOTIFICATIONS"] == "30"
+    # The Secret is mounted into the worker only (R14a)
+    worker = container(docs, "roottrail-worker", "worker")
+    mounts = {m["mountPath"]: m["name"] for m in worker["volumeMounts"]}
+    assert mounts["/var/run/secrets/roottrail/alertsource-grafana"] == "secret-alertsource-grafana"
+    pod = get(docs, "Deployment", "roottrail-worker")["spec"]["template"]["spec"]
+    volume = next(v for v in pod["volumes"] if v["name"] == "secret-alertsource-grafana")
+    assert volume["secret"]["secretName"] == "roottrail-alertsource-grafana"
+    api = container(docs, "roottrail-api", "api")
+    assert not any("alertsource" in m["mountPath"] for m in api.get("volumeMounts", []))
+    # The per-source egress rule lands on the worker policy, with the Alertmanager ports
+    egress = get(docs, "NetworkPolicy", "roottrail-worker")["spec"]["egress"]
+    monitoring = [
+        r
+        for r in egress
+        if any(
+            (p.get("namespaceSelector") or {})
+            .get("matchLabels", {})
+            .get("kubernetes.io/metadata.name")
+            == "monitoring"
+            for p in r["to"]
+        )
+    ]
+    assert monitoring, "no egress rule for the ack source"
+    assert rule_ports(monitoring[0]) == {9093, 3000, 443}
+    api_egress = get(docs, "NetworkPolicy", "roottrail-api")["spec"]["egress"]
+    assert monitoring[0] not in api_egress
+
+
+def test_ack_tracking_sources_are_validated() -> None:
+    expect_fail(
+        "type is required",
+        "--set-json",
+        'settings.ackTracking.sources={"am":{"baseUrl":"http://am:9093"}}',
+    )
+    expect_fail(
+        "absolute http(s) URL",
+        "--set-json",
+        'settings.ackTracking.sources={"am":{"baseUrl":"http://u:p@am:9093","type":"ALERTMANAGER"}}',
+    )
+    expect_fail(
+        "DNS label",
+        "--set-json",
+        'settings.ackTracking.sources={"Bad_Name":{"baseUrl":"http://am","type":"ALERTMANAGER"}}',
+    )
+    expect_fail(
+        "is not allowed",
+        "--set-json",
+        'settings.ackTracking.sources={"am":{"baseUrl":"http://am","type":"ALERTMANAGER",'
+        '"egress":{"to":[{"ipBlock":{"cidr":"0.0.0.0/0"}}]}}}',
+    )
+    # L7: credentials are never values, here either
+    expect_fail(
+        "secrets are not chart values",
+        "--set-json",
+        'settings.ackTracking.sources={"am":{"baseUrl":"http://am","type":"GRAFANA",'
+        '"token":"s3cr3t"}}',
+    )
+    expect_fail(
+        "secrets are not chart values",
+        "--set-json",
+        'settings.ackTracking.sources={"am":{"baseUrl":"http://am","type":"GRAFANA",'
+        '"password":"s3cr3t"}}',
+    )
 
 
 TESTS: list[Callable[[], None]] = [

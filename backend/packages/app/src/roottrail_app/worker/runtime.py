@@ -45,6 +45,12 @@ from roottrail_app.wiring.investigation_wiring import (
     build_investigation_runtime,
     investigations_configured,
 )
+from roottrail_app.wiring.kpi_wiring import KPI_SNAPSHOT_INTERVAL, build_kpi_snapshot_job
+from roottrail_app.wiring.memory_wiring import (
+    MEMORY_EMBEDDING_INTERVAL,
+    MEMORY_EMBEDDING_TASK_NAME,
+)
+from roottrail_app.wiring.silence_wiring import AckTrackerRuntime, build_ack_tracker
 from roottrail_app.worker.investigation_runner import (
     INVESTIGATION_QUEUED_CHANNEL,
     build_investigation_worker,
@@ -61,6 +67,7 @@ from roottrail_app.workercall.sanitizer import RedactingResultSanitizer
 from roottrail_app.workercall.tables import WORKER_CALL_CHANNEL, WORKER_CALL_DONE_CHANNEL
 from roottrail_domain.model import WorkerCallKind
 from roottrail_investigation.queue import InvestigationWorker
+from roottrail_knowledge.memory import MEMORY_ENTRY_CHANNEL
 from roottrail_safety.redaction import HmacPseudonymiser, PipelineRedactor
 
 _log = logging.getLogger(__name__)
@@ -97,6 +104,8 @@ class WorkerRuntime:
     telemetry: Telemetry | None
     investigations: InvestigationRuntime | None = None
     investigation_worker: InvestigationWorker | None = None
+    ack_tracker: AckTrackerRuntime | None = None
+    """The silences poll (T143); `None` without `roottrail.ack-tracking.sources`."""
 
     @classmethod
     def build(
@@ -137,7 +146,12 @@ class WorkerRuntime:
         health.add("schema", CheckKind.READINESS, schema.at_head)
         listener = NotificationListener(
             libpq_conninfo(db_url),
-            [WORKER_CALL_CHANNEL, WORKER_CALL_DONE_CHANNEL, INVESTIGATION_QUEUED_CHANNEL],
+            [
+                WORKER_CALL_CHANNEL,
+                WORKER_CALL_DONE_CHANNEL,
+                INVESTIGATION_QUEUED_CHANNEL,
+                MEMORY_ENTRY_CHANNEL,
+            ],
         )
         redactor = PipelineRedactor(
             HmacPseudonymiser(settings.redaction.load_hmac_key().get_secret_value())
@@ -171,6 +185,11 @@ class WorkerRuntime:
                 kill_switch=investigations.kill_switch,
                 listener=listener,
             )
+            memory_embedding = investigations.memory_embedding
+            if memory_embedding is not None:  # T141: a new memory entry wakes the task
+                listener.add_handler(
+                    MEMORY_ENTRY_CHANNEL, lambda _payload: memory_embedding.wake.set()
+                )
         return cls(
             settings=settings,
             engine=engine,
@@ -182,16 +201,38 @@ class WorkerRuntime:
             telemetry=telemetry,
             investigations=investigations,
             investigation_worker=investigation_worker,
+            ack_tracker=build_ack_tracker(settings, engine, redactor),
         )
 
     def scheduled_tasks(self) -> tuple[ScheduledTask, ...]:
         tasks = list(SCHEDULED_TASKS)
+        kpi_snapshots = build_kpi_snapshot_job(self.settings, self.engine)
+        tasks.append(
+            ScheduledTask("kpi-snapshot", KPI_SNAPSHOT_INTERVAL, kpi_snapshots.run_scheduled)
+        )
         if self.investigations is not None:
             tasks.append(
                 ScheduledTask(
                     "delivery-retry", DELIVERY_RETRY_INTERVAL, self.investigations.retry_deliveries
                 )
             )
+            memory_embedding = self.investigations.memory_embedding
+            if memory_embedding is not None:
+                tasks.append(
+                    ScheduledTask(
+                        MEMORY_EMBEDDING_TASK_NAME,
+                        MEMORY_EMBEDDING_INTERVAL,
+                        memory_embedding.tick,
+                        wake=memory_embedding.wake,
+                    )
+                )
+        if self.investigations is not None and self.investigations.grade_reminders is not None:
+            reminders = self.investigations.grade_reminders
+            interval = self.settings.grade_reminders.interval
+            tasks.append(ScheduledTask("grade-reminders", interval, reminders.tick))
+        if self.ack_tracker is not None:
+            interval = self.settings.ack_tracking.interval
+            tasks.append(ScheduledTask("ack-tracker", interval, self.ack_tracker.tick))
         return tuple(tasks)
 
     async def run(self, stop: asyncio.Event) -> None:
@@ -224,4 +265,6 @@ class WorkerRuntime:
             await self.listener.stop()
             if self.investigations is not None:
                 await self.investigations.aclose()
+            if self.ack_tracker is not None:
+                await self.ack_tracker.aclose()
             await self.engine.dispose()

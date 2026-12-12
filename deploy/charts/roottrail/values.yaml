@@ -81,6 +81,42 @@ settings:
       # SC-009
       window: 10m
       minNotifications: 20
+  ackTracking:
+    # roottrail.ack-tracking.*: roottrail-worker polls the silences of each source every
+    # `interval` and acknowledges alerts received within `window` (FR-036, research R20); at most
+    # `maxSilences` per source and poll
+    interval: 30s
+    window: 24h
+    timeout: 10s
+    maxSilences: 1000
+    # roottrail.ack-tracking.sources.<name> (name: lower-case DNS label, max 40 characters; use
+    # the alertSources name). Silences come from `baseUrl` (Alertmanager GET /api/v2/silences;
+    # Grafana GET /api/alertmanager/grafana/api/v2/silences). `type` (ALERTMANAGER | GRAFANA)
+    # defaults to alertSources.<name>.type. Credentials are never values: `secretName` names a
+    # Secret with key `token` (Bearer, e.g. a Grafana service-account token) or `username` +
+    # `password` (Basic), mounted only into roottrail-worker at
+    # /var/run/secrets/roottrail/alertsource-<name>; omit it for an unauthenticated in-cluster
+    # Alertmanager. `egress` (optional) adds a worker NetworkPolicy egress rule for this source
+    # (same shape as networkPolicy.egress.*); networkPolicy.egress.alertmanager covers all of them.
+    #   local-alertmanager:
+    #     baseUrl: http://alertmanager.monitoring:9093
+    #     type: ALERTMANAGER
+    #     egress:
+    #       to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
+    #       ports: [{port: 9093, protocol: TCP}]
+    #   grafana:
+    #     baseUrl: https://grafana.internal
+    #     type: GRAFANA
+    #     secretName: roottrail-alertsource-grafana
+    sources: {}
+  gradeReminders:
+    # roottrail.grade-reminders.*: the reminder run every `interval` DMs the resolver (or replies
+    # in the RCA's shadow-channel thread) `delay` after the alerts resolved (FR-029); resolved
+    # longer ago than `lookback` is no longer reminded; at most `batchLimit` per run (1-10000)
+    interval: 1h
+    delay: 24h
+    lookback: 7d
+    batchLimit: 100
   retention:
     # roottrail.retention.audit-days: at least 365 (FR-035)
     auditDays: 2557

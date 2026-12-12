@@ -5,7 +5,7 @@ roottrail-worker-metrics (port 9464) for the ServiceMonitor. The only workload t
 read-only ServiceAccount roottrail-reader (rbac.yaml) and mounts the connector Secrets, the vLLM
 API keys and the roottrail_retention DB Secret; also the Mattermost bot token (delivery), the
 callback HMAC key (signing the opener buttons of the posts it creates, FR-039) and the redaction
-HMAC key.
+HMAC key, and the silences-API Secret of each settings.ackTracking.sources entry (R20).
 */ -}}
 {{- $secrets := list
   (list "redaction-hmac" .Values.secrets.redactionHmac)
@@ -14,6 +14,12 @@ HMAC key.
   (list "vllm" .Values.secrets.vllm) }}
 {{- range .Values.secrets.connectors }}
 {{- $secrets = append $secrets (list (printf "connector-%s" .purpose) .secretName) }}
+{{- end }}
+{{- /* Silences-API credentials of the acknowledgement sources (R20), worker only */}}
+{{- range $name, $src := (.Values.settings.ackTracking.sources | default dict) }}
+{{- if $src.secretName }}
+{{- $secrets = append $secrets (list (printf "alertsource-%s" $name) $src.secretName) }}
+{{- end }}
 {{- end }}
 apiVersion: v1
 kind: ServiceAccount

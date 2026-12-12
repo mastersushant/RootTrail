@@ -15,6 +15,8 @@ Builds, from settings:
 - delivery: `MattermostClient` (`ChatWriteGuard`, `FULL` profile), `MattermostChatDelivery` (opener
   buttons signed with the callback HMAC key) and `DeliveryService` (the pipeline's
   `RcaPublisher`, whose `retry_due` the worker's scheduler ticks);
+- incident memory (T141): `MemoryWriter` as the pipeline's `InvestigationOutcomeSink` and the
+  memory-embedding task (`roottrail_app.wiring.memory_wiring`) the worker schedules;
 - the `InvestigationPipeline`, whose `run_claimed` the worker's queue loop calls
   (`roottrail_app.worker.investigation_runner`).
 
@@ -47,6 +49,7 @@ from roottrail_app.wiring.connector_wiring import (
     default_factories,
 )
 from roottrail_app.wiring.evidence_access import RegistryEvidenceAccess
+from roottrail_app.wiring.memory_wiring import build_memory_embedding_task
 from roottrail_connectors.spi import Connector
 from roottrail_delivery.delivery_service import DeliveryService
 from roottrail_delivery.mattermost import (
@@ -55,12 +58,17 @@ from roottrail_delivery.mattermost import (
     MattermostClient,
     read_bot_token,
 )
+from roottrail_delivery.mattermost.grade_reminder_job import (
+    GradeReminderJob,
+    SqlGradeReminderStore,
+)
 from roottrail_domain.clock import Clock, SystemClock
-from roottrail_domain.ports import NoOpInvestigationOutcomeSink, NoOpSimilarIncidentFinder
+from roottrail_domain.ports import NoOpSimilarIncidentFinder
 from roottrail_investigation.catalog import ServiceCatalogService
 from roottrail_investigation.pipeline.cancellation import CancelToken
 from roottrail_investigation.pipeline.investigation_pipeline import InvestigationPipeline
 from roottrail_investigation.queue import ClaimedInvestigation
+from roottrail_knowledge.memory import MemoryEmbeddingTask, MemoryEntryBuilder, MemoryWriter
 from roottrail_llm.gateway import GuardedModelGateway, ModelGateway
 from roottrail_llm.profiles import HostResolver, system_resolver
 from roottrail_safety.killswitch import KillSwitchGuard, KillSwitchListener, KillSwitchState
@@ -106,6 +114,10 @@ class InvestigationRuntime:
     kill_switch_state: KillSwitchState
     kill_switch_listener: KillSwitchListener
     registry: ConnectorRegistry
+    memory_embedding: MemoryEmbeddingTask | None = None
+    """The memory-embedding task (T141); the worker runtime schedules it."""
+    grade_reminders: GradeReminderJob | None = None
+    """FR-029 reminders over the same Mattermost delivery (T145); the worker ticks it hourly."""
     _closers: list[Callable[[], Awaitable[None]]] = field(
         default_factory=list[Callable[[], Awaitable[None]]]
     )
@@ -259,7 +271,9 @@ def build_investigation_runtime(
         alerts=SqlAlertRepository(engine),
         services=catalog,
         memory=NoOpSimilarIncidentFinder(),
-        outcome_sink=NoOpInvestigationOutcomeSink(),
+        outcome_sink=MemoryWriter(
+            engine, MemoryEntryBuilder(redactor, settings.ui.investigation_url), clock
+        ),
         publisher=delivery,
         store=SqlPipelineStore(sessions),
         evidence_access=RegistryEvidenceAccess(catalog, registry, engine),
@@ -270,6 +284,16 @@ def build_investigation_runtime(
         settings=pipeline_settings,
         investigation_url=settings.ui.investigation_url_template,
     )
+    grade_reminders = GradeReminderJob(
+        chat,
+        SqlGradeReminderStore(engine),
+        catalog,
+        clock,
+        investigation_url_template=settings.ui.investigation_url_template,
+        delay=settings.grade_reminders.delay,
+        lookback=settings.grade_reminders.lookback,
+        batch_limit=settings.grade_reminders.batch_limit,
+    )
     return InvestigationRuntime(
         pipeline=pipeline,
         delivery=delivery,
@@ -277,6 +301,16 @@ def build_investigation_runtime(
         kill_switch_state=kill_state,
         kill_switch_listener=listener,
         registry=registry,
+        grade_reminders=grade_reminders,
+        memory_embedding=build_memory_embedding_task(
+            models,
+            engine,
+            clock,
+            kill_switch=kill_switch,
+            redactor=redactor,
+            resolver=model_resolver,
+            http_client=model_http_client,
+        ),
         _closers=[registry.aclose, client.aclose],
     )
 

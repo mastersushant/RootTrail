@@ -49,8 +49,10 @@ __all__ = [
     "CallbackSigner",
     "OpenerContext",
     "StateContext",
+    "dialog_state",
     "new_nonce",
     "parse_context",
+    "parse_dialog_state",
     "state_signature_input",
 ]
 
@@ -245,3 +247,37 @@ def _sign(key: bytes, message: bytes) -> str:
 def _check_expiry(exp: int, now: datetime) -> None:
     if now.timestamp() >= exp:
         raise CallbackRejectedError(CallbackRejectReason.SIGNATURE_EXPIRED)
+
+
+_DIALOG_STATE_FIELDS: Final = (
+    "investigationId",
+    "action",
+    "mattermostUserId",
+    "nonce",
+    "exp",
+    "sig",
+)
+_DIALOG_STATE_MAX: Final = 256
+
+
+def dialog_state(ctx: StateContext) -> str:
+    """The grade dialog's ``state`` string (Mattermost carries it back verbatim):
+    ``investigationId|action|mattermostUserId|nonce|exp|sig`` (contracts/openapi.yaml)."""
+    fields = (ctx.investigation_id, ctx.action, ctx.mattermost_user_id, ctx.nonce, ctx.exp, ctx.sig)
+    return "|".join(str(f) for f in fields)
+
+
+def parse_dialog_state(raw: object) -> StateContext:
+    """The ``state`` of a dialog submission; ``SIGNATURE_INVALID`` when malformed or not a
+    dialog state (a Confirm context can never be submitted as a dialog)."""
+    if not isinstance(raw, str) or len(raw) > _DIALOG_STATE_MAX:
+        raise CallbackRejectedError(CallbackRejectReason.SIGNATURE_INVALID)
+    parts = raw.split("|")
+    if len(parts) != len(_DIALOG_STATE_FIELDS) or not parts[4].isdigit():
+        raise CallbackRejectedError(CallbackRejectReason.SIGNATURE_INVALID)
+    values: dict[str, object] = dict(zip(_DIALOG_STATE_FIELDS, parts, strict=True))
+    values["exp"] = int(parts[4])
+    ctx = parse_context(values)
+    if not isinstance(ctx, StateContext) or ctx.action != DIALOG_ACTION:
+        raise CallbackRejectedError(CallbackRejectReason.SIGNATURE_INVALID)
+    return ctx

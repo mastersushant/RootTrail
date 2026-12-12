@@ -8,6 +8,7 @@ import { useState } from "react";
 import type { ReactNode } from "react";
 
 import { formatTime } from "../../lib/useCurrentUser";
+import { GradeForm } from "../grading/GradeForm";
 import { TraceTimeline } from "../trace/TraceTimeline";
 import {
   ACK_SOURCE_LABELS,
@@ -28,13 +29,17 @@ import {
 } from "./api";
 import type { EvidenceItem, Hypothesis, InvestigationDetail as Detail } from "./api";
 
-type Tab = "rca" | "evidence" | "trace";
+type Tab = "rca" | "evidence" | "trace" | "grade";
 type OpenEvidence = (label: string) => void;
 
 const TABS: readonly { id: Tab; label: string }[] = [
   { id: "rca", label: "RCA" },
   { id: "evidence", label: "Evidence" },
   { id: "trace", label: "Trace" },
+  // US3 grading (T146): the grade history is shown to everyone who may see the investigation
+  // (auditors included); the form only when the API reports `gradable` (FR-040). A PURGED
+  // tombstone has no tabs at all.
+  { id: "grade", label: "Grade" },
 ];
 
 export function InvestigationDetail({ investigationId }: { investigationId: string }) {
@@ -177,6 +182,9 @@ function InvestigationView({ detail }: { detail: Detail }) {
           />
         )}
         {tab === "trace" && <TraceTimeline investigationId={detail.id} />}
+        {tab === "grade" && (
+          <GradeForm investigationId={detail.id} gradable={detail.gradable === true} />
+        )}
       </div>
     </section>
   );

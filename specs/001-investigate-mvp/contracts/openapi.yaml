@@ -175,11 +175,16 @@ paths:
     get:
       tags: [grading]
       summary: Grade history, newest first (FR-030)
+      description: Every role that sees the investigation's service may read its grades, the read-all AUDITOR included (FR-040). Usefulness-only rows (null verdict) are part of the history.
       parameters: [ { $ref: '#/components/parameters/Id' } ]
       responses:
         '200':
           content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Grade' } } } }
           description: OK
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { description: 'No such investigation, or its service is not visible to the caller', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '503': { $ref: '#/components/responses/Problem' }
     post:
       tags: [grading]
       summary: Record or change a grade from the web UI (FR-028, US3-1, US3-4)
@@ -192,8 +197,13 @@ paths:
         '201':
           content: { application/json: { schema: { $ref: '#/components/schemas/Grade' } } }
           description: Created
-        '409': { $ref: '#/components/responses/Problem' }
-        '422': { $ref: '#/components/responses/Problem' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { description: 'AUDITOR, or not a member of one of the service''s owning groups (FR-040)', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '404': { description: 'No such investigation, or its service is not visible to the caller', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '409': { description: 'The investigation cannot be graded: it has not ended (queued, running, NOT_INVESTIGATED) or was PURGED', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '422': { description: 'The grade violates the grading rules: actual cause missing for a verdict other than CORRECT, a postmortem link that is not http/https, or a text over its limit', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '503': { $ref: '#/components/responses/Problem' }
   /api/v1/investigations/{id}/acknowledge:
     post:
       tags: [grading]
@@ -267,8 +277,8 @@ paths:
       tags: [kpis]
       summary: KPI summary per service and overall (FR-031, US3-3)
       parameters:
-        - { name: from, in: query, required: true, schema: { type: string, format: date } }
-        - { name: to, in: query, required: true, schema: { type: string, format: date } }
+        - { name: from, in: query, required: true, description: 'First UTC day, included (from 00:00 UTC)', schema: { type: string, format: date } }
+        - { name: to, in: query, required: true, description: 'Last UTC day, included (to the end of the day); 400 when before from', schema: { type: string, format: date } }
         - { name: service, in: query, schema: { type: array, items: { type: string } } }
       responses:
         '200':
@@ -280,6 +290,9 @@ paths:
                   overall: { $ref: '#/components/schemas/KpiSet' }
                   perService: { type: object, additionalProperties: { $ref: '#/components/schemas/KpiSet' } }
           description: OK
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
 
   /api/v1/services:
     get:
@@ -632,7 +645,11 @@ paths:
             schema: { $ref: '#/components/schemas/MattermostDialogSubmission' }
       responses:
         '200':
-          description: 'Empty body on success, or `{"errors": {field: message}}` for validation errors (Mattermost dialog protocol)'
+          description: 'Empty body on success, or `{"errors": {field: message}}` for field errors / `{"error": message}` for a general error (Mattermost dialog protocol; the dialog stays open and nothing is recorded)'
+          content: { application/json: { schema: { $ref: '#/components/schemas/MattermostDialogResponse' } } }
+        '401': { description: 'State signature invalid or expired, or submitting user differs from the bound user (audited as CALLBACK_REJECTED, FR-039)' }
+        '409': { description: 'Nonce already used (replay; audited as CALLBACK_REJECTED, FR-039)' }
+        '429': { description: 'Too many requests from this caller address; Retry-After set (not audited)' }
 
   /api/v1/me:
     get:
@@ -801,6 +818,7 @@ components:
             postingMode: { $ref: '#/components/schemas/PostingMode' }
             deliveries: { type: array, items: { type: object, properties: { attempt: { type: integer }, status: { type: string }, channel: { type: string }, at: { type: string, format: date-time }, error: { type: [string, 'null'] } } } }
             otelTraceId: { type: [string, 'null'] }
+            gradable: { type: boolean, description: 'True when the caller may grade this investigation now: a VIEWER or OPERATOR in one of the service''s owning groups (FR-040), and the investigation has ended (COMPLETED, HALTED, FAILED) and is not PURGED. Always false for AUDITOR' }
     Usage:
       type: object
       properties:
@@ -981,7 +999,7 @@ components:
         cappedAlerts: { type: integer, description: 'Alerts not investigated because the service hourly cap was reached (FR-041)' }
         gradedCount: { type: integer }
         usefulnessRate: { type: [number, 'null'] }
-        costPerInvestigation: { type: [number, 'null'] }
+        costPerInvestigation: { type: [number, 'null'], description: 'Mean Investigation.usage.costUnits of the investigated groups in the period, in the cost units configured on the model profiles (roottrail.models, R7); null without investigations (SC-010)' }
         unapprovedActions: { type: integer }
         blockedAttempts: { type: integer }
         gradingRateWithin7Days: { type: [number, 'null'] }
@@ -1238,3 +1256,8 @@ components:
             postmortem_url: { type: string, maxLength: 2048, description: 'Optional postmortem link (FR-043); http/https only; never fetched' }
             postmortem_text: { type: string, maxLength: 3000, description: 'Optional postmortem text (FR-043; Mattermost textarea limit; longer text via the web UI); redacted before storage' }
         cancelled: { type: boolean }
+    MattermostDialogResponse:
+      type: object
+      properties:
+        error: { type: string, description: 'General error shown in the dialog' }
+        errors: { type: object, additionalProperties: { type: string }, description: 'Field name -> error message' }

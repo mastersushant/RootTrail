@@ -1,8 +1,8 @@
 """Registry and runner of the worker's periodic tasks.
 
-Tasks (retention, historical import processing, memory-promotion bookkeeping, grade reminders,
-silences polling, KPI snapshots, assist-waiver expiry) register a `ScheduledTask` in
-`SCHEDULED_TASKS` in the tasks that implement them.
+Tasks (retention, historical import processing, memory embedding, memory-promotion bookkeeping,
+grade reminders, silences polling, KPI snapshots, assist-waiver expiry) register a `ScheduledTask`
+in `SCHEDULED_TASKS` in the tasks that implement them.
 """
 
 import asyncio
@@ -17,11 +17,16 @@ HEARTBEAT_INTERVAL: Final = timedelta(seconds=5)
 
 @dataclass(frozen=True, slots=True)
 class ScheduledTask:
-    """A coroutine run every `interval` until the worker stops."""
+    """A coroutine run every `interval` until the worker stops.
+
+    With `wake`, setting the event (e.g. from a `NOTIFY` handler) runs the task at once instead of
+    waiting for the rest of the interval.
+    """
 
     name: str
     interval: timedelta
     run: Callable[[], Awaitable[None]]
+    wake: asyncio.Event | None = None
 
 
 SCHEDULED_TASKS: tuple[ScheduledTask, ...] = ()
@@ -52,11 +57,28 @@ async def _beat(heartbeat: SchedulerHeartbeat, stop: asyncio.Event) -> None:
 
 async def _run_periodically(task: ScheduledTask, stop: asyncio.Event) -> None:
     while not stop.is_set():
+        if task.wake is not None:
+            task.wake.clear()  # a wake-up during the run below triggers the next run at once
         await task.run()
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=task.interval.total_seconds())
-        except TimeoutError:
-            continue
+        if task.wake is None:
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=task.interval.total_seconds())
+            except TimeoutError:
+                continue
+        else:
+            await _wait_any(stop, task.wake, task.interval)
+
+
+async def _wait_any(stop: asyncio.Event, wake: asyncio.Event, interval: timedelta) -> None:
+    waiters = {asyncio.create_task(stop.wait()), asyncio.create_task(wake.wait())}
+    try:
+        await asyncio.wait(
+            waiters, timeout=interval.total_seconds(), return_when=asyncio.FIRST_COMPLETED
+        )
+    finally:
+        for waiter in waiters:
+            waiter.cancel()
+        await asyncio.gather(*waiters, return_exceptions=True)
 
 
 async def run_scheduler(

@@ -3,6 +3,7 @@ import { createRoute, redirect } from "@tanstack/react-router";
 import { AlertsPage } from "../features/alerts/AlertsPage";
 import { AuditPage } from "../features/audit/AuditPage";
 import { KillSwitchPage } from "../features/killswitch/KillSwitchPage";
+import { KpiDashboard } from "../features/kpis/KpiDashboard";
 import { rootRoute } from "./__root";
 import { investigationDetailRoute } from "./investigations/$id";
 import { investigationsRoute } from "./investigations/index";
@@ -37,6 +38,13 @@ const auditRoute = createRoute({
   component: AuditPage,
 });
 
+// US3 KPI dashboard (T147); every role may read the KPIs of the services it sees.
+const kpisRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/kpis",
+  component: KpiDashboard,
+});
+
 export const routeTree = rootRoute.addChildren([
   homeRoute,
   investigationsRoute,
@@ -44,4 +52,5 @@ export const routeTree = rootRoute.addChildren([
   killSwitchRoute,
   alertsRoute,
   auditRoute,
+  kpisRoute,
 ]);

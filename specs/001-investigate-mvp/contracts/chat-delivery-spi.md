@@ -75,13 +75,18 @@ wrapped with `raise ... from None`). `Retryable` (5xx, timeouts, 429) is retried
 backoff 5 s → 5 min, max 12 attempts; `Permanent` (403 bot not in channel, 404 channel) fails
 immediately with a visible status (FR-023).
 
-Inbound grading callbacks are normalised by the platform adapter into
-`GradeCommand(investigation_id, verdict=None, actual_cause=None, category=None, usefulness=None,
-postmortem_url=None, postmortem_text=None, platform_user_id, channel=MATTERMOST)` (frozen Pydantic
-model) only after the user-bound, single-use callback checks below have passed and the
-resolved SSO identity belongs to one of the service's owning groups (FR-040), and passed through the
-`roottrail_domain.ports` protocol `GradeRecorder` to `roottrail_knowledge.grading`, so grading logic
-is platform-agnostic. The **Acknowledge** button is normalised into
+Inbound grading callbacks (the grade dialog submission and the Useful/Not useful Confirm) are
+normalised by the platform adapter into a `roottrail_domain.model` `GradeSubmission(investigation_id,
+channel=MATTERMOST, verdict=None, actual_root_cause=None, actual_category=None, usefulness=None,
+postmortem_url=None, postmortem_text=None)` (frozen Pydantic value; raw human text) only after the
+user-bound, single-use callback checks below have passed and the resolved SSO identity belongs to
+one of the service's owning groups (FR-040). The adapter passes it, with the resolved `Caller` as
+the grader, through the `roottrail_domain.ports` protocol `GradeRecorder.record(submission, caller)`.
+The implementation, `roottrail_knowledge.grading.GradeService`, builds the `GradeCommand` from it
+(the channel's text limits included: 3,000 characters of postmortem text from Mattermost, 20,000
+from the web), redacts the text fields and stores the grade, so grading logic is platform-agnostic.
+The clicking Mattermost user id is not part of the submission; the adapter stores it separately as
+the investigation's resolver chat user (grade reminder DM, FR-029). The **Acknowledge** button is normalised into
 `AcknowledgeCommand(investigation_id, platform_user_id, at)` (`at`: timezone-aware `datetime`) and
 recorded by `roottrail_investigation.ack` with source `MATTERMOST_ACKNOWLEDGE`; grade and usefulness actions also
 count as a human acknowledgement (`ROOTTRAIL_ACTION`). Each alert keeps the earliest acknowledgement

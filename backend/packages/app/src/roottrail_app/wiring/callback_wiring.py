@@ -9,7 +9,12 @@ Builds `MattermostActionHandler` with:
 - `CallbackSigner` with the current and, during a rotation, the previous callback HMAC key;
 - `SqlNonceStore`, the SQL investigation repository, the service catalog, the API's
   `ServiceAccessPolicy`, the `AcknowledgementService`, `SessionIdentityResolver` and
-  `SqlDeliveredPosts` (openers must come from a post RootTrail delivered, security review L2).
+  `SqlDeliveredPosts` (openers must come from a post RootTrail delivered, security review L2);
+- with a `GradeRecorder` (the API's `GradeService`): the Useful/Not useful Confirm and the grade
+  dialog (T140), posting back to `/api/v1/integrations/mattermost/dialogs` (the first of
+  `roottrail.mattermost.dialog-callback-urls`, else derived from `actions-url`; the guard's dialog
+  allow-list is that configured list, else exactly the derived URL), and `SqlResolverChatUsers`
+  (the resolver's Mattermost id for the grade reminder DM, revision 0011).
 
 `roottrail-api` imports this module lazily, only when `roottrail.mattermost.base-url` is set, so
 an API without Mattermost settings loads no Mattermost client (plan P15, P18).
@@ -38,6 +43,8 @@ from roottrail_delivery.mattermost.callback_handler import (
     MattermostIdentityResolver,
 )
 from roottrail_delivery.mattermost.callback_signer import CallbackSigner
+from roottrail_delivery.mattermost.callback_support import SqlResolverChatUsers
+from roottrail_delivery.mattermost.grade_dialog_handler import DIALOGS_ENDPOINT
 from roottrail_delivery.mattermost.mattermost_client import read_bot_token
 from roottrail_delivery.mattermost.nonce_store import SqlNonceStore
 from roottrail_domain.clock import Clock, SystemClock
@@ -60,6 +67,7 @@ __all__ = [
     "SqlDeliveredPosts",
     "build_callback_runtime",
     "callbacks_configured",
+    "dialog_urls",
 ]
 
 _ACTOR: Final = "mattermost-callback"
@@ -176,6 +184,19 @@ class CallbackRuntime:
         await self.client.aclose()
 
 
+def dialog_urls(settings: Settings) -> tuple[str, tuple[str, ...]]:
+    """The grade dialog's callback URL and the guard's dialog allow-list."""
+    mm = settings.mattermost
+    if mm.dialog_callback_urls:
+        return mm.dialog_callback_urls[0], mm.dialog_callback_urls
+    actions = mm.actions_url or str(settings.ui.base_url).rstrip("/") + ACTIONS_ENDPOINT
+    if actions.endswith(ACTIONS_ENDPOINT):
+        derived = actions[: -len(ACTIONS_ENDPOINT)] + DIALOGS_ENDPOINT
+    else:
+        derived = str(settings.ui.base_url).rstrip("/") + DIALOGS_ENDPOINT
+    return derived, (derived,)
+
+
 def callbacks_configured(settings: Settings) -> bool:
     """Whether the API should answer Mattermost callbacks (`roottrail.mattermost.base-url` and
     `bot-user-id` set)."""
@@ -217,12 +238,13 @@ def build_callback_runtime(
             libpq_conninfo(settings.db.require_url()),
             poll_interval_s=settings.kill_switch.poll_interval.total_seconds(),
         )
+    dialogs_url, allowed_dialog_urls = dialog_urls(settings)
     guard = ChatWriteGuard(
         ChatWriteProfile.CALLBACK_ONLY,
         kill_switch,
         writer,
         actor=_ACTOR,
-        dialog_callback_urls=mm.dialog_callback_urls,
+        dialog_callback_urls=allowed_dialog_urls,
     )
     client = MattermostCallbackClient(
         mm.base_url, read_bot_token(mm.token_file), guard, transport=mattermost_transport
@@ -255,5 +277,8 @@ def build_callback_runtime(
         actions_url=mm.actions_url or str(settings.ui.base_url).rstrip("/") + ACTIONS_ENDPOINT,
         grades=grades,
         posts=SqlDeliveredPosts(engine),
+        resolver_chat_users=SqlResolverChatUsers(engine),
+        dialogs_url=dialogs_url,
+        investigation_url_template=settings.ui.investigation_url_template,
     )
     return CallbackRuntime(handler=handler, client=client, kill_switch_listener=listener)

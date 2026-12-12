@@ -14,6 +14,10 @@ $script:DemoRepo    = if ($env:ROOTTRAIL_DEMO_REPO) { $env:ROOTTRAIL_DEMO_REPO }
 $script:GitRemote   = 'file:///' + ($script:DemoRepo -replace '\\', '/')
 $script:OllamaUrl   = if ($env:ROOTTRAIL_OLLAMA_URL) { $env:ROOTTRAIL_OLLAMA_URL } else { 'http://127.0.0.1:11434/v1' }
 $script:OllamaModel = if ($env:ROOTTRAIL_OLLAMA_MODEL) { $env:ROOTTRAIL_OLLAMA_MODEL } else { 'qwen3:8b' }
+# Embedding model of the memory-embedding task (incident memory, FR-042): Ollama serves no
+# embeddings for qwen3:8b, so pull a 1024-dimension embedding model (e.g. `ollama pull bge-m3`) and
+# set ROOTTRAIL_OLLAMA_EMBEDDING_MODEL; without it graded memory entries stay without an embedding.
+$script:OllamaEmbeddingModel = if ($env:ROOTTRAIL_OLLAMA_EMBEDDING_MODEL) { $env:ROOTTRAIL_OLLAMA_EMBEDDING_MODEL } else { $script:OllamaModel }
 
 function Write-SecretFile([string]$Path, [string]$Value) {
     # Writes without a trailing newline; the content never reaches the console.
@@ -98,8 +102,8 @@ function Set-RootTrailEnvironment {
         }
     }
 
-    # One local OpenAI-compatible model (Ollama) for every role. The embedding route is required by
-    # the settings but unused by US1 (incident memory arrives with US6). Loopback is allowed for
+    # One local OpenAI-compatible model (Ollama) for every chat role; the embedding route uses
+    # $script:OllamaEmbeddingModel (graded incident-memory entries, US3/US6). Loopback is allowed for
     # model endpoints only because ROOTTRAIL_PROFILE=local.
     # reasoning=off sends reasoning_effort "none": qwen3.6 otherwise "thinks" for thousands of
     # tokens before the JSON reply (a planner call took 134 s / 5288 tokens and the next one timed
@@ -109,7 +113,7 @@ function Set-RootTrailEnvironment {
     $env:ROOTTRAIL__MODELS = ConvertTo-CompactJson @{
         profiles = @{
             local    = @{ 'base-url' = $script:OllamaUrl; model = $script:OllamaModel; 'max-tokens' = 4096; 'timeout-seconds' = 300; reasoning = 'off' }
-            embedder = @{ 'base-url' = $script:OllamaUrl; model = $script:OllamaModel; dimensions = 1024 }
+            embedder = @{ 'base-url' = $script:OllamaUrl; model = $script:OllamaEmbeddingModel; dimensions = 1024 }
         }
         routes = @{ planner = 'local'; analyst = 'local'; verifier = 'local'; summarizer = 'local'; embedding = 'embedder' }
     }
@@ -120,6 +124,13 @@ function Set-RootTrailEnvironment {
     $env:ROOTTRAIL__MATTERMOST__CALLBACK_HMAC_KEY_FILE = Join-Path $script:SecretsDir 'callback-hmac\key'
     # Mattermost runs in Docker: it reaches the API on the host through host.docker.internal.
     $env:ROOTTRAIL__MATTERMOST__ACTIONS_URL = 'http://host.docker.internal:8080/api/v1/integrations/mattermost/actions'
+    # The grade dialog posts back here (ChatWriteGuard allow-list of dialog callback URLs, T140).
+    $env:ROOTTRAIL__MATTERMOST__DIALOG_CALLBACK_URLS = '["http://host.docker.internal:8080/api/v1/integrations/mattermost/dialogs"]'
+    # Acknowledgement tracking (FR-036, R20): the worker polls the local Alertmanager's silences
+    # (unauthenticated, so no secret-dir); a silence matching an alert acknowledges it.
+    $env:ROOTTRAIL__ACK_TRACKING__SOURCES = ConvertTo-CompactJson @{
+        'local-alertmanager' = @{ 'base-url' = 'http://127.0.0.1:9093'; type = 'ALERTMANAGER' }
+    }
     # LOCAL ONLY: the local Mattermost has no SSO, so its users carry no OpenID auth_data; let the
     # callback identity mapping fall back to username/email (off by default, never in the pilot;
     # roottrail.mattermost.identity.allow-username-email-fallback, research R13).

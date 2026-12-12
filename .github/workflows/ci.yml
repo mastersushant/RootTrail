@@ -132,8 +132,10 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           version: ${{ env.UV_VERSION }}
-      # Render assertions (Phase 4 / US7): split Ingress (H1(e)), metrics port and NetworkPolicy
-      # (M1), inline secrets refused (L7), Phase 4 settings in roottrail-config
+      # Render assertions: split Ingress (H1(e)), metrics port and NetworkPolicy (M1), inline
+      # secrets refused (L7), the Phase 4 safety settings, and the Phase 6 ack-tracking sources
+      # (worker-only Secret mount, per-source egress, validation) and grade-reminder settings in
+      # roottrail-config
       - name: Chart render assertions
         run: uv run --no-project --with pyyaml python deploy/charts/roottrail/tests/assert_render.py
 

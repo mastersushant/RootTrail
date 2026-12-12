@@ -28,9 +28,11 @@ from roottrail_app.api import (
     audit,
     auth,
     delivery,
+    grading,
     intake,
     investigations,
     kill_switch,
+    kpis,
     mattermost,
     me,
     services,
@@ -68,7 +70,9 @@ from roottrail_app.security.sessions import (
 from roottrail_app.workercall.client import WorkerCallClient
 from roottrail_app.workercall.listener import NotificationListener
 from roottrail_app.workercall.tables import WORKER_CALL_DONE_CHANNEL
+from roottrail_domain.clock import SystemClock
 from roottrail_investigation.catalog import ServiceCatalogService
+from roottrail_knowledge.memory import MemoryEntryBuilder, MemoryWriter
 
 if TYPE_CHECKING:  # imported lazily at runtime: an API without Mattermost loads no client (P18)
     from roottrail_app.wiring.callback_wiring import CallbackRuntime
@@ -103,6 +107,10 @@ class ApiResources:
     """`GET /api/v1/alerts` (T107)."""
     investigation_endpoints: investigations.InvestigationEndpoints | None = None
     """`GET /api/v1/investigations*`: list, detail, trace and evidence (T125)."""
+    grading_endpoint: grading.GradingEndpoint | None = None
+    """`POST/GET /api/v1/investigations/{id}/grades` (T139)."""
+    kpi_endpoint: kpis.KpiEndpoint | None = None
+    """`GET /api/v1/kpis` (T144)."""
 
     async def aclose(self) -> None:
         if self.kill_switch_api is not None:
@@ -175,6 +183,21 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
         if redactor
         else None
     )
+    grading_endpoint = (
+        grading.build_grading(
+            engine,
+            redactor,
+            security.access_policy,
+            # T141: each verdict grade writes a PENDING memory entry, without an embedding.
+            memory=MemoryWriter(
+                engine,
+                MemoryEntryBuilder(redactor, settings.ui.investigation_url),
+                SystemClock(),
+            ),
+        )
+        if redactor
+        else None
+    )
     callbacks: CallbackRuntime | None = None
     mm = settings.mattermost
     if redactor is not None and catalog is not None and mm.base_url and mm.bot_user_id:
@@ -190,6 +213,8 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
             role_mapper=security.role_mapper,
             # The replica's shared kill-switch state (T105/T106), kept current by its listener.
             kill_switch=switches.guard if switches is not None else None,
+            # T140: Useful/Not useful and the grade dialog record through the same GradeService.
+            grades=grading_endpoint.service if grading_endpoint is not None else None,
         )
     return ApiResources(
         security=security,
@@ -217,6 +242,8 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
         kill_switch_api=switches,
         alert_query=alerts.AlertQuery(engine),
         investigation_endpoints=investigations.build_investigation_endpoints(engine),
+        grading_endpoint=grading_endpoint,
+        kpi_endpoint=kpis.build_kpi_endpoint(settings, engine),
     )
 
 
@@ -227,6 +254,9 @@ def _install_callback_state(app: FastAPI, resources: ApiResources) -> None:
         resources.callbacks.handler if resources.callbacks is not None else None
     )
     app.state.mattermost_callback_gate = resources.callback_gate
+    app.state.mattermost_dialogs = (
+        resources.callbacks.handler.dialogs if resources.callbacks is not None else None
+    )
 
 
 def _install_kill_switch_state(app: FastAPI, resources: ApiResources) -> None:
@@ -234,6 +264,8 @@ def _install_kill_switch_state(app: FastAPI, resources: ApiResources) -> None:
     app.state.kill_switch = resources.kill_switch_api
     app.state.alerts = resources.alert_query
     app.state.investigations = resources.investigation_endpoints
+    app.state.grading = resources.grading_endpoint
+    app.state.kpis = resources.kpi_endpoint
 
 
 def create_app(
@@ -330,6 +362,8 @@ def create_app(
     app.include_router(kill_switch.router)
     app.include_router(alerts.router)
     app.include_router(investigations.router)
+    app.include_router(grading.router)
+    app.include_router(kpis.router)
     if telemetry is not None:
         if metrics_listener is None:  # local runs: /metrics on the API port
             metrics_route(app, telemetry.registry)

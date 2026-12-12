@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from roottrail_app.api.acknowledge import build_acknowledge
 from roottrail_app.api.audit import AuditEventQuery
 from roottrail_app.api.delivery import build_redelivery
+from roottrail_app.api.grading import build_grading
 from roottrail_app.api.investigations import build_investigation_endpoints
 from roottrail_app.api_main import ApiResources, create_app
 from roottrail_app.config.security_settings import RoleGroupSettings, SecuritySettings
@@ -116,14 +117,15 @@ async def make_api(app_engine: AsyncEngine) -> AsyncIterator[ApiFactory]:
             budget=BudgetSettings(),
             connections=CONNECTIONS,
         )
+        access = GroupServiceAccessPolicy(
+            app_engine, platform_operator_group=SECURITY.platform_operator_group
+        )
         resources = ApiResources(
             security=SecurityServices(
                 session_store=store,
                 lifetimes=LIFETIMES,
                 role_mapper=RoleMapper.from_settings(SECURITY),
-                access_policy=GroupServiceAccessPolicy(
-                    app_engine, platform_operator_group=SECURITY.platform_operator_group
-                ),
+                access_policy=access,
                 service_keys=PostgresServiceKeyLookup(app_engine),
                 oidc=None,
                 cookies=PLAIN_COOKIES,
@@ -136,6 +138,7 @@ async def make_api(app_engine: AsyncEngine) -> AsyncIterator[ApiFactory]:
             acknowledgement=build_acknowledge(app_engine, catalog, clock),
             audit_events=AuditEventQuery(app_engine),
             investigation_endpoints=build_investigation_endpoints(app_engine),
+            grading_endpoint=build_grading(app_engine, redactor, access, clock=clock),
         )
         app = create_app(resources)
         client = httpx.AsyncClient(

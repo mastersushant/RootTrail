@@ -11,6 +11,7 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from roottrail_app.config.ack_settings import AckTrackingSettings, GradeReminderSettings
 from roottrail_app.config.alert_sources import AlertSources
 from roottrail_app.config.connector_settings import ConnectorsSettings
 from roottrail_app.config.db_settings import DbSettings
@@ -95,3 +96,6 @@ class Settings(BaseSettings):
     retention: RetentionSettings = RetentionSettings()
     content_audit: ContentAuditSettings = ContentAuditSettings()
     kpi: KpiSettings = KpiSettings()
+    # --- Acknowledgement tracking and grade reminders (T143, T145) ---
+    ack_tracking: AckTrackingSettings = AckTrackingSettings()
+    grade_reminders: GradeReminderSettings = GradeReminderSettings()

@@ -29,6 +29,7 @@ key named like a password, token or key, an `*.env` variable ending in `TOKEN`, 
 | `mattermost` (`roottrail-mattermost`) | `token` (bot token) | api, worker |
 | `oidcClient` (`roottrail-oidc`) | `client-secret` | api |
 | `vllm`, `connectors[]` | see `values.yaml` | worker |
+| `settings.ackTracking.sources.<name>.secretName` | `token`, or `username` + `password` (silences API) | worker |
 
 ## Pilot hardening (Phase 4, US7)
 
@@ -163,6 +164,65 @@ Button contexts are signed with `key`. To rotate without breaking buttons alread
   RootTrail's IdP. `allowUsernameEmailFallback` must stay `false` in pilot (the chart and the
   validator both refuse `true`).
 - `mattermost.callbackRateLimit` (5 requests/s, burst 20, per caller address and replica).
+- `mattermost.dialogCallbackUrls`: the grade dialog's callback URL as Mattermost reaches the API
+  (`https://<internal host>/api/v1/integrations/mattermost/dialogs`). Without it the **Correct** /
+  **Partially correct** / **Wrong** buttons cannot open the dialog (the `ChatWriteGuard` refuses a
+  dialog URL that is not on this list).
+
+## Grading, acknowledgements and reminders (Phase 6, US3)
+
+### Acknowledgement tracking (`settings.ackTracking.*`)
+
+`roottrail-worker` reads the silences of each configured Alertmanager or Grafana alert source and
+records a silence that covers an alert as that alert's acknowledgement (`ALERTMANAGER_SILENCE`,
+FR-036, research R20). The reads are `GET` only and audited as `EXTERNAL_CALL` `READ`. With no
+sources nothing is polled.
+
+| Value | Default | Meaning |
+|---|---|---|
+| `interval` | `30s` | Poll period (`ROOTTRAIL__ACK_TRACKING__INTERVAL`) |
+| `window` | `24h` | Only alerts received within this window are matched against silences |
+| `timeout` | `10s` | Timeout of one silences request |
+| `maxSilences` | `1000` | Most silences read per source and poll |
+| `sources.<name>.baseUrl` | (required) | Absolute `http(s)` URL with no credentials in it. Alertmanager: `GET <baseUrl>/api/v2/silences`; Grafana: `GET <baseUrl>/api/alertmanager/grafana/api/v2/silences` |
+| `sources.<name>.type` | `alertSources.<name>.type` | `ALERTMANAGER` or `GRAFANA`. Required when there is no `alertSources.<name>` |
+| `sources.<name>.secretName` | none | Existing Secret with key `token` (Bearer, for example a Grafana service-account token) or keys `username` + `password` (Basic). It is mounted only into `roottrail-worker`, at `/var/run/secrets/roottrail/alertsource-<name>`. Leave it out for an unauthenticated in-cluster Alertmanager |
+| `sources.<name>.egress` | none | Extra worker NetworkPolicy egress rule for this source, in the same shape as `networkPolicy.egress.*` (`to`, `ports`; `ports` defaults to `networkPolicy.egress.alertmanager.ports`). `0.0.0.0/0` and `::/0` are refused. `networkPolicy.egress.alertmanager` already covers every source it matches |
+
+`<name>` is a lower-case DNS label of at most 40 characters. Use the alert source's name, because
+alerts are matched to the silences of the source they came from. The render fails on a bad name, a
+bad URL, an unknown `type` or a missing `type`.
+
+```yaml
+settings:
+  ackTracking:
+    sources:
+      prod-alertmanager:          # same name as alertSources.prod-alertmanager
+        baseUrl: http://alertmanager.monitoring:9093
+        egress:
+          to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
+          ports: [{port: 9093, protocol: TCP}]
+      grafana:
+        baseUrl: https://grafana.internal
+        type: GRAFANA
+        secretName: roottrail-alertsource-grafana
+```
+
+### Grade reminders (`settings.gradeReminders.*`)
+
+Every `interval`, `roottrail-worker` reminds the resolver to grade an RCA that is still ungraded
+`delay` after its alerts resolved (FR-029). The reminder is a direct message to the Mattermost user
+who acknowledged or rated it, or else a reply in the RCA's thread. Each investigation is reminded
+once.
+
+| Value | Default | Meaning |
+|---|---|---|
+| `interval` | `1h` | Run period |
+| `delay` | `24h` | Time after the alerts resolved before the reminder is sent |
+| `lookback` | `7d` | Investigations that resolved longer ago than this are not reminded |
+| `batchLimit` | `100` | Most reminders per run (1-10000) |
+
+Durations take `s`, `m`, `h` or `d` suffixes, or ISO 8601.
 
 ## Checks
 

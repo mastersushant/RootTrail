@@ -14,7 +14,7 @@
 
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
@@ -32,6 +32,7 @@ from roottrail_app.security.group_service_access_policy import GroupServiceAcces
 from roottrail_app.security.role_mapper import RoleMapper
 from roottrail_app.security.service_keys import PostgresServiceKeyLookup
 from roottrail_app.security.sessions import PLAIN_COOKIES, Identity, SessionLifetimes
+from roottrail_app.testing.grading import park
 from roottrail_app.testing.postgres import DbRole, RoottrailPostgres
 from roottrail_app.testing.sessions import InMemorySessionStore
 from roottrail_domain.model import EvidenceStatus, SourceKind, TracePhase, TraceStepType
@@ -209,7 +210,7 @@ def _alert(conn: Any, investigation_id: uuid.UUID, service_id: uuid.UUID, at: da
 
 
 @pytest.fixture
-def seed(postgres: RoottrailPostgres) -> Seed:
+def seed(postgres: RoottrailPostgres) -> Iterator[Seed]:
     base = datetime(2098, 1, 1, tzinfo=UTC) + timedelta(days=uuid.uuid4().int % 10_000)
     s = Seed(base, uuid.uuid4(), "", uuid.uuid4(), "")
     s.key_a, s.key_b = f"inv-a-{s.service_a.hex[:8]}", f"inv-b-{s.service_b.hex[:8]}"
@@ -229,7 +230,9 @@ def seed(postgres: RoottrailPostgres) -> Seed:
         s.ids["other"] = _investigation(
             conn, s.service_b, base + 4 * m, "COMPLETED", outcome="INSUFFICIENT_EVIDENCE"
         )
-    return s
+    yield s
+    # The shared database: a RUNNING row without a lease would fill the global concurrency cap.
+    park(postgres, s.ids["running"])
 
 
 async def _write_trace(
@@ -562,3 +565,62 @@ async def test_chain_breaks_after_retention_drop(
     tail = (await client.http.get(url, params={"afterSeq": 3})).json()
     assert [s["seq"] for s in tail["steps"]] == [4]
     assert tail["chainVerified"] is True, "steps 3-4 are intact among themselves"
+
+
+def _grade(conn: Any, investigation_id: uuid.UUID, at: datetime, verdict: str | None) -> None:
+    conn.execute(
+        "INSERT INTO roottrail.grade (id, investigation_id, verdict, actual_root_cause, "
+        "usefulness, grader, channel, created_at) VALUES (%s, %s, %s, %s, %s, 'alice', 'WEB', %s)",
+        (
+            uuid.uuid4(),
+            investigation_id,
+            verdict,
+            None if verdict in {None, "CORRECT"} else "the real cause",
+            "USEFUL" if verdict is None else None,
+            at,
+        ),
+    )
+
+
+async def test_list_and_detail_show_the_latest_verdict(
+    client: Client, seed: Seed, postgres: RoottrailPostgres
+) -> None:
+    """T139: `grade` is the latest verdict (usefulness-only rows skipped), `UNGRADED` without
+    one; the filter matches it; a tombstone shows no grade even with left-over grade rows."""
+    ids = seed.ids
+    m = timedelta(minutes=1)
+    with postgres.connect(DbRole.APP) as conn:
+        _grade(conn, ids["completed"], seed.base + 10 * m, "CORRECT")
+        _grade(conn, ids["completed"], seed.base + 11 * m, "WRONG")
+        _grade(conn, ids["completed"], seed.base + 12 * m, None)  # usefulness-only
+        _grade(conn, ids["other"], seed.base + 10 * m, "PARTIALLY_CORRECT")
+        _grade(conn, ids["purged"], seed.base + 10 * m, "WRONG")
+    await client.login("security")
+
+    def get(**params: Any) -> Any:
+        return client.http.get("/api/v1/investigations", params={**seed.window, **params})
+
+    items = {i["id"]: i for i in (await get()).json()["items"]}
+    assert items[str(ids["completed"])]["grade"] == "WRONG"
+    assert items[str(ids["other"])]["grade"] == "PARTIALLY_CORRECT"
+    assert items[str(ids["running"])]["grade"] == "UNGRADED"
+    assert "grade" not in items[str(ids["purged"])]
+    assert _ids(await get(grade="WRONG")) == [str(ids["completed"])]
+    assert _ids(await get(grade="CORRECT")) == []
+    assert _ids(await get(grade=["PARTIALLY_CORRECT", "UNGRADED"])) == [
+        str(ids["other"]),
+        str(ids["capped"]),
+        str(ids["running"]),
+    ]
+    detail = (await client.http.get(f"/api/v1/investigations/{ids['completed']}")).json()
+    assert detail["grade"] == "WRONG"
+    assert detail["gradable"] is False  # AUDITOR never grades
+    tombstone = (await client.http.get(f"/api/v1/investigations/{ids['purged']}")).json()
+    assert "grade" not in tombstone
+    assert tombstone["gradable"] is False
+
+    await client.login("team-a")
+    detail = (await client.http.get(f"/api/v1/investigations/{ids['completed']}")).json()
+    assert detail["gradable"] is True
+    running = (await client.http.get(f"/api/v1/investigations/{ids['running']}")).json()
+    assert running["gradable"] is False

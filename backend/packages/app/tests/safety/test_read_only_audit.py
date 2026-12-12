@@ -21,7 +21,7 @@ import json
 import socket
 import uuid
 from collections.abc import AsyncIterator, Mapping
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
@@ -35,6 +35,7 @@ from pytest_httpserver import HTTPServer
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from roottrail_app.api.intake import IntakeEndpoints
+from roottrail_app.api.kpis import KpiEndpoint
 from roottrail_app.api.services import ServiceWriteBody
 from roottrail_app.api_main import ApiResources, create_app
 from roottrail_app.config import Settings
@@ -82,6 +83,7 @@ from roottrail_investigation.intake import (
     SourcePolicy,
     sql_intake_unit_of_work,
 )
+from roottrail_knowledge.kpi import KpiQueries
 from roottrail_llm.profiles import ModelProfilesSettings
 from roottrail_safety.killswitch import KillSwitchGuard, KillSwitchState
 from roottrail_safety.policy import ChatTarget, ChatWriteGuard, ChatWriteProfile
@@ -384,6 +386,7 @@ async def app(app_engine: AsyncEngine, settings: Settings) -> FastAPI:
                 intake=AlertIntakeService(sql_intake_unit_of_work(sessions), clock),
                 policies={name: SourcePolicy(100) for name in settings.alert_sources},
             ),
+            kpi_endpoint=KpiEndpoint(KpiQueries(app_engine)),
         )
     )
 
@@ -616,7 +619,9 @@ async def test_an_injected_unapproved_write_counts_in_unapproved_actions(
         Identity(subject="auditor", display_name="Auditor", groups=("security",)), None
     )
     api.cookies.set(PLAIN_COOKIES.session, created.session_id)
-    today = date.today()  # noqa: DTZ011 - the KPI period is in calendar days
+    # The KPI period is whole UTC days; the local date is a day behind them west of UTC
+    # in the evening, which would put the event just written outside the period.
+    today = datetime.now(UTC).date()
     response = await api.get(
         "/api/v1/kpis",
         params={"from": (today - timedelta(days=1)).isoformat(), "to": today.isoformat()},

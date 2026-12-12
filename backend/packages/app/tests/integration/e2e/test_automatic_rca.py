@@ -420,6 +420,24 @@ def settings(
     )
 
 
+PARK: Final = (
+    "UPDATE roottrail.investigation SET status = 'FAILED', outcome = 'FAILED', "
+    "lease_owner = NULL, lease_expires_at = NULL "
+    "WHERE status IN ('QUEUED', 'RUNNING', 'REPORTING')"
+)
+
+
+@pytest.fixture
+def quiet(postgres: RoottrailPostgres) -> None:
+    """The session database is shared: park other tests' active work and release every switch.
+
+    Seeded `RUNNING` rows without a lease never expire and count against the global concurrency
+    cap, so with enough of them left over the worker would never claim this test's investigation.
+    """
+    rows(postgres, PARK)
+    rows(postgres, "UPDATE roottrail.kill_switch SET active = false")
+
+
 @pytest.fixture
 async def api(app_engine: AsyncEngine, settings: Settings) -> AsyncIterator[httpx.AsyncClient]:
     redactor = PipelineRedactor(
@@ -460,7 +478,7 @@ async def api(app_engine: AsyncEngine, settings: Settings) -> AsyncIterator[http
 def rows(postgres: RoottrailPostgres, sql: str, *params: object) -> list[dict[str, Any]]:
     with postgres.connect() as conn, conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
         cur.execute(sql, params)  # pyright: ignore[reportArgumentType]
-        return list(cur.fetchall())
+        return list(cur.fetchall()) if cur.description else []
 
 
 async def wait_for(condition: Any, timeout_s: float = 90.0) -> None:
@@ -480,7 +498,9 @@ async def test_webhook_to_one_cited_shadow_post(
     postgres: RoottrailPostgres,
     httpserver: HTTPServer,
     caplog: pytest.LogCaptureFixture,
+    quiet: None,
 ) -> None:
+    del quiet
     caplog.set_level(logging.DEBUG)
     now = datetime.now(UTC)
     model = FakeModel()
@@ -530,8 +550,8 @@ async def test_webhook_to_one_cited_shadow_post(
         await asyncio.wait_for(worker, timeout=30)
 
     # Exactly one post to this service's shadow channel, tagged [SHADOW], with the cited
-    # hypothesis. (The session database is shared: the worker may also pick up work other tests
-    # left queued, which posts to their own channels.)
+    # hypothesis. (The session database is shared: other tests' queued work is parked by `quiet`,
+    # but scheduled tasks such as grade reminders may still post to their own channels.)
     posts = [
         r
         for r, _ in httpserver.log

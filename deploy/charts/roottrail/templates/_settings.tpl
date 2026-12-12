@@ -3,17 +3,20 @@ Helpers for the settings rendered into roottrail-config (configmap.yaml) and the
 */}}
 
 {{/*
-A duration as ISO 8601: `6s` -> PT6S, `10m` -> PT10M; an ISO 8601 value passes unchanged.
+A duration as ISO 8601: `6s` -> PT6S, `10m` -> PT10M, `7d` -> P7D; an ISO 8601 value passes
+unchanged.
 include "roottrail.isoDuration" .Values.settings.killSwitch.maxStaleness
 */}}
 {{- define "roottrail.isoDuration" -}}
 {{- $v := toString . -}}
 {{- if regexMatch "^[0-9]+(\\.[0-9]+)?[smhSMH]$" $v -}}
 {{- printf "PT%s" (upper $v) -}}
+{{- else if regexMatch "^[0-9]+[dD]$" $v -}}
+{{- printf "P%s" (upper $v) -}}
 {{- else if regexMatch "^P" $v -}}
 {{- $v -}}
 {{- else -}}
-{{- fail (printf "settings: %q is not a duration (use e.g. 6s, 10m, 1h or ISO 8601)" $v) -}}
+{{- fail (printf "settings: %q is not a duration (use e.g. 6s, 10m, 1h, 7d or ISO 8601)" $v) -}}
 {{- end -}}
 {{- end -}}
 
@@ -85,4 +88,40 @@ include "roottrail.refuseInlineSecrets" .
 {{- include "roottrail.refuseInlineSecretsIn" (dict "path" (printf "%s[%d]" $ctx.path $i) "value" $v "root" $ctx.root) -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+roottrail.ack-tracking.sources (T143, research R20) as one JSON value for
+ROOTTRAIL__ACK_TRACKING__SOURCES: `{<name>: {base-url, type?, secret-dir?}}`. `secret-dir` is set
+only when the source has a `secretName`: the worker mounts that Secret at
+/var/run/secrets/roottrail/alertsource-<name> (worker-deployment.yaml). Names are DNS labels of
+at most 40 characters (the volume is `secret-alertsource-<name>`); `type` is required unless
+alertSources.<name> exists (its type is then used).
+include "roottrail.ackTrackingSources" .
+*/}}
+{{- define "roottrail.ackTrackingSources" -}}
+{{- $out := dict -}}
+{{- range $name, $src := (.Values.settings.ackTracking.sources | default dict) -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$" $name) -}}
+{{- fail (printf "settings.ackTracking.sources.%s: the name must be a lower-case DNS label of at most 40 characters" $name) -}}
+{{- end -}}
+{{- $url := toString ($src.baseUrl | default "") | trimSuffix "/" -}}
+{{- if not (regexMatch "^https?://[^/@\\s]+(/.*)?$" $url) -}}
+{{- fail (printf "settings.ackTracking.sources.%s.baseUrl: %q must be an absolute http(s) URL without credentials" $name $url) -}}
+{{- end -}}
+{{- $entry := dict "base-url" $url -}}
+{{- if $src.type -}}
+{{- if not (has (upper $src.type) (list "ALERTMANAGER" "GRAFANA")) -}}
+{{- fail (printf "settings.ackTracking.sources.%s.type: %q must be ALERTMANAGER or GRAFANA" $name $src.type) -}}
+{{- end -}}
+{{- $_ := set $entry "type" (upper $src.type) -}}
+{{- else if not (hasKey ($.Values.alertSources | default dict) $name) -}}
+{{- fail (printf "settings.ackTracking.sources.%s.type is required (no alertSources.%s to take it from)" $name $name) -}}
+{{- end -}}
+{{- if $src.secretName -}}
+{{- $_ := set $entry "secret-dir" (printf "/var/run/secrets/roottrail/alertsource-%s" $name) -}}
+{{- end -}}
+{{- $_ := set $out $name $entry -}}
+{{- end -}}
+{{- toJson $out -}}
 {{- end -}}

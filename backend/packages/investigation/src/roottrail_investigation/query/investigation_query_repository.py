@@ -9,8 +9,9 @@ contracts/openapi.yaml (`InvestigationSummary`, `InvestigationDetail` without `a
   (`startedAt`, `id`) with an opaque cursor (index `investigation_listed_idx`, revision 0008).
   Filters: service keys, statuses, outcomes, grades, `from` (inclusive) / `to` (exclusive) on
   `startedAt`. Callers see only the services of their `ServiceScope` (`ServiceAccessPolicy` port).
-  Grades arrive with grading (T139): until then every investigation that is not purged is
-  `UNGRADED`, so the `grade` filter `UNGRADED` keeps those and any other grade matches nothing.
+  `grade` is the verdict of the latest grade row that has one (FR-030; usefulness-only rows are
+  skipped), `UNGRADED` without one; the `grade` filter matches it. A purged investigation shows no
+  grade and matches no grade filter.
 - **Tombstones** (data-model `Investigation.purged_at`): a purged investigation keeps only ids,
   service, timestamps, outcome and the KPI fields (acknowledgement, time to RCA). Its views carry no
   alert, hypothesis, RCA, delivery, budget or limitation content even if such rows still exist, and
@@ -54,7 +55,8 @@ _SELECT: Final = f"""
 SELECT i.id, i.service_id, s.key AS service, s.posting_mode, i.status, i.not_investigated_reason,
        i.outcome, i.verification_status, {_LISTED_AT} AS listed_at, i.first_alert_at,
        i.completed_at, i.purged_at, i.acknowledged_at, i.ack_source, i.budget_snapshot, i.usage,
-       i.exhausted_limit, i.limitations, i.auto_resolved, i.otel_trace_id,
+       i.exhausted_limit, i.limitations, i.auto_resolved, i.otel_trace_id, s.owning_groups,
+       gr.verdict AS grade_verdict,
        pa.name AS primary_alert, pa.severity, pa.alert_count,
        h.claim AS top_claim, h.score_adjusted, h.confidence_band,
        d.status AS delivery_status, d.posting_mode_at_delivery, dd.first_delivered_at,
@@ -89,6 +91,11 @@ SELECT i.id, i.service_id, s.key AS service, s.posting_mode, i.status, i.not_inv
       SELECT min(dl.delivered_at) AS first_delivered_at FROM roottrail.delivery_attempt dl
        WHERE dl.investigation_id = i.id AND dl.status = 'DELIVERED'
   ) dd ON true
+  LEFT JOIN LATERAL (
+      SELECT g.verdict FROM roottrail.grade g
+       WHERE g.investigation_id = i.id AND g.verdict IS NOT NULL
+       ORDER BY g.created_at DESC, g.id DESC LIMIT 1
+  ) gr ON true
 """  # noqa: S608 - constant SQL
 
 _LOCATE: Final = text("SELECT service_id, purged_at FROM roottrail.investigation WHERE id = :id")
@@ -148,6 +155,9 @@ class InvestigationView:
     service_id: UUID
     purged: bool
     body: dict[str, Any] = field(default_factory=dict[str, Any])
+    status: str = ""
+    owning_groups: frozenset[str] = frozenset()
+    """The service's owning groups, for the caller's `gradable` flag (not part of `body`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,7 +243,13 @@ class InvestigationQueryRepository:
                     (await conn.execute(_DELIVERIES, {"id": investigation_id})).mappings().all()
                 )
                 body.update(_detail(row, rca, deliveries))
-        return InvestigationView(row["service_id"], purged, body)
+        return InvestigationView(
+            row["service_id"],
+            purged,
+            body,
+            status=str(row["status"]),
+            owning_groups=frozenset(row["owning_groups"] or ()),
+        )
 
     async def trace_page(self, investigation_id: UUID, *, after_seq: int, limit: int) -> TracePage:
         async with self._sessions() as session:
@@ -283,8 +299,14 @@ def _where(scope: ServiceScope, filters: InvestigationFilters) -> tuple[list[str
         where.append("i.outcome = ANY(:outcomes)")
         params["outcomes"] = list(filters.outcomes)
     if filters.grades:
-        # No grades before T139: every investigation that is not purged is UNGRADED.
-        where.append("i.purged_at IS NULL" if UNGRADED in filters.grades else "false")
+        verdicts = [g for g in filters.grades if g != UNGRADED]
+        matches: list[str] = []
+        if verdicts:
+            matches.append("gr.verdict = ANY(:grade_verdicts)")
+            params["grade_verdicts"] = verdicts
+        if UNGRADED in filters.grades:
+            matches.append("gr.verdict IS NULL")
+        where.append(f"(i.purged_at IS NULL AND ({' OR '.join(matches)}))")
     if filters.started_from is not None:
         where.append(f"{_LISTED_AT} >= :started_from")
         params["started_from"] = filters.started_from
@@ -335,7 +357,7 @@ def _summary(row: Mapping[Any, Any]) -> dict[str, Any]:
             "topHypothesis": row["top_claim"],
             "confidence": _float(row["score_adjusted"]),
             "confidenceBand": row["confidence_band"],
-            "grade": UNGRADED,
+            "grade": row["grade_verdict"] or UNGRADED,
             "deliveryStatus": row["delivery_status"] or "NOT_STARTED",
             "queuePosition": (
                 int(row["queue_position"]) if row["queue_position"] is not None else None

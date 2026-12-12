@@ -18,15 +18,24 @@ rejected before any lookup; opener presses are rate-limited per investigation an
 `CALLBACK_REJECTED` floods are de-duplicated per caller network and capped per minute; the
 callback endpoint rate-limits each caller address (429); the Mattermost user is matched by
 `auth_data` only when signed in through the configured `auth_service`.
+
+T140/T140a: a grade button opens the grade dialog (`POST /api/v4/actions/dialogs/open` with the
+callback's `trigger_id`, a signed user-bound `state` with a nonce); its submission to
+`POST /api/v1/integrations/mattermost/dialogs` records a redacted `MATTERMOST` grade with a
+`ROOTTRAIL_ACTION` acknowledgement; forged, replayed and expired states and another user are
+rejected like the buttons; field errors (postmortem text over 3,000 characters) come back in the
+dialog response and record nothing. Useful/Not useful through Confirm records a usefulness-only
+grade row. An accepted click of the resolver stores their Mattermost id (revision 0011).
 """
 
 import json
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 import httpx
 import psycopg.rows
@@ -37,6 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from werkzeug import Request as WerkzeugRequest
 from werkzeug import Response as WerkzeugResponse
 
+from roottrail_app.api.grading import build_grading
 from roottrail_app.api.mattermost import CallbackGate
 from roottrail_app.api_main import ApiResources, create_app
 from roottrail_app.config import Settings
@@ -55,10 +65,19 @@ from roottrail_app.security.sessions import (
     PostgresSessionStore,
     SessionLifetimes,
 )
+from roottrail_app.testing.grading import CANARY, EMAIL
 from roottrail_app.testing.postgres import DbRole, RoottrailPostgres
 from roottrail_app.wiring.callback_wiring import CallbackRuntime, build_callback_runtime
-from roottrail_delivery.mattermost.callback_handler import MSG_OPENER, MSG_SLOW_DOWN
-from roottrail_delivery.mattermost.callback_signer import CallbackSigner, new_nonce
+from roottrail_delivery.mattermost.callback_handler import (
+    MSG_GRADE_OPENER,
+    MSG_OPENER,
+    MSG_SLOW_DOWN,
+)
+from roottrail_delivery.mattermost.callback_signer import (
+    CallbackSigner,
+    dialog_state,
+    new_nonce,
+)
 from roottrail_delivery.spi import InteractiveAction, Permanent
 from roottrail_domain.clock import SystemClock
 from roottrail_investigation.catalog import ServiceCatalogService
@@ -73,6 +92,7 @@ pytestmark = pytest.mark.integration
 CALLBACK_KEY: Final = b"c" * 32
 BOT_USER: Final = "botuser0000000000000000000"
 ACTIONS: Final = "/api/v1/integrations/mattermost/actions"
+DIALOGS: Final = "/api/v1/integrations/mattermost/dialogs"
 POST_ID: Final = "post0000000000000000000000"
 """The id of the RCA post the opener buttons are on (seeded as a delivered attempt)."""
 TEAM: Final = "team-a"
@@ -157,6 +177,7 @@ def new_user() -> tuple[str, str]:
 class MattermostStub:
     server: HTTPServer
     ephemeral: list[dict[str, Any]]
+    dialogs: list[dict[str, Any]]
 
     def serve_user(
         self, user_id: str, username: str, *, status: int = 200, auth_service: str = "openid"
@@ -184,14 +205,21 @@ class MattermostStub:
 
 @pytest.fixture
 def mattermost(httpserver: HTTPServer) -> MattermostStub:
-    stub = MattermostStub(httpserver, [])
+    stub = MattermostStub(httpserver, [], [])
 
     def ephemeral(request: WerkzeugRequest) -> WerkzeugResponse:
         stub.ephemeral.append(json.loads(request.get_data()))
         return WerkzeugResponse(json.dumps({"id": "post"}), content_type="application/json")
 
+    def dialog(request: WerkzeugRequest) -> WerkzeugResponse:
+        stub.dialogs.append(json.loads(request.get_data()))
+        return WerkzeugResponse("{}", content_type="application/json")
+
     httpserver.expect_request("/api/v4/posts/ephemeral", method="POST").respond_with_handler(
         ephemeral
+    )
+    httpserver.expect_request("/api/v4/actions/dialogs/open", method="POST").respond_with_handler(
+        dialog
     )
     return stub
 
@@ -231,6 +259,21 @@ class CallbackApi:
         headers = {"X-Forwarded-For": forwarded_for} if forwarded_for else None
         return await self.client.post(ACTIONS, json=body, headers=headers)
 
+    async def submit(
+        self, user_id: str, channel: str, state: str, submission: dict[str, Any]
+    ) -> httpx.Response:
+        body = {
+            "type": "dialog_submission",
+            "callback_id": "roottrail-grade",
+            "state": state,
+            "user_id": user_id,
+            "channel_id": channel,
+            "team_id": "team",
+            "submission": submission,
+            "cancelled": False,
+        }
+        return await self.client.post(DIALOGS, json=body)
+
 
 @pytest.fixture
 def settings(
@@ -258,11 +301,35 @@ def settings(
     )
 
 
+class ApiFactory(Protocol):
+    def __call__(self, *, with_grades: bool) -> AbstractAsyncContextManager["CallbackApi"]: ...
+
+
 @pytest.fixture
-async def api(
+async def api(api_factory: ApiFactory) -> AsyncIterator[CallbackApi]:
+    """The callback API with grading wired (Useful/Not useful and the grade dialog, T140)."""
+    async with api_factory(with_grades=True) as api:
+        yield api
+
+
+@pytest.fixture
+def api_factory(
     app_engine: AsyncEngine, settings: Settings, mattermost: MattermostStub
-) -> AsyncIterator[CallbackApi]:
+) -> ApiFactory:
     del mattermost  # the stub must be registered before the first press
+
+    @asynccontextmanager
+    async def make(*, with_grades: bool) -> AsyncIterator[CallbackApi]:
+        async with _callback_api(app_engine, settings, with_grades=with_grades) as api:
+            yield api
+
+    return make
+
+
+@asynccontextmanager
+async def _callback_api(
+    app_engine: AsyncEngine, settings: Settings, *, with_grades: bool
+) -> AsyncIterator[CallbackApi]:
     redactor = PipelineRedactor(
         HmacPseudonymiser(settings.redaction.load_hmac_key().get_secret_value())
     )
@@ -284,6 +351,7 @@ async def api(
         role_mapper=role_mapper,
         clock=clock,
         kill_switch=KillSwitchGuard(kill_state),
+        grades=build_grading(app_engine, redactor, policy).service if with_grades else None,
     )
     session_store = PostgresSessionStore(app_engine, LIFETIMES)
     resources = ApiResources(
@@ -345,7 +413,8 @@ def human_action(postgres: RoottrailPostgres, investigation_id: uuid.UUID) -> di
     return rows(
         postgres,
         "SELECT human_action_at, human_action_source, human_action_by, resolver, "
-        "acknowledged_at, ack_source, acknowledged_by FROM roottrail.investigation WHERE id = %s",
+        "resolver_chat_user_id, acknowledged_at, ack_source, acknowledged_by "
+        "FROM roottrail.investigation WHERE id = %s",
         investigation_id,
     )[0]
 
@@ -400,6 +469,7 @@ async def test_acknowledge_is_confirmed_by_the_api_alone_and_a_replay_is_409(
     assert recorded["human_action_source"] == "MATTERMOST_ACKNOWLEDGE"
     assert recorded["human_action_by"] == username
     assert recorded["resolver"] == username
+    assert recorded["resolver_chat_user_id"] == user_id  # grade reminder DM (revision 0011)
     assert recorded["ack_source"] == "MATTERMOST_ACKNOWLEDGE"
     alert = rows(
         postgres,
@@ -612,14 +682,15 @@ async def test_callback_client_refuses_any_other_mattermost_endpoint(
 
 
 @pytest.mark.parametrize("action", ["GRADE_CORRECT", "USEFUL"])
-async def test_buttons_without_a_mattermost_flow_yet_point_to_the_web_ui(
-    api: CallbackApi, mattermost: MattermostStub, postgres: RoottrailPostgres, action: str
+async def test_without_grading_wired_grade_buttons_point_to_the_web_ui(
+    api_factory: ApiFactory, mattermost: MattermostStub, postgres: RoottrailPostgres, action: str
 ) -> None:
-    """Grade dialogs and usefulness ratings arrive with T140; until then nothing is issued."""
+    """An API without a `GradeRecorder` issues no dialog and no usefulness Confirm."""
     seeded = seed_investigation(postgres)
     user_id, _ = new_user()
 
-    response = await api.press(user_id, seeded.channel, opener(seeded.investigation_id, action))
+    async with api_factory(with_grades=False) as api:
+        response = await api.press(user_id, seeded.channel, opener(seeded.investigation_id, action))
 
     assert response.status_code == 200
     assert "web UI" in response.json()["ephemeral_text"]
@@ -735,3 +806,301 @@ async def test_unauthenticated_flood_is_bounded_in_the_audit_log(
     assert statuses[:20] == [401] * 20  # the default burst of 20 per address
     assert set(statuses[20:]) == {429}
     assert count() - before == 1  # de-duplicated per caller network and reason
+
+
+# --- T140/T140a: grade dialog and usefulness ---------------------------------------------------
+
+
+def grades_of(postgres: RoottrailPostgres, investigation_id: uuid.UUID) -> list[dict[str, Any]]:
+    return rows(
+        postgres,
+        "SELECT verdict, actual_root_cause, actual_category, usefulness, grader, channel, "
+        "postmortem_url, postmortem_text FROM roottrail.grade WHERE investigation_id = %s "
+        "ORDER BY created_at",
+        investigation_id,
+    )
+
+
+async def open_dialog(
+    api: CallbackApi,
+    mattermost: MattermostStub,
+    seeded: Seeded,
+    user_id: str,
+    action: str = "GRADE_WRONG",
+) -> dict[str, Any]:
+    response = await api.press(user_id, seeded.channel, opener(seeded.investigation_id, action))
+    assert response.status_code == 200, response.text
+    assert response.json()["ephemeral_text"] == MSG_GRADE_OPENER
+    assert mattermost.dialogs, "the grade dialog was opened"
+    return mattermost.dialogs[-1]
+
+
+async def test_grade_button_opens_the_dialog_and_its_submission_records_a_redacted_grade(
+    api: CallbackApi, mattermost: MattermostStub, postgres: RoottrailPostgres
+) -> None:
+    seeded = seed_investigation(postgres)
+    user_id, username = new_user()
+    await api.sign_in(username, TEAM)
+    mattermost.serve_user(user_id, username)
+
+    opened = await open_dialog(api, mattermost, seeded, user_id)
+
+    assert opened["trigger_id"] == "trigger"
+    assert opened["url"] == "http://roottrail.test" + DIALOGS
+    dialog = opened["dialog"]
+    elements = {e["name"]: e for e in dialog["elements"]}
+    assert elements["verdict"]["default"] == "WRONG"
+    assert elements["postmortem_url"]["subtype"] == "url"
+    assert elements["postmortem_text"]["max_length"] == 3_000
+    issued = nonces(postgres, seeded.investigation_id)
+    assert [(n["action"], n["mattermost_user_id"], n["used_at"]) for n in issued] == [
+        ("DIALOG", user_id, None)
+    ]
+    state: str = dialog["state"]
+    assert issued[0]["nonce"] in state
+
+    cause = f"Rotated key {CANARY} broke auth; ask {EMAIL}"
+    submitted = await api.submit(
+        user_id,
+        seeded.channel,
+        state,
+        {
+            "verdict": "WRONG",
+            "actual_root_cause": cause,
+            "actual_category": "CONFIG",
+            "usefulness": "NOT_USEFUL",
+            "postmortem_url": f"https://wiki.example/pm?by={EMAIL}",
+            "postmortem_text": f"Postmortem: {CANARY}",
+        },
+    )
+
+    assert submitted.status_code == 200, submitted.text
+    assert submitted.content in (b"", b"{}")
+    [stored] = grades_of(postgres, seeded.investigation_id)
+    assert stored["verdict"] == "WRONG"
+    assert stored["actual_category"] == "CONFIG"
+    assert stored["usefulness"] == "NOT_USEFUL"
+    assert stored["grader"] == username
+    assert stored["channel"] == "MATTERMOST"
+    for value in (stored["actual_root_cause"], stored["postmortem_url"], stored["postmortem_text"]):
+        assert value
+        assert CANARY not in value
+        assert EMAIL not in value
+    recorded = human_action(postgres, seeded.investigation_id)
+    assert recorded["human_action_source"] == "ROOTTRAIL_ACTION"
+    assert recorded["resolver"] == username
+    assert recorded["resolver_chat_user_id"] == user_id
+    assert nonces(postgres, seeded.investigation_id)[0]["used_by"] == user_id
+    # The dialog text never reaches the audit log.
+    audit = rows(
+        postgres,
+        "SELECT before, after FROM roottrail.audit_event WHERE investigation_id = %s",
+        seeded.investigation_id,
+    )
+    assert CANARY not in json.dumps(audit, default=str)
+    external = rows(
+        postgres,
+        "SELECT after->>'operation' AS operation, approved FROM roottrail.audit_event "
+        "WHERE action = 'EXTERNAL_CALL' AND investigation_id = %s",
+        seeded.investigation_id,
+    )
+    assert {"operation": "POST /api/v4/actions/dialogs/open", "approved": True} in external
+
+    replay = await api.submit(user_id, seeded.channel, state, {"verdict": "CORRECT"})
+
+    assert replay.status_code == 409
+    assert rejections(postgres, user_id) == ["NONCE_REUSED"]
+    assert len(grades_of(postgres, seeded.investigation_id)) == 1
+
+
+async def test_dialog_submission_from_another_user_is_401(
+    api: CallbackApi, mattermost: MattermostStub, postgres: RoottrailPostgres
+) -> None:
+    seeded = seed_investigation(postgres)
+    user_id, username = new_user()
+    other_id, other_name = new_user()
+    await api.sign_in(username, TEAM)
+    await api.sign_in(other_name, TEAM)
+    mattermost.serve_user(user_id, username)
+    mattermost.serve_user(other_id, other_name)
+    state = (await open_dialog(api, mattermost, seeded, user_id))["dialog"]["state"]
+
+    stolen = await api.submit(other_id, seeded.channel, state, {"verdict": "CORRECT"})
+
+    assert stolen.status_code == 401
+    assert rejections(postgres, other_id) == ["USER_MISMATCH"]
+    assert grades_of(postgres, seeded.investigation_id) == []
+    assert nonces(postgres, seeded.investigation_id)[0]["used_at"] is None
+
+
+async def test_forged_dialog_state_is_401(
+    api: CallbackApi, mattermost: MattermostStub, postgres: RoottrailPostgres
+) -> None:
+    seeded = seed_investigation(postgres)
+    user_id, username = new_user()
+    await api.sign_in(username, TEAM)
+    mattermost.serve_user(user_id, username)
+    forged = dialog_state(
+        CallbackSigner(b"f" * 32).issue(
+            seeded.investigation_id, "DIALOG", user_id, new_nonce(), datetime.now(UTC)
+        )
+    )
+
+    for state in (forged, "not-a-state"):
+        response = await api.submit(user_id, seeded.channel, state, {"verdict": "CORRECT"})
+        assert response.status_code == 401
+
+    assert rejections(postgres, user_id) == ["SIGNATURE_INVALID"]
+    assert grades_of(postgres, seeded.investigation_id) == []
+    assert mattermost.requests_to(f"/api/v4/users/{user_id}") == 0
+
+
+async def test_a_confirm_context_cannot_be_submitted_as_a_dialog(
+    api: CallbackApi, mattermost: MattermostStub, postgres: RoottrailPostgres
+) -> None:
+    seeded = seed_investigation(postgres)
+    user_id, username = new_user()
+    await api.sign_in(username, TEAM)
+    mattermost.serve_user(user_id, username)
+    await api.press(user_id, seeded.channel, opener(seeded.investigation_id, "USEFUL"))
+    confirm = confirm_context(mattermost)
+    as_state = "|".join(
+        str(confirm[k])
+        for k in ("investigationId", "action", "mattermostUserId", "nonce", "exp", "sig")
+    )
+
+    response = await api.submit(user_id, seeded.channel, as_state, {"verdict": "CORRECT"})
+
+    assert response.status_code == 401
+    assert grades_of(postgres, seeded.investigation_id) == []
+
+
+async def test_expired_dialog_state_is_401(
+    api: CallbackApi, mattermost: MattermostStub, postgres: RoottrailPostgres
+) -> None:
+    del mattermost
+    seeded = seed_investigation(postgres)
+    user_id, _ = new_user()
+    nonce = new_nonce()
+    issued_at = datetime.now(UTC) - timedelta(minutes=11)
+    expired = CallbackSigner(CALLBACK_KEY).issue(
+        seeded.investigation_id, "DIALOG", user_id, nonce, issued_at
+    )
+    with postgres.connect() as conn:
+        conn.execute(
+            "INSERT INTO roottrail.callback_nonce (nonce, investigation_id, action, "
+            "mattermost_user_id, expires_at) VALUES (%s, %s, 'DIALOG', %s, %s)",
+            (nonce, seeded.investigation_id, user_id, expired.expires_at),
+        )
+
+    response = await api.submit(
+        user_id, seeded.channel, dialog_state(expired), {"verdict": "CORRECT"}
+    )
+
+    assert response.status_code == 401
+    assert rejections(postgres, user_id) == ["SIGNATURE_EXPIRED"]
+    assert grades_of(postgres, seeded.investigation_id) == []
+    assert nonces(postgres, seeded.investigation_id)[0]["used_at"] is None
+
+
+async def test_postmortem_text_over_3000_characters_is_a_dialog_error_and_records_nothing(
+    api: CallbackApi, mattermost: MattermostStub, postgres: RoottrailPostgres
+) -> None:
+    seeded = seed_investigation(postgres)
+    user_id, username = new_user()
+    await api.sign_in(username, TEAM)
+    mattermost.serve_user(user_id, username)
+    opened = await open_dialog(api, mattermost, seeded, user_id, "GRADE_CORRECT")
+    state = opened["dialog"]["state"]
+
+    too_long = await api.submit(
+        user_id, seeded.channel, state, {"verdict": "CORRECT", "postmortem_text": "x" * 3_001}
+    )
+
+    assert too_long.status_code == 200
+    errors = too_long.json()["errors"]
+    assert set(errors) == {"postmortem_text"}
+    assert "web UI" in errors["postmortem_text"]
+    assert grades_of(postgres, seeded.investigation_id) == []
+    assert nonces(postgres, seeded.investigation_id)[0]["used_at"] is None
+
+    # Corrected in the still-open dialog: accepted with the same state.
+    fixed = await api.submit(
+        user_id, seeded.channel, state, {"verdict": "CORRECT", "postmortem_text": "x" * 3_000}
+    )
+
+    assert fixed.status_code == 200
+    assert [g["verdict"] for g in grades_of(postgres, seeded.investigation_id)] == ["CORRECT"]
+
+
+async def test_dialog_from_a_user_who_lost_access_is_an_error_in_the_dialog(
+    api: CallbackApi, mattermost: MattermostStub, postgres: RoottrailPostgres
+) -> None:
+    seeded = seed_investigation(postgres)
+    user_id, username = new_user()
+    await api.sign_in(username, TEAM)
+    mattermost.serve_user(user_id, username)
+    state = (await open_dialog(api, mattermost, seeded, user_id))["dialog"]["state"]
+    with postgres.connect() as conn:
+        conn.execute(
+            "UPDATE roottrail.service SET owning_groups = %s WHERE id = %s",
+            (["someone-else"], seeded.service_id),
+        )
+
+    response = await api.submit(
+        user_id, seeded.channel, state, {"verdict": "WRONG", "actual_root_cause": "DNS"}
+    )
+
+    assert response.status_code == 200
+    assert "not allowed" in response.json()["error"]
+    assert grades_of(postgres, seeded.investigation_id) == []
+    assert nonces(postgres, seeded.investigation_id)[0]["used_at"] is None
+
+
+@pytest.mark.parametrize("action", ["USEFUL", "NOT_USEFUL"])
+async def test_usefulness_confirm_records_a_usefulness_only_grade_and_an_acknowledgement(
+    api: CallbackApi, mattermost: MattermostStub, postgres: RoottrailPostgres, action: str
+) -> None:
+    seeded = seed_investigation(postgres)
+    user_id, username = new_user()
+    await api.sign_in(username, TEAM)
+    mattermost.serve_user(user_id, username)
+
+    opened = await api.press(user_id, seeded.channel, opener(seeded.investigation_id, action))
+    assert opened.json()["ephemeral_text"] == MSG_OPENER
+    confirmed = await api.press(user_id, seeded.channel, confirm_context(mattermost))
+
+    assert confirmed.status_code == 200, confirmed.text
+    assert grades_of(postgres, seeded.investigation_id) == [
+        {
+            "verdict": None,
+            "actual_root_cause": None,
+            "actual_category": None,
+            "usefulness": action,
+            "grader": username,
+            "channel": "MATTERMOST",
+            "postmortem_url": None,
+            "postmortem_text": None,
+        }
+    ]
+    recorded = human_action(postgres, seeded.investigation_id)
+    assert recorded["human_action_source"] == "ROOTTRAIL_ACTION"
+    assert recorded["resolver"] == username
+    assert recorded["resolver_chat_user_id"] == user_id
+
+
+async def test_a_later_click_by_someone_else_keeps_the_resolver_chat_user(
+    api: CallbackApi, mattermost: MattermostStub, postgres: RoottrailPostgres
+) -> None:
+    seeded = seed_investigation(postgres)
+    first_id, first_name = new_user()
+    second_id, second_name = new_user()
+    for user_id, name in ((first_id, first_name), (second_id, second_name)):
+        await api.sign_in(name, TEAM)
+        mattermost.serve_user(user_id, name)
+        await api.press(user_id, seeded.channel, opener(seeded.investigation_id))
+        await api.press(user_id, seeded.channel, confirm_context(mattermost))
+
+    recorded = human_action(postgres, seeded.investigation_id)
+    assert recorded["resolver"] == first_name
+    assert recorded["resolver_chat_user_id"] == first_id

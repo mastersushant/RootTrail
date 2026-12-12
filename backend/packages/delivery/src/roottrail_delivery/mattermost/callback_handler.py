@@ -8,12 +8,15 @@ see the service and may act on it (``ServiceAccessPolicy``, FR-040). For **Ackno
 **Useful**/**Not useful** once a ``GradeRecorder`` is wired (T140), the API then sends an ephemeral
 **Confirm** (visible only to that user) whose context is bound to the user and to a fresh nonce,
 valid 10 minutes; the nonce is stored only after the ephemeral post was accepted. Grade buttons
-open the grade dialog (T140); until then the user is pointed to the web UI.
+open the grade dialog through ``grade_dialog_handler`` (T140) once a ``GradeRecorder`` is wired;
+until then the user is pointed to the web UI.
 
 **Confirm** (state-changing): signature, expiry, bound user and an unused nonce are checked; the
 user is resolved and checked again, then the nonce is consumed atomically and the action is
 recorded: Acknowledge through the ``AcknowledgementRecorder`` (``MATTERMOST_ACKNOWLEDGE``),
-usefulness through the ``GradeRecorder`` (``channel=MATTERMOST``).
+usefulness through the ``GradeRecorder`` (``channel=MATTERMOST``: a usefulness-only grade row,
+which ``GradeService`` counts as a ``ROOTTRAIL_ACTION`` acknowledgement). After an accepted action
+the clicking Mattermost user id is stored for the investigation's resolver (grade reminder DM).
 
 A context that fails a check is answered 401 (``SIGNATURE_INVALID``, ``SIGNATURE_EXPIRED``,
 ``USER_MISMATCH``, also for a ``user_id`` that is not a Mattermost id) or 409 (``NONCE_REUSED``,
@@ -31,17 +34,15 @@ rate-limited per investigation and user. Every Mattermost call goes through
 ``MattermostCallbackClient`` (``CALLBACK_ONLY`` guard); the worker is never involved.
 """
 
-import asyncio
 import logging
 import re
 import uuid
 from collections.abc import Mapping, Set
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
-from http import HTTPStatus
 from typing import Any, Final, Protocol
 
-from roottrail_delivery.mattermost.callback_client import MattermostCallbackClient, MattermostUser
+from roottrail_delivery.mattermost.callback_client import MattermostCallbackClient
 from roottrail_delivery.mattermost.callback_signer import (
     CallbackRejectedError,
     CallbackSigner,
@@ -50,19 +51,29 @@ from roottrail_delivery.mattermost.callback_signer import (
     new_nonce,
     parse_context,
 )
+from roottrail_delivery.mattermost.callback_support import (
+    MSG_NOT_ALLOWED,
+    MSG_SIGN_IN,
+    MSG_UNAVAILABLE,
+    UNKNOWN_CALLER,
+    CallbackResponse,
+    CallbackSupport,
+    MattermostIdentityResolver,
+    ResolverChatUsers,
+    Subject,
+)
+from roottrail_delivery.mattermost.grade_dialog_handler import GradeDialogHandler
 from roottrail_delivery.mattermost.message_layout import ACTION_LABELS
 from roottrail_delivery.mattermost.nonce_store import IssuedNonce, NonceStore
 from roottrail_delivery.spi import DeliveryError, InteractiveAction
 from roottrail_domain.clock import Clock
 from roottrail_domain.errors import DomainError
 from roottrail_domain.model import (
-    AuditAction,
     Caller,
     GradeChannel,
     GradeSubmission,
+    GradeVerdict,
     HumanActionSource,
-    InvestigationSummary,
-    ServiceSnapshot,
     Usefulness,
 )
 from roottrail_domain.ports import (
@@ -72,21 +83,16 @@ from roottrail_domain.ports import (
     ServiceAccessPolicy,
     ServiceCatalog,
 )
-from roottrail_safety.policy import ChatTarget, KeyedRateLimiter
-from roottrail_safety.trace import (
-    AuditEventDraft,
-    AuditEvents,
-    AuditFloodLimiter,
-    CallbackRejectedAudit,
-    CallbackRejectReason,
-    FloodSummary,
-    RejectionFloodSummaryAudit,
-    TraceWriter,
-)
+from roottrail_safety.policy import KeyedRateLimiter
+from roottrail_safety.trace import AuditFloodLimiter, CallbackRejectReason, TraceWriter
 
 __all__ = [
     "ACTIONS_ENDPOINT",
+    "MSG_GRADE_OPENER",
+    "MSG_NOT_ALLOWED",
     "MSG_OPENER",
+    "MSG_SIGN_IN",
+    "MSG_UNAVAILABLE",
     "CallbackResponse",
     "DeliveredPosts",
     "MattermostActionHandler",
@@ -95,16 +101,19 @@ __all__ = [
 
 _log = logging.getLogger(__name__)
 ACTIONS_ENDPOINT: Final = "/api/v1/integrations/mattermost/actions"
-_ACTOR_MAX: Final = 64
 _CONFIRMABLE: Final = frozenset(
     {InteractiveAction.ACKNOWLEDGE, InteractiveAction.USEFUL, InteractiveAction.NOT_USEFUL}
 )
+_GRADES: Final = {
+    InteractiveAction.GRADE_CORRECT: GradeVerdict.CORRECT,
+    InteractiveAction.GRADE_PARTIAL: GradeVerdict.PARTIALLY_CORRECT,
+    InteractiveAction.GRADE_WRONG: GradeVerdict.WRONG,
+}
 _USEFULNESS: Final = {
     InteractiveAction.USEFUL.value: Usefulness.USEFUL,
     InteractiveAction.NOT_USEFUL.value: Usefulness.NOT_USEFUL,
 }
 
-UNKNOWN_CALLER: Final = "unknown"
 _MATTERMOST_ID: Final = re.compile(r"^[a-z0-9]{26}$")
 OPENER_RATE_PER_SECOND: Final = 0.2
 OPENER_BURST: Final = 3
@@ -116,17 +125,14 @@ MSG_OPENER: Final = (
     " press again, or check that you may act on this service. Nothing was recorded yet."
 )
 """The one answer to every opener press (security review L2): outcome-independent."""
+MSG_GRADE_OPENER: Final = (
+    "If you may grade this RootTrail investigation, the grade dialog opens. If it does not,"
+    " sign in to RootTrail once in your browser (company SSO) and press again, or check that"
+    " you may act on this service. Nothing was recorded yet."
+)
+"""The one answer to every grade opener press (security review L2)."""
 MSG_SLOW_DOWN: Final = "Too many presses; wait a few seconds and press again. Nothing was recorded."
-MSG_UNAVAILABLE: Final = "RootTrail could not reach Mattermost. Nothing was recorded; press again."
 MSG_GONE: Final = "This investigation is no longer available in RootTrail."
-MSG_NOT_ALLOWED: Final = (
-    "You are not allowed to act on this service's investigations. Nothing was recorded."
-)
-MSG_SIGN_IN: Final = (
-    "RootTrail does not know who you are yet: please sign in to RootTrail once in your browser"
-    " (with your company SSO account), then press the button again. Nothing was recorded."
-)
-"""The Mattermost user matches no unexpired, active RootTrail session (decision 2026-12-11)."""
 MSG_USE_WEB_UI: Final = "Grading from Mattermost is not available yet; please use the web UI."
 MSG_FAILED: Final = "RootTrail could not record this. Nothing was recorded; press again."
 
@@ -135,35 +141,6 @@ class DeliveredPosts(Protocol):
     """``(channel_id, post_id)`` of the posts RootTrail delivered for an investigation."""
 
     async def delivered_posts(self, investigation_id: uuid.UUID) -> Set[tuple[str, str]]: ...
-
-
-class MattermostIdentityResolver(Protocol):
-    """Maps a Mattermost user to the RootTrail caller (SSO subject, groups, roles), or ``None``
-    when the user cannot be mapped (plan risk 6: matching usernames/emails)."""
-
-    async def caller_for(self, user: MattermostUser) -> Caller | None: ...
-
-
-@dataclass(frozen=True, slots=True)
-class CallbackResponse:
-    """The HTTP answer: ``body`` is the Mattermost integration response (``ephemeral_text``,
-    ``update``) for 200, ``None`` for the 401/409 rejections."""
-
-    status_code: int
-    body: Mapping[str, Any] | None = field(default=None)
-
-    @classmethod
-    def ok(cls, ephemeral_text: str | None = None) -> "CallbackResponse":
-        return cls(
-            HTTPStatus.OK, {} if ephemeral_text is None else {"ephemeral_text": ephemeral_text}
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class _Subject:
-    investigation: InvestigationSummary
-    service: ServiceSnapshot
-    target: ChatTarget
 
 
 class MattermostActionHandler:
@@ -186,25 +163,50 @@ class MattermostActionHandler:
         posts: DeliveredPosts | None = None,
         audit_limiter: AuditFloodLimiter | None = None,
         opener_limiter: KeyedRateLimiter | None = None,
+        resolver_chat_users: ResolverChatUsers | None = None,
+        dialogs_url: str | None = None,
+        investigation_url_template: str = "{investigation_id}",
     ) -> None:
+        """``dialogs_url`` (the dialog submission endpoint as Mattermost reaches it) enables the
+        grade dialog together with ``grades``; ``investigation_url_template`` is the
+        ``str.format`` template (``investigation_id``) of the web UI link in the dialog."""
         self._signer = signer
         self._nonces = nonces
         self._client = client
-        self._investigations = investigations
-        self._services = services
-        self._access = access
-        self._identities = identities
         self._acks = acknowledgements
-        self._writer = writer
         self._clock = clock
-        self._bot_user_id = bot_user_id
         self._actions_url = actions_url
         self._grades = grades
         self._posts = posts
-        self._audit_limiter = audit_limiter or AuditFloodLimiter("callback", clock=clock)
+        self._support = CallbackSupport(
+            client=client,
+            investigations=investigations,
+            services=services,
+            access=access,
+            identities=identities,
+            writer=writer,
+            clock=clock,
+            bot_user_id=bot_user_id,
+            audit_limiter=audit_limiter,
+            resolver_chat_users=resolver_chat_users,
+        )
         self._opener_limiter = opener_limiter or KeyedRateLimiter(
             rate_per_second=OPENER_RATE_PER_SECOND, burst=OPENER_BURST
         )
+        self.dialogs: GradeDialogHandler | None = (
+            GradeDialogHandler(
+                support=self._support,
+                signer=signer,
+                nonces=nonces,
+                grades=grades,
+                clock=clock,
+                dialogs_url=dialogs_url,
+                investigation_url_template=investigation_url_template,
+            )
+            if grades is not None and dialogs_url
+            else None
+        )
+        """The grade dialog submissions (``POST /api/v1/integrations/mattermost/dialogs``)."""
 
     async def handle_action(
         self, payload: Mapping[str, Any], caller_network: str | None = None
@@ -228,20 +230,16 @@ class MattermostActionHandler:
         user_id = raw_user
         now = self._clock.now()
         if isinstance(ctx, OpenerContext):
-            return await self._open(ctx, user_id, channel_id, post_id, network, now)
+            press = _Press(user_id, channel_id, post_id, _string(payload.get("trigger_id")))
+            return await self._open(ctx, press, network, now)
         return await self._confirm(ctx, user_id, network, now)
 
     # --- opener ------------------------------------------------------------------------------
 
     async def _open(
-        self,
-        ctx: OpenerContext,
-        user_id: str,
-        channel_id: str,
-        post_id: str,
-        network: str,
-        now: datetime,
+        self, ctx: OpenerContext, press: "_Press", network: str, now: datetime
     ) -> CallbackResponse:
+        user_id = press.user_id
         try:
             self._signer.verify_opener(ctx, now)
         except CallbackRejectedError as rejected:
@@ -253,28 +251,40 @@ class MattermostActionHandler:
                 ctx.action.value,
                 ctx.investigation_id if authentic else None,
             )
-        if ctx.action not in _CONFIRMABLE or (
-            ctx.action is not InteractiveAction.ACKNOWLEDGE and self._grades is None
+        verdict = _GRADES.get(ctx.action)
+        if verdict is not None:
+            if self.dialogs is None:
+                return CallbackResponse.ok(MSG_USE_WEB_UI)
+            uniform = MSG_GRADE_OPENER
+        elif ctx.action in _CONFIRMABLE and (
+            ctx.action is InteractiveAction.ACKNOWLEDGE or self._grades is not None
         ):
-            return CallbackResponse.ok(MSG_USE_WEB_UI)  # grade dialog: T140
+            uniform = MSG_OPENER
+        else:
+            return CallbackResponse.ok(MSG_USE_WEB_UI)
         if self._opener_limiter.try_acquire((ctx.investigation_id, user_id)) is not None:
             return CallbackResponse.ok(MSG_SLOW_DOWN)
         # From here on every outcome gets the same answer (security review L2).
-        subject = await self._subject(ctx.investigation_id)
-        if subject is None or not await self._from_delivered_post(subject, channel_id, post_id):
-            return CallbackResponse.ok(MSG_OPENER)
-        caller = await self._authorised_caller(subject, user_id)
-        if isinstance(caller, CallbackResponse):
-            return CallbackResponse.ok(MSG_OPENER)
+        subject = await self._support.subject(ctx.investigation_id)
+        if subject is None or not await self._from_delivered_post(
+            subject, press.channel_id, press.post_id
+        ):
+            return CallbackResponse.ok(uniform)
+        caller = await self._support.authorised_caller(subject, user_id)
+        if isinstance(caller, str):
+            return CallbackResponse.ok(uniform)
+        if verdict is not None and self.dialogs is not None:
+            await self.dialogs.open(subject, user_id, press.trigger_id, verdict, now)
+            return CallbackResponse.ok(uniform)
         state = self._signer.issue(
             subject.investigation.id, ctx.action.value, user_id, new_nonce(), now
         )
-        body = self._confirm_post(user_id, channel_id, ctx.action, state)
+        body = self._confirm_post(user_id, press.channel_id, ctx.action, state)
         try:
             await self._client.create_ephemeral_post(subject.target, body)
         except DeliveryError as exc:
             _log.warning("ephemeral confirm not sent", extra={"error": exc.message})
-            return CallbackResponse.ok(MSG_OPENER)
+            return CallbackResponse.ok(uniform)
         await self._nonces.issue(
             IssuedNonce(
                 nonce=state.nonce,
@@ -284,9 +294,9 @@ class MattermostActionHandler:
                 expires_at=state.expires_at,
             )
         )
-        return CallbackResponse.ok(MSG_OPENER)
+        return CallbackResponse.ok(uniform)
 
-    async def _from_delivered_post(self, subject: _Subject, channel_id: str, post_id: str) -> bool:
+    async def _from_delivered_post(self, subject: Subject, channel_id: str, post_id: str) -> bool:
         """The press came from a post RootTrail delivered for this investigation (L2)."""
         if self._posts is None:  # tests without a delivery store
             return channel_id in subject.target.channels
@@ -360,13 +370,14 @@ class MattermostActionHandler:
             ctx.action in _USEFULNESS and self._grades is not None
         )
         if not recordable:
-            return CallbackResponse.ok(MSG_USE_WEB_UI)  # dialog submissions: T140
-        subject = await self._subject(ctx.investigation_id)
+            # A dialog state is submitted to the dialog endpoint, never pressed as a button.
+            return CallbackResponse.ok(MSG_USE_WEB_UI)
+        subject = await self._support.subject(ctx.investigation_id)
         if subject is None:
             return CallbackResponse.ok(MSG_GONE)
-        caller = await self._authorised_caller(subject, user_id)
-        if isinstance(caller, CallbackResponse):
-            return caller
+        caller = await self._support.authorised_caller(subject, user_id)
+        if isinstance(caller, str):
+            return CallbackResponse.ok(caller)
         issued = IssuedNonce(
             nonce=ctx.nonce,
             investigation_id=ctx.investigation_id,
@@ -382,9 +393,11 @@ class MattermostActionHandler:
                 ctx.action,
                 ctx.investigation_id,
             )
-        return await self._record(ctx, caller, now)
+        return await self._record(ctx, caller, user_id, now)
 
-    async def _record(self, ctx: StateContext, caller: Caller, now: datetime) -> CallbackResponse:
+    async def _record(
+        self, ctx: StateContext, caller: Caller, user_id: str, now: datetime
+    ) -> CallbackResponse:
         try:
             if ctx.action == InteractiveAction.ACKNOWLEDGE.value:
                 await self._acks.record(
@@ -393,59 +406,27 @@ class MattermostActionHandler:
                     caller.subject,
                     now,
                 )
-                return CallbackResponse.ok("Acknowledged. Thank you.")
-            if self._grades is None:  # pragma: no cover - checked before the nonce was consumed
-                return CallbackResponse.ok(MSG_USE_WEB_UI)
-            usefulness = _USEFULNESS[ctx.action]
-            await self._grades.record(
-                GradeSubmission(
-                    investigation_id=ctx.investigation_id,
-                    channel=GradeChannel.MATTERMOST,
-                    usefulness=usefulness,
-                ),
-                caller,
-            )
-            return CallbackResponse.ok("Thank you, your rating was recorded.")
+                answer = "Acknowledged. Thank you."
+            else:
+                if self._grades is None:  # pragma: no cover - checked before the nonce was used
+                    return CallbackResponse.ok(MSG_USE_WEB_UI)
+                # A usefulness-only grade row; GradeService records ROOTTRAIL_ACTION (FR-036).
+                await self._grades.record(
+                    GradeSubmission(
+                        investigation_id=ctx.investigation_id,
+                        channel=GradeChannel.MATTERMOST,
+                        usefulness=_USEFULNESS[ctx.action],
+                    ),
+                    caller,
+                )
+                answer = "Thank you, your rating was recorded."
         except DomainError as exc:
             _log.warning("callback action not recorded", extra={"error": type(exc).__name__})
             return CallbackResponse.ok(MSG_FAILED)
+        await self._support.remember_resolver(ctx.investigation_id, caller, user_id)
+        return CallbackResponse.ok(answer)
 
     # --- shared steps ------------------------------------------------------------------------
-
-    async def _subject(self, investigation_id: uuid.UUID) -> _Subject | None:
-        investigation = await self._investigations.get(investigation_id)
-        if investigation is None:
-            return None
-        service = await self._services.get(investigation.service_id)
-        if service is None:
-            return None
-        target = ChatTarget(
-            service_id=service.id,
-            shadow_channel=service.shadow_channel_ref,
-            bot_user_id=self._bot_user_id,
-            incident_channel=service.incident_channel_ref,
-            investigation_id=investigation.id,
-        )
-        return _Subject(investigation, service, target)
-
-    async def _authorised_caller(
-        self, subject: _Subject, user_id: str
-    ) -> Caller | CallbackResponse:
-        """Resolve the clicking user (one Mattermost lookup) and check FR-040."""
-        try:
-            user = await self._client.lookup_user(subject.target, user_id)
-        except DeliveryError as exc:
-            _log.warning("mattermost user lookup failed", extra={"error": exc.message})
-            return CallbackResponse.ok(MSG_UNAVAILABLE)
-        caller = await self._identities.caller_for(user)
-        if caller is None:
-            return CallbackResponse.ok(MSG_SIGN_IN)
-        scope = await self._access.visible_services(caller)
-        if not scope.contains(subject.service.id) or not self._access.may_grade(
-            caller, subject.service.owning_groups
-        ):
-            return CallbackResponse.ok(MSG_NOT_ALLOWED)
-        return caller
 
     async def _reject(
         self,
@@ -455,50 +436,17 @@ class MattermostActionHandler:
         action: str | None,
         investigation_id: uuid.UUID | None,
     ) -> CallbackResponse:
-        """401/409, audited within the flood bounds (security review H1a)."""
-        key = (network, reason)
-        decision = self._audit_limiter.admit(key)
-        if decision.summary is not None:
-            await self._audit_summary(decision.summary)
-        if decision.write:
-            actor = user_id[:_ACTOR_MAX] if user_id else UNKNOWN_CALLER
-            draft = AuditEvents.callback_rejected(
-                actor,
-                CallbackRejectedAudit(
-                    endpoint=ACTIONS_ENDPOINT, callback_action=action, reason=reason
-                ),
-                investigation_id,
-            )
-            if not await self._audit(draft):
-                self._audit_limiter.forget(key)
-        status = (
-            HTTPStatus.CONFLICT
-            if reason is CallbackRejectReason.NONCE_REUSED
-            else HTTPStatus.UNAUTHORIZED
-        )
-        return CallbackResponse(status)
-
-    async def _audit_summary(self, summary: FloodSummary) -> None:
-        await self._audit(
-            AuditEvents.rejection_flood_summary(
-                AuditAction.CALLBACK_REJECTED,
-                RejectionFloodSummaryAudit(
-                    endpoint=ACTIONS_ENDPOINT,
-                    window_start=summary.window_start,
-                    suppressed=summary.suppressed,
-                ),
-            )
+        return await self._support.reject(
+            ACTIONS_ENDPOINT, reason, network, user_id, action, investigation_id
         )
 
-    async def _audit(self, draft: AuditEventDraft) -> bool:
-        try:
-            await self._writer.audit(draft)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - the rejection stands even if auditing fails
-            _log.error("could not audit a rejected callback", extra={"error": type(exc).__name__})
-            return False
-        return True
+
+@dataclass(frozen=True, slots=True)
+class _Press:
+    user_id: str
+    channel_id: str
+    post_id: str
+    trigger_id: str
 
 
 def _string(value: object) -> str:

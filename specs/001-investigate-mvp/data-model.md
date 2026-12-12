@@ -202,6 +202,7 @@ upper case with `__` as the nesting separator and `_` for `-`, e.g.
 | acknowledged_at / ack_source / acknowledged_by | timestamptz / enum / text | earliest human acknowledgement over member alerts (FR-036, R20): `min(alert.acknowledged_at)`, with that alert's `ack_source` and actor; maintained by `AckTracker` (`roottrail_investigation.ack`), shown in the UI |
 | human_action_at / human_action_source / human_action_by | timestamptz / enum / text | earliest investigation-level human acknowledgement: `MATTERMOST_ACKNOWLEDGE` or `ROOTTRAIL_ACTION`; set once (first wins); propagated to member alerts |
 | resolver | text | user identity for grade reminders (FR-029): set from `acknowledged_by` (or `human_action_by`) when that is an SSO or Mattermost identity, never from a free-text silence `createdBy`; null → the reminder is a reply in the RCA's own thread (the shadow channel for SHADOW services, never the incident channel) |
+| resolver_chat_user_id | text null, `^[a-z0-9]{26}$` | the resolver's Mattermost user id for the grade reminder DM (FR-029; revision 0011): stored by `roottrail-api` when a Mattermost Acknowledge, grade dialog or usefulness rating is accepted from a user whose SSO subject equals `resolver` (a later click by anyone else never changes it); null → the reminder DMs `resolver` only if it is itself a Mattermost id, else the thread reply |
 | reminder_sent_at | timestamptz | FR-029: at most once |
 | purged_at | timestamptz | tombstone marker |
 

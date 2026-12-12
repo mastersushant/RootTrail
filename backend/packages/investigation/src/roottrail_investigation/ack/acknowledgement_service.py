@@ -20,11 +20,11 @@ from typing import Final
 from uuid import UUID
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from roottrail_domain.model import HumanActionSource
 
-__all__ = ["AcknowledgementService"]
+__all__ = ["AcknowledgementService", "recompute_investigation_acknowledgement"]
 
 _SET_HUMAN_ACTION: Final = text(
     "UPDATE roottrail.investigation SET human_action_at = :at, human_action_source = :source, "
@@ -47,6 +47,22 @@ _EARLIEST: Final = text(
     "      ORDER BY acknowledged_at, id LIMIT 1) AS a "
     "WHERE i.id = :id AND (i.acknowledged_at IS NULL OR i.acknowledged_at > a.acknowledged_at)"
 )
+_RESOLVER_FROM_ACK: Final = text(
+    "UPDATE roottrail.investigation SET resolver = acknowledged_by "
+    "WHERE id = :id AND resolver IS NULL AND acknowledged_by IS NOT NULL "
+    "AND ack_source IN ('MATTERMOST_ACKNOWLEDGE', 'ROOTTRAIL_ACTION')"
+)
+
+
+async def recompute_investigation_acknowledgement(
+    conn: AsyncConnection, investigation_id: UUID
+) -> None:
+    """Step 4, shared with the silence side (``ack_tracker``): the investigation's
+    ``acknowledged_at``/``ack_source``/``acknowledged_by`` become the earliest member
+    acknowledgement (only moving earlier), and ``resolver`` is taken from ``acknowledged_by`` when
+    unset and that is an SSO or Mattermost identity, never a free-text silence ``createdBy``."""
+    await conn.execute(_EARLIEST, {"id": investigation_id})
+    await conn.execute(_RESOLVER_FROM_ACK, {"id": investigation_id})
 
 
 class AcknowledgementService:
@@ -74,5 +90,5 @@ class AcknowledgementService:
             if row is None:
                 return False
             await conn.execute(_PROPAGATE, {**params, "source": source.ack_source.value})
-            await conn.execute(_EARLIEST, {"id": investigation_id})
+            await recompute_investigation_acknowledgement(conn, investigation_id)
         return True

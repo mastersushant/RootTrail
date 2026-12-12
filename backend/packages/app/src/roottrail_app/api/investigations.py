@@ -32,7 +32,7 @@ from roottrail_app.api.alerts import ALERT_SCHEMA, AlertQuery, InvalidCursorErro
 from roottrail_app.api.openapi import problem_responses
 from roottrail_app.problem_details import ProblemError
 from roottrail_app.security.access import NotVisibleError, VisibleServicesDep, require_visible
-from roottrail_app.security.dependencies import PrincipalDep
+from roottrail_app.security.dependencies import PrincipalDep, SecurityDep
 from roottrail_domain.model import InvestigationStatus, Outcome, ServiceScope
 from roottrail_investigation import query as investigation_query
 from roottrail_investigation.query import (
@@ -40,6 +40,7 @@ from roottrail_investigation.query import (
     InvestigationLocation,
     InvestigationQueryRepository,
 )
+from roottrail_knowledge.grading import GRADABLE_STATUSES
 
 __all__ = ["InvestigationEndpoints", "build_investigation_endpoints", "router"]
 
@@ -47,7 +48,7 @@ router = APIRouter(prefix="/api/v1/investigations", tags=["investigations"])
 
 
 class GradeFilter(StrEnum):
-    """Grade filter of the investigation list (`UNGRADED` until grading, T139)."""
+    """Grade filter of the investigation list: the latest verdict, or `UNGRADED` (T139)."""
 
     UNGRADED = "UNGRADED"
     CORRECT = "CORRECT"
@@ -228,6 +229,7 @@ DETAIL_SCHEMA: Final[dict[str, Any]] = {
                     },
                 },
                 "otelTraceId": {"type": ["string", "null"]},
+                "gradable": {"type": "boolean"},
             },
         },
     ]
@@ -423,9 +425,9 @@ async def get_investigation(
     investigation_id: IdPath,
     principal: PrincipalDep,
     scope: VisibleServicesDep,
+    security: SecurityDep,
     endpoints: EndpointsDep,
 ) -> JSONResponse:
-    del principal
     view = await endpoints.repository.detail(investigation_id)
     if view is None:
         raise NotVisibleError("investigation")
@@ -433,6 +435,12 @@ async def get_investigation(
     body = dict(view.body)
     if not view.purged:
         body["alerts"] = await endpoints.alerts.for_investigation(investigation_id)
+    # Same rules as POST …/grades (T139): may grade the service, and the investigation ended.
+    body["gradable"] = (
+        not view.purged
+        and view.status in GRADABLE_STATUSES
+        and security.access_policy.may_grade(principal.caller, view.owning_groups)
+    )
     return JSONResponse(body)
 
 
