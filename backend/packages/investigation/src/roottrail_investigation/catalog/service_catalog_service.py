@@ -65,14 +65,19 @@ RESERVED_PRIORITY_FLOOR: Final = 100
 """Routing priorities below this win over every team's rules and are reserved for the
 platform-operator group (security review H1, interim until T108)."""
 RESTRICTED_FIELDS: Final = (
+    "budget",
     "dataSources",
     "incidentChannel",
+    "maxInvestigationsPerHour",
     "owningGroups",
     "routingRules",
     "shadowChannel",
 )
-"""What only the platform-operator group may change (security review H1, interim until T108): which
-alerts a service claims, which data it may read, where its posts go and who is granted access."""
+"""What only the platform-operator group may change (security review H1, research R14): which
+alerts a service claims, which data it may read, where its posts go, who is granted access, and
+(decided 2026-12-12) how much each investigation may spend (`budget`, every field) and how many
+investigations an hour it may start (`maxInvestigationsPerHour`). Owners may be allowed the
+channels only (`owner_changeable`)."""
 _WILDCARD_PROBES: Final = (
     "x",
     "0",
@@ -412,15 +417,19 @@ def _authorize(
 def _restricted_view(d: ServiceDefinition | None) -> dict[str, object]:
     if d is None:
         return {
+            "budget": None,
             "dataSources": [],
             "incidentChannel": None,
+            "maxInvestigationsPerHour": None,
             "owningGroups": [],
             "routingRules": [],
             "shadowChannel": None,
         }
     return {
+        "budget": d.budget.model_dump(mode="json"),
         "dataSources": _canonical_list(d.data_sources),
         "incidentChannel": d.incident_channel_ref,
+        "maxInvestigationsPerHour": d.max_investigations_per_hour,
         "owningGroups": sorted(d.owning_groups),
         "routingRules": _canonical_list(d.routing_rules),
         "shadowChannel": d.shadow_channel_ref,

@@ -274,7 +274,18 @@ def test_restricted_changes_name_routing_sources_and_channels(
 ) -> None:
     current = record(definition())
     assert catalog.restricted_changes(definition(display_name="Renamed"), current) == []
-    assert catalog.restricted_changes(definition(max_investigations_per_hour=5), current) == []
+    assert catalog.restricted_changes(definition(correlation_window_s=300), current) == []
+    # Decided 2026-12-12: the budget and the hourly cap stay with the platform-operator group.
+    assert catalog.restricted_changes(definition(max_investigations_per_hour=5), current) == [
+        "maxInvestigationsPerHour"
+    ]
+    for budget in (
+        BudgetSpec(max_tokens=60_000, max_tool_calls=20, max_rounds=2),
+        BudgetSpec(wall_clock_s=600, max_tokens=60_000, max_tool_calls=20),
+        BudgetSpec(max_tokens=70_000, max_tool_calls=20),
+        BudgetSpec(max_tokens=60_000, max_tool_calls=21),
+    ):
+        assert catalog.restricted_changes(definition(budget=budget), current) == ["budget"]
     reordered = definition(data_sources=(logs(), metrics()))
     assert catalog.restricted_changes(reordered, current) == []
 
@@ -292,7 +303,9 @@ def test_restricted_changes_name_routing_sources_and_channels(
     )
     assert changed == ["dataSources", "incidentChannel", "routingRules", "shadowChannel"]
     assert catalog.restricted_changes(definition(), None) == [
+        "budget",
         "dataSources",
+        "maxInvestigationsPerHour",
         "owningGroups",
         "routingRules",
         "shadowChannel",

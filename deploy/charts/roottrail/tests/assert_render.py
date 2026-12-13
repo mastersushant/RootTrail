@@ -10,6 +10,8 @@ Renders the chart with `helm template` and checks the output:
 - The Phase 4 settings reach roottrail-config / the API env with safe defaults.
 - Phase 6: ack-tracking sources (worker-only Secret mount, per-source egress, validation),
   grade reminders and KPI storm keys in roottrail-config.
+- Phase 7: assist-gate thresholds, waiver validity / pending timeout and the waiver approver
+  groups in roottrail-config.
 
 Run from the repository root (CI job `helm`):
 
@@ -427,6 +429,42 @@ def test_ack_tracking_sources_are_validated() -> None:
         "--set-json",
         'settings.ackTracking.sources={"am":{"baseUrl":"http://am","type":"GRAFANA",'
         '"password":"s3cr3t"}}',
+    )
+
+
+# --- Phase 7 settings -------------------------------------------------------------------------
+
+
+def test_phase7_settings_defaults() -> None:
+    data = config(helm_template())
+    assert data["ROOTTRAIL__POSTING_MODE__ASSIST_GATE__MIN_TOP1_ACCURACY"] == "0.50"
+    assert data["ROOTTRAIL__POSTING_MODE__ASSIST_GATE__MIN_GRADED"] == "20"
+    assert data["ROOTTRAIL__POSTING_MODE__ASSIST_GATE__LOOKBACK_DAYS"] == "90"
+    assert data["ROOTTRAIL__POSTING_MODE__ASSIST_GATE__WAIVER__VALIDITY_DAYS"] == "90"
+    assert data["ROOTTRAIL__POSTING_MODE__ASSIST_GATE__WAIVER__PENDING_TIMEOUT_DAYS"] == "7"
+    assert data["ROOTTRAIL__BENCHMARK__WAIVER__APPROVER_GROUPS"] == '["tech-lead","product-lead"]'
+
+
+def test_phase7_settings_values() -> None:
+    data = config(
+        helm_template(
+            "--set",
+            "settings.postingMode.assistGate.minTop1Accuracy=0.6,"
+            "settings.postingMode.assistGate.minGraded=30,"
+            "settings.postingMode.assistGate.lookbackDays=60,"
+            "settings.postingMode.assistGate.waiver.validityDays=30,"
+            "settings.postingMode.assistGate.waiver.pendingTimeoutDays=3",
+            "--set-json",
+            'settings.benchmark.waiver.approverGroups=["sre-leads","product-owners"]',
+        )
+    )
+    assert data["ROOTTRAIL__POSTING_MODE__ASSIST_GATE__MIN_TOP1_ACCURACY"] == "0.6"
+    assert data["ROOTTRAIL__POSTING_MODE__ASSIST_GATE__MIN_GRADED"] == "30"
+    assert data["ROOTTRAIL__POSTING_MODE__ASSIST_GATE__LOOKBACK_DAYS"] == "60"
+    assert data["ROOTTRAIL__POSTING_MODE__ASSIST_GATE__WAIVER__VALIDITY_DAYS"] == "30"
+    assert data["ROOTTRAIL__POSTING_MODE__ASSIST_GATE__WAIVER__PENDING_TIMEOUT_DAYS"] == "3"
+    assert data["ROOTTRAIL__BENCHMARK__WAIVER__APPROVER_GROUPS"] == (
+        '["sre-leads","product-owners"]'
     )
 
 

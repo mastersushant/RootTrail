@@ -36,6 +36,11 @@ from roottrail_app.config import Settings
 from roottrail_app.config.safety_config_validator import SafetyConfigValidator
 from roottrail_app.db.schema_check import SchemaCheck
 from roottrail_app.db.urls import libpq_conninfo
+from roottrail_app.jobs.assist_waiver_expiry import (
+    ASSIST_WAIVER_EXPIRY_INTERVAL,
+    ASSIST_WAIVER_EXPIRY_TASK_NAME,
+    build_assist_waiver_expiry,
+)
 from roottrail_app.observability.health import CheckKind, HealthRegistry, database_check
 from roottrail_app.observability.telemetry import Telemetry
 from roottrail_app.observability.worker_http import serve_worker_http
@@ -66,6 +71,7 @@ from roottrail_app.workercall.listener import NotificationListener
 from roottrail_app.workercall.sanitizer import RedactingResultSanitizer
 from roottrail_app.workercall.tables import WORKER_CALL_CHANNEL, WORKER_CALL_DONE_CHANNEL
 from roottrail_domain.model import WorkerCallKind
+from roottrail_investigation.catalog.assist_waiver_expiry_task import AssistWaiverExpiryTask
 from roottrail_investigation.queue import InvestigationWorker
 from roottrail_knowledge.memory import MEMORY_ENTRY_CHANNEL
 from roottrail_safety.redaction import HmacPseudonymiser, PipelineRedactor
@@ -106,6 +112,8 @@ class WorkerRuntime:
     investigation_worker: InvestigationWorker | None = None
     ack_tracker: AckTrackerRuntime | None = None
     """The silences poll (T143); `None` without `roottrail.ack-tracking.sources`."""
+    assist_waiver_expiry: AssistWaiverExpiryTask | None = None
+    """Assist-gate waiver expiry and pending timeout, every 5 minutes (T150b)."""
 
     @classmethod
     def build(
@@ -202,6 +210,7 @@ class WorkerRuntime:
             investigations=investigations,
             investigation_worker=investigation_worker,
             ack_tracker=build_ack_tracker(settings, engine, redactor),
+            assist_waiver_expiry=build_assist_waiver_expiry(settings, engine, redactor),
         )
 
     def scheduled_tasks(self) -> tuple[ScheduledTask, ...]:
@@ -233,6 +242,14 @@ class WorkerRuntime:
         if self.ack_tracker is not None:
             interval = self.settings.ack_tracking.interval
             tasks.append(ScheduledTask("ack-tracker", interval, self.ack_tracker.tick))
+        if self.assist_waiver_expiry is not None:
+            tasks.append(
+                ScheduledTask(
+                    ASSIST_WAIVER_EXPIRY_TASK_NAME,
+                    ASSIST_WAIVER_EXPIRY_INTERVAL,
+                    self.assist_waiver_expiry.tick,
+                )
+            )
         return tuple(tasks)
 
     async def run(self, stop: asyncio.Event) -> None:

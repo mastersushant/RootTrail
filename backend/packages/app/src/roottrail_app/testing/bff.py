@@ -106,6 +106,7 @@ async def bff_harness(
             service_keys=FakeServiceKeys(["payments", "checkout"]),
             oidc=oidc,
             cookies=cookies,
+            waiver_approver_groups=frozenset({"tech-lead", "product-lead"}),
         ),
         health=HealthRegistry(),
     )

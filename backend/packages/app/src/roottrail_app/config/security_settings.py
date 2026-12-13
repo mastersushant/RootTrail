@@ -66,13 +66,22 @@ class OidcSettings(BaseModel):
 
 
 RESTRICTED_SERVICE_FIELDS: Final = frozenset(
-    {"dataSources", "incidentChannel", "owningGroups", "routingRules", "shadowChannel"}
+    {
+        "budget",
+        "dataSources",
+        "incidentChannel",
+        "maxInvestigationsPerHour",
+        "owningGroups",
+        "routingRules",
+        "shadowChannel",
+    }
 )
 """The restricted service fields (`roottrail_investigation.catalog.RESTRICTED_FIELDS`)."""
 
 OwnerChangeableServiceField = Literal["incidentChannel", "shadowChannel"]
 """The restricted fields an owner may be allowed to change (decided 2026-12-11: channels only;
-routing rules, data sources and owning groups stay with the platform-operator group)."""
+routing rules, data sources and owning groups stay with the platform-operator group, and so do
+the budget and the hourly investigation cap, decided 2026-12-12)."""
 
 DEFAULT_OWNER_CHANGEABLE_SERVICE_FIELDS: Final[tuple[OwnerChangeableServiceField, ...]] = (
     "shadowChannel",
@@ -104,7 +113,8 @@ class SecuritySettings(BaseModel):
     owner_changeable_service_fields: tuple[str, ...] = DEFAULT_OWNER_CHANGEABLE_SERVICE_FIELDS
     """`roottrail.security.owner-changeable-service-fields`: restricted service fields an
     owning-group OPERATOR may change on their own services. Only `shadowChannel` and
-    `incidentChannel` are allowed (decided 2026-12-11, research R14); both by default. An empty
+    `incidentChannel` are allowed (decided 2026-12-11, research R14; the budget and the hourly
+    cap stay with the platform-operator group, decided 2026-12-12); both by default. An empty
     list keeps every restricted field with the platform-operator group."""
 
     owner_allowed_channel_ids: tuple[str, ...] = ()
@@ -132,7 +142,8 @@ class SecuritySettings(BaseModel):
             )
             msg = (
                 "roottrail.security.owner-changeable-service-fields allows only shadowChannel and "
-                f"incidentChannel; {', '.join(refused)} {kind} (decision 2026-12-11, research R14)"
+                f"incidentChannel; {', '.join(refused)} {kind} "
+                "(decisions 2026-12-11 and 2026-12-12, research R14)"
             )
             raise ValueError(msg)
         return fields

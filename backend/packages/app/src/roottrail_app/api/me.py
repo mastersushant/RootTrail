@@ -20,6 +20,10 @@ class Me(BaseModel):
     services: list[str] = Field(
         description="Service keys the user may see (all for AUDITOR), FR-040"
     )
+    waiver_approver: bool = Field(
+        description="True when the user belongs to one of roottrail.benchmark.waiver."
+        "approver-groups (may approve waivers, FR-042, FR-045)"
+    )
 
 
 @router.get(
@@ -36,4 +40,5 @@ async def me(principal: PrincipalDep, services: SecurityDep) -> Me:
         display_name=principal.display_name,
         roles=[role for role in ROLE_ORDER if role in caller.roles],
         services=await services.service_keys.keys(scope),
+        waiver_approver=bool(caller.groups & services.waiver_approver_groups),
     )

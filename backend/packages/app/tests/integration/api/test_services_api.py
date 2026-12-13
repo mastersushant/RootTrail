@@ -258,8 +258,9 @@ async def test_unknown_service_is_404(api: ApiClient) -> None:
 
 
 async def test_restricted_fields_need_the_platform_group(api: ApiClient) -> None:
-    """Security review H1: routing, data sources, owning groups and, with an empty
-    `owner-changeable-service-fields` (this fixture), the channels too."""
+    """Security review H1: routing, data sources, owning groups, the budget and the hourly cap
+    (decided 2026-12-12) and, with an empty `owner-changeable-service-fields` (this fixture), the
+    channels too."""
     await api.login("ops", "platform")
     key = new_key()
     await create(api, service_body(key))
@@ -267,7 +268,7 @@ async def test_restricted_fields_need_the_platform_group(api: ApiClient) -> None
     await api.login("ops", "team-a")
     allowed = await api.client.put(
         f"/api/v1/services/{key}",
-        json=service_body(key, displayName="Renamed", maxInvestigationsPerHour=5),
+        json=service_body(key, displayName="Renamed", correlationWindowSeconds=300),
         headers={**api.csrf, "If-Match": "0"},
     )
     assert allowed.status_code == 200, allowed.text
@@ -282,6 +283,8 @@ async def test_restricted_fields_need_the_platform_group(api: ApiClient) -> None
         "shadowChannel": service_body(key, shadowChannel="attackerchannel00000000000"),
         "incidentChannel": service_body(key, incidentChannel="attackerchannel00000000000"),
         "owningGroups": service_body(key, owningGroups=["team-a", "attackers"]),
+        "budget": service_body(key, budget={"maxTokens": 60000, "maxToolCalls": 10}),
+        "maxInvestigationsPerHour": service_body(key, maxInvestigationsPerHour=5),
     }
     for field, body in attempts.items():
         refused = await api.client.put(

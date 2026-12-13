@@ -98,13 +98,24 @@ describe("session", () => {
   it("maps /api/v1/me and drops unknown roles", async () => {
     const { fetchImpl } = recorder(
       new Response(
-        JSON.stringify({ subject: "a", roles: ["VIEWER", "ROOT"], services: ["s", 1] }),
+        JSON.stringify({
+          subject: "a",
+          roles: ["VIEWER", "ROOT"],
+          services: ["s", 1],
+          waiverApprover: true,
+        }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       ),
     );
     await expect(fetchSession(fetchImpl)).resolves.toEqual({
       status: "authenticated",
-      user: { subject: "a", displayName: "a", roles: ["VIEWER"], services: ["s"] },
+      user: {
+        subject: "a",
+        displayName: "a",
+        roles: ["VIEWER"],
+        services: ["s"],
+        waiverApprover: true,
+      },
     });
   });
 
@@ -149,6 +160,7 @@ describe("login and navigation", () => {
       displayName: "s",
       roles,
       services: [],
+      waiverApprover: false,
     });
     const labels = (roles: CurrentUser["roles"]) =>
       navigationFor(user(roles)).map((item) => item.label);

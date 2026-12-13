@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 from roottrail_domain.model import AuditAction, AuditClassification, PostingMode, Role
 from roottrail_safety.redaction import HmacPseudonymiser, PipelineRedactor
 from roottrail_safety.trace import (
+    SYSTEM_ACTOR,
     AuditEventDraft,
     AuditEvents,
     AuditPayload,
@@ -20,6 +21,10 @@ from roottrail_safety.trace import (
     GradeAudit,
     InMemoryTraceWriter,
     PostingModeAudit,
+    WaiverApprovedAudit,
+    WaiverCancelledAudit,
+    WaiverExpiredAudit,
+    WaiverExpiryOutcome,
 )
 from roottrail_safety.trace import audit_events as audit_module
 
@@ -153,3 +158,124 @@ async def test_grade_events_never_carry_actual_cause_and_reasons_are_redacted() 
     assert mode.after is not None
     assert "carol@example.com" not in str(mode.after)
     assert "abcd1234efgh5678" not in str(mode.after)
+
+
+# --- assist-gate waiver (T150c, FR-045) -------------------------------------------------------
+
+GATE = GateFigures(
+    top1_accuracy=Decimal("0.30"),
+    graded_count=4,
+    required_top1_accuracy=Decimal("0.50"),
+    required_graded=20,
+    lookback_days=90,
+)
+
+
+def _writer() -> InMemoryTraceWriter:
+    return InMemoryTraceWriter(
+        PipelineRedactor(HmacPseudonymiser(b"a" * 32)),
+        now=lambda: datetime(2026, 12, 10, tzinfo=UTC),
+    )
+
+
+async def test_waiver_approval_is_metadata_only_with_a_redacted_reason() -> None:
+    service_id, waiver_id = uuid.uuid4(), uuid.uuid4()
+    draft = AuditEvents.assist_gate_waiver_approved(
+        "tina",
+        None,
+        service_id,
+        WaiverApprovedAudit(
+            waiver_id=waiver_id,
+            approver="tina",
+            group="tech-lead",
+            reason="low volume, ask carol@example.com",
+            activated=True,
+            expires_at=datetime(2027, 3, 10, tzinfo=UTC),
+            gate=GATE,
+        ),
+    )
+    assert draft.action is AuditAction.ASSIST_GATE_WAIVER_APPROVED
+    assert (draft.target_type, draft.target_id) == ("service", str(service_id))
+    event = await _writer().audit(draft)
+    assert event.after is not None
+    assert set(event.after) == set(WaiverApprovedAudit.model_fields)
+    assert event.after["waiver_id"] == str(waiver_id)
+    assert event.after["gate"]["graded_count"] == 4
+    assert "carol@example.com" not in str(event.after)
+    with pytest.raises(ValidationError):  # a reason is required (3-2,000 characters)
+        WaiverApprovedAudit(
+            waiver_id=waiver_id,
+            approver="tina",
+            group="tech-lead",
+            reason="",
+            activated=False,
+            gate=GATE,
+        )
+
+
+def test_waiver_expiry_and_cancellation_are_by_system() -> None:
+    service_id, waiver_id = uuid.uuid4(), uuid.uuid4()
+    expired = AuditEvents.assist_gate_waiver_expired(
+        service_id,
+        WaiverExpiredAudit(
+            waiver_id=waiver_id, outcome=WaiverExpiryOutcome.REVERTED_TO_SHADOW, gate=GATE
+        ),
+    )
+    cancelled = AuditEvents.assist_gate_waiver_cancelled(
+        service_id,
+        WaiverCancelledAudit(
+            waiver_id=waiver_id,
+            approver="tina",
+            group="tech-lead",
+            requested_at=datetime(2026, 12, 1, tzinfo=UTC),
+            gate=GATE,
+        ),
+    )
+    assert expired.action is AuditAction.ASSIST_GATE_WAIVER_EXPIRED
+    assert cancelled.action is AuditAction.ASSIST_GATE_WAIVER_CANCELLED
+    for draft in (expired, cancelled):
+        assert draft.actor == SYSTEM_ACTOR
+        assert draft.actor_role is None
+        assert (draft.target_type, draft.target_id) == ("service", str(service_id))
+    assert {o.value for o in WaiverExpiryOutcome} == {
+        "REVERTED_TO_SHADOW",
+        "GATE_MET",
+        "RENEWED",
+        "SERVICE_IN_SHADOW",
+    }
+
+
+def test_posting_mode_change_carries_basis_waiver_id_and_figures() -> None:
+    waiver_id = uuid.uuid4()
+    draft = AuditEvents.posting_mode_changed(
+        "olga",
+        Role.OPERATOR,
+        uuid.uuid4(),
+        PostingModeAudit(posting_mode=PostingMode.SHADOW),
+        PostingModeAudit(
+            posting_mode=PostingMode.ASSIST,
+            reason="waiver approved",
+            basis="WAIVER",
+            waiver_id=waiver_id,
+            gate=GATE,
+        ),
+    )
+    assert draft.after is not None
+    assert draft.after.model_dump()["basis"] == "WAIVER"
+    assert draft.after.model_dump()["waiver_id"] == waiver_id
+    with pytest.raises(ValidationError):
+        PostingModeAudit(posting_mode=PostingMode.ASSIST, basis="BECAUSE")
+    revert = AuditEvents.posting_mode_changed(
+        SYSTEM_ACTOR,
+        None,
+        uuid.uuid4(),
+        PostingModeAudit(posting_mode=PostingMode.ASSIST),
+        PostingModeAudit(
+            posting_mode=PostingMode.SHADOW,
+            reason="ASSIST_GATE_WAIVER_EXPIRED",
+            basis="WAIVER_EXPIRED",
+            waiver_id=waiver_id,
+            gate=GATE,
+        ),
+    )
+    assert revert.actor == SYSTEM_ACTOR

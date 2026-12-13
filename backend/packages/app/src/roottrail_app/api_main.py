@@ -71,7 +71,8 @@ from roottrail_app.workercall.client import WorkerCallClient
 from roottrail_app.workercall.listener import NotificationListener
 from roottrail_app.workercall.tables import WORKER_CALL_DONE_CHANNEL
 from roottrail_domain.clock import SystemClock
-from roottrail_investigation.catalog import ServiceCatalogService
+from roottrail_investigation.catalog import PostingModeService, ServiceCatalogService
+from roottrail_investigation.catalog.assist_gate_waiver_service import AssistGateWaiverService
 from roottrail_knowledge.memory import MemoryEntryBuilder, MemoryWriter
 
 if TYPE_CHECKING:  # imported lazily at runtime: an API without Mattermost loads no client (P18)
@@ -111,6 +112,10 @@ class ApiResources:
     """`POST/GET /api/v1/investigations/{id}/grades` (T139)."""
     kpi_endpoint: kpis.KpiEndpoint | None = None
     """`GET /api/v1/kpis` (T144)."""
+    posting_modes: PostingModeService | None = None
+    """`PUT /services/{key}/posting-mode`, `GET /services/{key}/assist-gate` (T150, T150a)."""
+    assist_gate_waivers: AssistGateWaiverService | None = None
+    """`POST /api/v1/services/{key}/assist-gate/waiver-approvals` (T150b)."""
 
     async def aclose(self) -> None:
         if self.kill_switch_api is not None:
@@ -169,6 +174,7 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
         cookies=cookie_names_for(settings.profile),
         owner_changeable_fields=frozenset(settings.security.owner_changeable_service_fields),
         owner_allowed_channels=frozenset(settings.security.owner_allowed_channel_ids),
+        waiver_approver_groups=frozenset(settings.benchmark.waiver.approver_groups),
     )
     schema = SchemaCheck(engine)
     health = HealthRegistry()
@@ -216,6 +222,9 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
             # T140: Useful/Not useful and the grade dialog record through the same GradeService.
             grades=grading_endpoint.service if grading_endpoint is not None else None,
         )
+    posting_modes = (
+        services.build_posting_modes(settings, engine, sessions, redactor) if redactor else None
+    )
     return ApiResources(
         security=security,
         health=health,
@@ -244,6 +253,14 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
         investigation_endpoints=investigations.build_investigation_endpoints(engine),
         grading_endpoint=grading_endpoint,
         kpi_endpoint=kpis.build_kpi_endpoint(settings, engine),
+        posting_modes=posting_modes,
+        assist_gate_waivers=(
+            services.build_assist_gate_waivers(
+                settings, sessions, redactor, redactor, posting_modes
+            )
+            if redactor and posting_modes
+            else None
+        ),
     )
 
 
@@ -266,6 +283,8 @@ def _install_kill_switch_state(app: FastAPI, resources: ApiResources) -> None:
     app.state.investigations = resources.investigation_endpoints
     app.state.grading = resources.grading_endpoint
     app.state.kpis = resources.kpi_endpoint
+    app.state.posting_modes = resources.posting_modes
+    app.state.assist_gate_waivers = resources.assist_gate_waivers
 
 
 def create_app(

@@ -7,6 +7,8 @@ import { KpiDashboard } from "../features/kpis/KpiDashboard";
 import { rootRoute } from "./__root";
 import { investigationDetailRoute } from "./investigations/$id";
 import { investigationsRoute } from "./investigations/index";
+import { serviceSettingsRoute } from "./services/$key";
+import { servicesRoute } from "./services/index";
 
 // Screens (investigations, trace, grading, KPIs, services, kill switch, audit, imports) are added
 // by the user-story tasks as children of the root route in `__root.tsx`.
@@ -53,4 +55,6 @@ export const routeTree = rootRoute.addChildren([
   alertsRoute,
   auditRoute,
   kpisRoute,
+  servicesRoute,
+  serviceSettingsRoute,
 ]);

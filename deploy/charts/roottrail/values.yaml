@@ -161,7 +161,8 @@ security:
   # Restricted service fields an OPERATOR of an owning group may change on their own services
   # (roottrail.security.owner-changeable-service-fields; channels only, decided 2026-12-11,
   # research R14). Allowed values: shadowChannel, incidentChannel; [] keeps them to the platform
-  # group. Routing rules, data sources and owning groups always stay with the platform group.
+  # group. Routing rules, data sources, owning groups, the budget and the hourly investigation cap
+  # (decided 2026-12-12) always stay with the platform group.
   ownerChangeableServiceFields: [shadowChannel, incidentChannel]
   # roottrail.security.owner-allowed-channel-ids (security review L8): the Mattermost channel ids
   # an owning-group OPERATOR may set as shadowChannel/incidentChannel. Maintained by hand (the API

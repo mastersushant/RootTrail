@@ -15,6 +15,8 @@ export interface CurrentUser {
   displayName: string;
   roles: readonly Role[];
   services: readonly string[];
+  /** Member of a `roottrail.benchmark.waiver.approver-groups` group (may approve waivers). */
+  waiverApprover: boolean;
 }
 
 export type SessionState = { status: "authenticated"; user: CurrentUser } | { status: "anonymous" };
@@ -41,7 +43,8 @@ function toCurrentUser(body: unknown): CurrentUser {
     typeof me["displayName"] === "string" && me["displayName"] !== ""
       ? me["displayName"]
       : me["subject"];
-  return { subject: me["subject"], displayName, roles, services };
+  const waiverApprover = me["waiverApprover"] === true;
+  return { subject: me["subject"], displayName, roles, services, waiverApprover };
 }
 
 /** Who is signed in: `anonymous` on 401, otherwise the user from `/api/v1/me`. */

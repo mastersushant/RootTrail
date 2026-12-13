@@ -79,6 +79,9 @@ class SecurityServices:
     """`roottrail.security.owner-changeable-service-fields` (T108): restricted service fields an
     owning-group OPERATOR may change (channels only; `create_app` callers pass the setting, which
     defaults to both channels); empty keeps them all to the platform-operator group."""
+    waiver_approver_groups: frozenset[str] = frozenset()
+    """`roottrail.benchmark.waiver.approver-groups` (FR-042, FR-045): `GET /me` reports whether
+    the caller may approve waivers."""
 
 
 @dataclass(frozen=True, slots=True)

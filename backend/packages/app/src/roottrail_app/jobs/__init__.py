@@ -8,6 +8,7 @@ the tasks that implement them (T025, T186a, ...).
 
 from collections.abc import Mapping
 
+from roottrail_app.jobs.assist_waiver_expiry import ASSIST_WAIVER_EXPIRY_JOB
 from roottrail_app.jobs.base import Job
 from roottrail_app.jobs.kpi_snapshot import KPI_SNAPSHOT_JOB
 from roottrail_app.jobs.migrate import MIGRATE_JOB
@@ -15,4 +16,6 @@ from roottrail_app.jobs.onboard import ONBOARD_JOB
 
 __all__ = ["JOBS", "Job"]
 
-JOBS: Mapping[str, Job] = {job.name: job for job in (MIGRATE_JOB, ONBOARD_JOB, KPI_SNAPSHOT_JOB)}
+JOBS: Mapping[str, Job] = {
+    job.name: job for job in (MIGRATE_JOB, ONBOARD_JOB, KPI_SNAPSHOT_JOB, ASSIST_WAIVER_EXPIRY_JOB)
+}

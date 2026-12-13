@@ -327,8 +327,9 @@ paths:
       summary: Update service configuration - OPERATOR, audited (If-Match = version)
       description: |
         Restricted fields (security review H1, research R14): routing rules, data sources
-        (connection, scope, link template) and the owning groups (they grant access) may be changed
-        only by the platform-operator group; an OPERATOR of an owning group may also change the
+        (connection, scope, link template), the owning groups (they grant access), the budget (every
+        field) and `maxInvestigationsPerHour` (decided 2026-12-12) may be changed only by the
+        platform-operator group; an OPERATOR of an owning group may also change the
         shadow/incident channels of their own service (`roottrail.security.owner-changeable-service-fields`,
         channels only, decided 2026-12-11). Any other restricted change gets 403 (problem type
         `restricted-change`, extension `fields` naming them) and nothing is stored. A routing rule
@@ -386,7 +387,9 @@ paths:
                     required: [assistGate]
                     properties:
                       assistGate: { $ref: '#/components/schemas/AssistGateStatus' }
-        '422': { description: 'ASSIST requested without incident channel', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { description: 'ASSIST requested without incident channel, or without a reason', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
   /api/v1/services/{key}/assist-gate:
     get:
       tags: [services]
@@ -666,6 +669,7 @@ paths:
                   displayName: { type: string }
                   roles: { type: array, items: { type: string, enum: [VIEWER, OPERATOR, AUDITOR] } }
                   services: { type: array, items: { type: string }, description: 'Service keys the user may see (all for AUDITOR), FR-040' }
+                  waiverApprover: { type: boolean, description: 'True when the user belongs to one of roottrail.benchmark.waiver.approver-groups (may approve waivers, FR-042, FR-045)' }
           description: OK
 
   /auth/login:
@@ -984,6 +988,7 @@ components:
         requestedAt: { type: string, format: date-time }
         activatedAt: { type: [string, 'null'], format: date-time }
         expiresAt: { type: [string, 'null'], format: date-time }
+        cancelsAt: { type: [string, 'null'], format: date-time, description: 'requestedAt + roottrail.posting-mode.assist-gate.waiver.pending-timeout-days while PENDING_APPROVAL (the waiver is CANCELLED then without the second approval); null otherwise' }
         gateFiguresAtActivation: { type: [object, 'null'], description: 'top1Accuracy, gradedCount and thresholds when the waiver became ACTIVE' }
     KpiSet:
       type: object

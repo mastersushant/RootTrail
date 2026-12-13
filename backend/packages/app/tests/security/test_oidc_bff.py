@@ -101,6 +101,7 @@ async def test_full_login_rotates_the_session_id_and_sets_csrf_cookie(harness: H
         "displayName": "Alice",
         "roles": ["VIEWER", "OPERATOR"],
         "services": ["checkout", "payments"],
+        "waiverApprover": False,
     }
 
 
@@ -116,6 +117,14 @@ async def test_auditor_sees_every_service(harness: Harness) -> None:
     me = (await harness.client.get("/api/v1/me")).json()
     assert me["roles"] == ["AUDITOR"]
     assert me["services"] == ["checkout", "payments"]
+
+
+async def test_me_reports_waiver_approvers(harness: Harness) -> None:
+    """`waiverApprover`: a member of a `roottrail.benchmark.waiver.approver-groups` group."""
+    await harness.login(["product-lead"])
+    assert (await harness.client.get("/api/v1/me")).json()["waiverApprover"] is True
+    await harness.login(["ops", "platform"])
+    assert (await harness.client.get("/api/v1/me")).json()["waiverApprover"] is False
 
 
 async def test_me_without_session_is_401_problem(harness: Harness) -> None:

@@ -376,6 +376,45 @@ async def test_owners_change_their_channels_only(api: Api, seeded: Seeded) -> No
         assert refused.json()["fields"] == [name]
 
 
+@pytest.mark.parametrize(
+    ("change", "field_name"),
+    [
+        ({"budget": {"maxTokens": 60000, "maxToolCalls": 10}}, "budget"),
+        ({"budget": {"maxTokens": 40000, "maxToolCalls": 10, "maxRounds": 2}}, "budget"),
+        ({"maxInvestigationsPerHour": 50}, "maxInvestigationsPerHour"),
+    ],
+)
+async def test_budget_and_hourly_cap_are_platform_operator_changes(
+    api: Api, seeded: Seeded, change: dict[str, Any], field_name: str
+) -> None:
+    """Decided 2026-12-12 (research R14): the budget and the hourly investigation cap are
+    restricted fields only the platform-operator group may change; owners keep the channels."""
+    path = f"/api/v1/services/{seeded.key_a}"
+    await api.login(*TEAM_A_OPERATOR)
+    refused = await call(
+        api,
+        "PUT",
+        path,
+        json=service_body(seeded.key_a, ["team-a"], **change),
+        headers={"If-Match": '"0"'},
+    )
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["type"].endswith("restricted-change")
+    assert refused.json()["fields"] == [field_name]
+
+    await api.login(*PLATFORM)
+    applied = await call(
+        api,
+        "PUT",
+        path,
+        json=service_body(seeded.key_a, ["team-a"], **change),
+        headers={"If-Match": '"0"'},
+    )
+    assert applied.status_code == 200, applied.text
+    if field_name == "maxInvestigationsPerHour":
+        assert applied.json()["maxInvestigationsPerHour"] == 50
+
+
 async def test_empty_owner_changeable_fields_keep_channels_restricted(
     make_api: ApiFactory, seeded: Seeded
 ) -> None:
@@ -412,7 +451,13 @@ def test_owner_changeable_fields_allow_channels_only() -> None:
         "shadowChannel",
         "incidentChannel",
     }
-    for field_name in ("routingRules", "dataSources", "owningGroups"):
+    for field_name in (
+        "routingRules",
+        "dataSources",
+        "owningGroups",
+        "budget",
+        "maxInvestigationsPerHour",
+    ):
         with pytest.raises(ValueError, match="allows only shadowChannel and incidentChannel"):
             SecuritySettings.model_validate({"owner_changeable_service_fields": [field_name]})
 

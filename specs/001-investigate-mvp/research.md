@@ -778,6 +778,10 @@ refused when the settings are parsed); an empty list restores the interim rule f
 Platform operators (OPERATOR + platform-operator group) keep reading every service and configuring
 any service, restricted fields included.
 
+**Decision 2026-12-12 (product owner)**: the budget (every field) and the hourly investigation cap
+(`maxInvestigationsPerHour`) are restricted fields too, changed only by platform operators (403
+`restricted-change` for an owner); `owner-changeable-service-fields` cannot name them.
+
 Mattermost callbacks apply the same check to the
 resolved SSO identity; MCP calls apply it to the token's groups. BFF endpoints (product owner,
 2026-12-10, plan P17; no Spring-era defaults): `GET /auth/login` starts the Authorization Code +
