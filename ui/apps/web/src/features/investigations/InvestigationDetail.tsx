@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import { formatTime } from "../../lib/useCurrentUser";
 import { GradeForm } from "../grading/GradeForm";
 import { TraceTimeline } from "../trace/TraceTimeline";
+import { SimilarIncidents } from "./SimilarIncidents";
 import {
   ACK_SOURCE_LABELS,
   DELIVERY_LABELS,
@@ -277,20 +278,7 @@ function RcaPanel({ detail, openEvidence }: { detail: Detail; openEvidence: Open
               </ul>
             </>
           )}
-          {rca.similarIncidents && rca.similarIncidents.length > 0 && (
-            <>
-              <h4>Similar past incidents</h4>
-              <ul>
-                {rca.similarIncidents.map((incident, index) => (
-                  <li key={incident.memoryEntryId ?? index}>
-                    {incident.title ?? "Untitled"}
-                    {incident.provenance === "IMPORTED" ? " (imported)" : ""}
-                    {incident.rootCause ? `: ${incident.rootCause}` : ""}
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
+          <SimilarIncidents incidents={rca.similarIncidents} />
         </section>
       ) : (
         <p>No RCA yet.</p>

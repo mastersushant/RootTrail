@@ -523,6 +523,7 @@ def _similar(s: Mapping[str, Any]) -> dict[str, Any]:
         (
             "memoryEntryId",
             "provenance",
+            "reference",
             "title",
             "occurredAt",
             "rootCause",
@@ -532,16 +533,21 @@ def _similar(s: Mapping[str, Any]) -> dict[str, Any]:
         ),
     )
     similarity = s.get("similarity")
-    if isinstance(similarity, int | float) and not isinstance(similarity, bool):
-        out["similarity"] = float(similarity)
+    valid = isinstance(similarity, int | float) and not isinstance(similarity, bool)
+    out["similarity"] = float(cast("float", similarity)) if valid else 0.0
+    out.setdefault("memoryEntryId", "")
+    out.setdefault("disposition", "NOT_ASSESSED")
     features = s.get("matchingFeatures")
     if isinstance(features, Mapping):
         pairs = cast("Mapping[object, object]", features).items()
         out["matchingFeatures"] = [f"{k}: {v}" for k, v in pairs]
     else:
         out["matchingFeatures"] = _strings(features)
-    if isinstance(s.get("hasPostmortemText"), bool):
-        out["hasPostmortemText"] = s["hasPostmortemText"]
+    rerank = s.get("rerankScore")
+    if isinstance(rerank, int | float) and not isinstance(rerank, bool):
+        out["rerankScore"] = float(rerank)
+    out.setdefault("postmortemLink", None)
+    out["hasPostmortemText"] = s.get("hasPostmortemText") is True
     return out
 
 

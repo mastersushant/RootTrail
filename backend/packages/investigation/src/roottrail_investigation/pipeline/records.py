@@ -135,7 +135,11 @@ class SimilarIncidentDisposition(StrEnum):
 
 
 class SimilarIncidentLinkRecord(DomainValue):
-    """``SimilarIncidentLink`` (FR-015)."""
+    """``SimilarIncidentLink`` (FR-015).
+
+    The first six fields are the stored row (revision 0013, written with the RCA version); the
+    rest describe the memory entry for rendering only (``rca_renderer``; FR-015, FR-043, US6-4).
+    """
 
     investigation_id: uuid.UUID
     memory_entry_id: uuid.UUID
@@ -143,6 +147,15 @@ class SimilarIncidentLinkRecord(DomainValue):
     rerank_score: float | None = None
     matching_features: Mapping[str, Any] = Field(default_factory=dict[str, Any])
     disposition: SimilarIncidentDisposition
+    provenance: str | None = None
+    """``GRADED_INVESTIGATION`` or ``IMPORTED``."""
+    reference: str = ""
+    title: str = ""
+    occurred_at: AwareDatetime | None = None
+    root_cause: str | None = None
+    source_link: str | None = None
+    postmortem_url: str | None = None
+    has_postmortem_text: bool = False
 
 
 class RcaReportRecord(DomainValue):

@@ -41,6 +41,11 @@ from roottrail_app.jobs.assist_waiver_expiry import (
     ASSIST_WAIVER_EXPIRY_TASK_NAME,
     build_assist_waiver_expiry,
 )
+from roottrail_app.jobs.memory_promotion import (
+    MEMORY_PROMOTION_INTERVAL,
+    MEMORY_PROMOTION_TASK_NAME,
+    build_memory_promotion_bookkeeping,
+)
 from roottrail_app.observability.health import CheckKind, HealthRegistry, database_check
 from roottrail_app.observability.telemetry import Telemetry
 from roottrail_app.observability.worker_http import serve_worker_http
@@ -56,6 +61,12 @@ from roottrail_app.wiring.memory_wiring import (
     MEMORY_EMBEDDING_TASK_NAME,
 )
 from roottrail_app.wiring.silence_wiring import AckTrackerRuntime, build_ack_tracker
+from roottrail_app.worker.import_runner import (
+    IMPORT_RUNNER_INTERVAL,
+    IMPORT_RUNNER_TASK_NAME,
+    build_import_runner,
+    import_embedder,
+)
 from roottrail_app.worker.investigation_runner import (
     INVESTIGATION_QUEUED_CHANNEL,
     build_investigation_worker,
@@ -121,6 +132,8 @@ class WorkerRuntime:
     """The silences poll (T143); `None` without `roottrail.ack-tracking.sources`."""
     assist_waiver_expiry: AssistWaiverExpiryTask | None = None
     """Assist-gate waiver expiry and pending timeout, every 5 minutes (T150b)."""
+    redactor: PipelineRedactor | None = None
+    """The worker's redactor (audit scrubbing of the memory-promotion bookkeeping, T175b)."""
 
     @classmethod
     def build(
@@ -218,6 +231,7 @@ class WorkerRuntime:
             investigation_worker=investigation_worker,
             ack_tracker=build_ack_tracker(settings, engine, redactor),
             assist_waiver_expiry=build_assist_waiver_expiry(settings, engine, redactor),
+            redactor=redactor,
         )
 
     def scheduled_tasks(self) -> tuple[ScheduledTask, ...]:
@@ -249,6 +263,19 @@ class WorkerRuntime:
                         wake=memory_embedding.wake,
                     )
                 )
+            # T172: queued historical-import runs (kill switch of the investigation path).
+            if self.redactor is not None:
+                runner = build_import_runner(
+                    self.engine,
+                    SystemClock(),
+                    redactor=self.redactor,
+                    embedder=import_embedder(self.settings),
+                    kill_switch=self.investigations.kill_switch,
+                    owner=replica_id(),
+                )
+                tasks.append(
+                    ScheduledTask(IMPORT_RUNNER_TASK_NAME, IMPORT_RUNNER_INTERVAL, runner.tick)
+                )
         if self.investigations is not None and self.investigations.grade_reminders is not None:
             reminders = self.investigations.grade_reminders
             interval = self.settings.grade_reminders.interval
@@ -262,6 +289,16 @@ class WorkerRuntime:
                     ASSIST_WAIVER_EXPIRY_TASK_NAME,
                     ASSIST_WAIVER_EXPIRY_INTERVAL,
                     self.assist_waiver_expiry.tick,
+                )
+            )
+        # T175b: settle EVALUATING memory promotion batches (decide finished runs, fail stale ones).
+        if self.redactor is not None:
+            bookkeeping = build_memory_promotion_bookkeeping(
+                self.settings, self.engine, self.redactor
+            )
+            tasks.append(
+                ScheduledTask(
+                    MEMORY_PROMOTION_TASK_NAME, MEMORY_PROMOTION_INTERVAL, bookkeeping.tick
                 )
             )
         return tuple(tasks)

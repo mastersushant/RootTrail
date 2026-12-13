@@ -154,14 +154,23 @@ _HYPOTHESIS: Final = {
 }
 _SIMILAR_INCIDENT: Final = {
     "type": "object",
+    "required": [
+        "memoryEntryId",
+        "similarity",
+        "matchingFeatures",
+        "disposition",
+        "hasPostmortemText",
+    ],
     "properties": {
         "memoryEntryId": {"type": "string", "format": "uuid"},
         "provenance": {"type": "string", "enum": ["GRADED_INVESTIGATION", "IMPORTED"]},
+        "reference": {"type": "string"},
         "title": {"type": "string"},
         "occurredAt": _DATE_TIME,
         "rootCause": {"type": "string"},
         "link": {"type": "string", "format": "uri"},
         "similarity": {"type": "number"},
+        "rerankScore": {"type": "number"},
         "matchingFeatures": _STRINGS,
         "disposition": {
             "type": "string",

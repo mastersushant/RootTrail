@@ -103,6 +103,7 @@ describe("session", () => {
           roles: ["VIEWER", "ROOT"],
           services: ["s", 1],
           waiverApprover: true,
+          platformOperator: true,
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       ),
@@ -115,6 +116,7 @@ describe("session", () => {
         roles: ["VIEWER"],
         services: ["s"],
         waiverApprover: true,
+        platformOperator: true,
       },
     });
   });
@@ -161,6 +163,7 @@ describe("login and navigation", () => {
       roles,
       services: [],
       waiverApprover: false,
+      platformOperator: false,
     });
     const labels = (roles: CurrentUser["roles"]) =>
       navigationFor(user(roles)).map((item) => item.label);

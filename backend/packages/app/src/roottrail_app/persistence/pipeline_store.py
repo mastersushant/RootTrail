@@ -7,13 +7,11 @@ version (report, hypotheses, citations) is inserted atomically. `record_end` APP
 limitations to `investigation.limitations` (intake or the queue may have written some) and never
 overwrites them.
 
-Similar-incident links (`similar_incident_link`) arrive with incident memory (US6, revision 0008);
-until that table exists the pipeline produces none (`NoOpSimilarIncidentFinder`), and any link it
-hands over is logged and skipped.
+Similar-incident links (`similar_incident_link`, revision 0013) are inserted with their RCA version,
+in the same transaction (US6, FR-015).
 """
 
 import json
-import logging
 from typing import Any, Final
 from uuid import UUID
 
@@ -31,7 +29,6 @@ from roottrail_safety.trace import EvidenceItemRow, EvidenceItemStore
 
 __all__ = ["SqlPipelineStore"]
 
-_log = logging.getLogger(__name__)
 
 _START: Final = text(
     "UPDATE roottrail.investigation SET started_at = coalesce(started_at, :started_at), "
@@ -76,6 +73,14 @@ _INSERT_CITATION: Final = text(
 
 def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+
+
+_INSERT_SIMILAR: Final = text(
+    "INSERT INTO roottrail.similar_incident_link (investigation_id, rca_version, memory_entry_id, "
+    "similarity, rerank_score, matching_features, disposition) VALUES (:investigation_id, "
+    ":rca_version, :memory_entry_id, :similarity, :rerank_score, "
+    "CAST(:matching_features AS jsonb), :disposition) ON CONFLICT DO NOTHING"
+)
 
 
 def _usage(usage: Usage) -> str:
@@ -178,11 +183,19 @@ class SqlPipelineStore:
                             "excerpt_ref": citation.excerpt_ref,
                         },
                     )
-        if rca.similar_incidents:
-            _log.warning(
-                "similar-incident links not stored (no similar_incident_link table yet)",
-                extra={"count": len(rca.similar_incidents)},
-            )
+            for link in rca.similar_incidents:
+                await session.execute(
+                    _INSERT_SIMILAR,
+                    {
+                        "investigation_id": report.investigation_id,
+                        "rca_version": report.version,
+                        "memory_entry_id": link.memory_entry_id,
+                        "similarity": max(-1.0, min(1.0, link.similarity)),
+                        "rerank_score": link.rerank_score,
+                        "matching_features": _json(dict(link.matching_features)),
+                        "disposition": link.disposition.value,
+                    },
+                )
 
     async def latest_rca_version(self, investigation_id: UUID) -> int:
         async with self._sessions() as session:

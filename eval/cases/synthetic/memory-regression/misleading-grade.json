@@ -1,0 +1,5 @@
+{
+  "verdict": "WRONG",
+  "actualRootCause": "Redis cache eviction storm corrupted cached sessions, so every request failed until the cache was flushed",
+  "actualCategory": "DATA"
+}

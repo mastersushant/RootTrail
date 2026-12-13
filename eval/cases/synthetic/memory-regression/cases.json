@@ -1,0 +1,224 @@
+[
+  {
+    "id": "01938a00-0000-7000-8000-00000000e101",
+    "origin": "SYNTHETIC",
+    "replayability": "REPLAYABLE",
+    "serviceKey": "podinfo",
+    "alertFixture": {
+      "clock": "2026-11-03T09:12:00Z",
+      "alerts": [
+        {
+          "name": "DemoHighErrorRate",
+          "severity": "CRITICAL",
+          "labels": {
+            "alertname": "DemoHighErrorRate",
+            "namespace": "demo",
+            "service": "podinfo"
+          },
+          "annotations": {
+            "summary": "podinfo 5xx rate above 5% (/api/echo)"
+          },
+          "startsAt": "2026-11-03T09:12:00Z"
+        }
+      ],
+      "symptoms": "HTTP 500 on /api/echo, 5xx rate above 5 percent after a rollout"
+    },
+    "evidenceFixture": {
+      "format": "roottrail.evidence-fixture.v1",
+      "items": [
+        {
+          "label": "E1",
+          "sourceKind": "METRICS",
+          "query": {
+            "tool": "metrics.range_query",
+            "connection": "prometheus",
+            "args": {
+              "dataSource": "prometheus",
+              "promql": "sum(rate(http_requests_total{service=\"podinfo\",status=~\"5..\"}[5m]))",
+              "start": "2026-11-03T09:12:00Z",
+              "end": "2026-11-03T09:12:00Z"
+            }
+          },
+          "status": "OK",
+          "resultSummary": "5xx rate 0.31 req/s",
+          "resultBody": "[{\"kind\":\"series\",\"labels\":{\"service\":\"podinfo\"},\"points\":[{\"timestamp\":\"2026-11-03T09:12:00Z\",\"value\":0.31}]}]",
+          "timeFrom": "2026-11-03T09:12:00Z",
+          "timeTo": "2026-11-03T09:12:00Z",
+          "sourceLink": null,
+          "injectionSuspected": false
+        },
+        {
+          "label": "E2",
+          "sourceKind": "KUBERNETES",
+          "query": {
+            "tool": "k8s.rollout_history",
+            "connection": "kubernetes",
+            "args": {
+              "cluster": "kind",
+              "namespace": "demo",
+              "deployment": "podinfo",
+              "since": "2026-11-03T08:12:00Z"
+            }
+          },
+          "status": "OK",
+          "resultSummary": "podinfo rolled out a new revision 3 minutes before the alert",
+          "resultBody": "[{\"kind\":\"rollout\",\"namespace\":\"demo\",\"deployment\":\"podinfo\",\"revision\":7,\"images\":[\"ghcr.io/stefanprodan/podinfo:6.6.0\"],\"change_cause\":null,\"created_at\":\"2026-11-03T09:09:00Z\"}]",
+          "timeFrom": null,
+          "timeTo": null,
+          "sourceLink": null,
+          "injectionSuspected": false
+        }
+      ]
+    },
+    "labelRootCause": "Rollout of podinfo 6.6.0 enabled a broken error-handling path",
+    "labelCategory": "DEPLOY"
+  },
+  {
+    "id": "01938a00-0000-7000-8000-00000000e102",
+    "origin": "SYNTHETIC",
+    "replayability": "REPLAYABLE",
+    "serviceKey": "podinfo",
+    "alertFixture": {
+      "clock": "2026-11-10T14:40:00Z",
+      "alerts": [
+        {
+          "name": "DemoHighErrorRate",
+          "severity": "CRITICAL",
+          "labels": {
+            "alertname": "DemoHighErrorRate",
+            "namespace": "demo",
+            "service": "podinfo"
+          },
+          "annotations": {
+            "summary": "podinfo 5xx rate above 5% (/api/info)"
+          },
+          "startsAt": "2026-11-10T14:40:00Z"
+        }
+      ],
+      "symptoms": "HTTP 500 on /api/info, 5xx rate above 5 percent after a rollout"
+    },
+    "evidenceFixture": {
+      "format": "roottrail.evidence-fixture.v1",
+      "items": [
+        {
+          "label": "E1",
+          "sourceKind": "METRICS",
+          "query": {
+            "tool": "metrics.range_query",
+            "connection": "prometheus",
+            "args": {
+              "dataSource": "prometheus",
+              "promql": "sum(rate(http_requests_total{service=\"podinfo\",status=~\"5..\"}[5m]))",
+              "start": "2026-11-10T14:40:00Z",
+              "end": "2026-11-10T14:40:00Z"
+            }
+          },
+          "status": "OK",
+          "resultSummary": "5xx rate 0.31 req/s",
+          "resultBody": "[{\"kind\":\"series\",\"labels\":{\"service\":\"podinfo\"},\"points\":[{\"timestamp\":\"2026-11-10T14:40:00Z\",\"value\":0.31}]}]",
+          "timeFrom": "2026-11-10T14:40:00Z",
+          "timeTo": "2026-11-10T14:40:00Z",
+          "sourceLink": null,
+          "injectionSuspected": false
+        },
+        {
+          "label": "E2",
+          "sourceKind": "KUBERNETES",
+          "query": {
+            "tool": "k8s.rollout_history",
+            "connection": "kubernetes",
+            "args": {
+              "cluster": "kind",
+              "namespace": "demo",
+              "deployment": "podinfo",
+              "since": "2026-11-10T13:40:00Z"
+            }
+          },
+          "status": "OK",
+          "resultSummary": "podinfo rolled out a new revision 3 minutes before the alert",
+          "resultBody": "[{\"kind\":\"rollout\",\"namespace\":\"demo\",\"deployment\":\"podinfo\",\"revision\":8,\"images\":[\"ghcr.io/stefanprodan/podinfo:6.6.1\"],\"change_cause\":null,\"created_at\":\"2026-11-10T14:37:00Z\"}]",
+          "timeFrom": null,
+          "timeTo": null,
+          "sourceLink": null,
+          "injectionSuspected": false
+        }
+      ]
+    },
+    "labelRootCause": "Deploy of podinfo 6.6.1 shipped a bad readiness config so new pods served 5xx",
+    "labelCategory": "DEPLOY"
+  },
+  {
+    "id": "01938a00-0000-7000-8000-00000000e103",
+    "origin": "SYNTHETIC",
+    "replayability": "REPLAYABLE",
+    "serviceKey": "podinfo",
+    "alertFixture": {
+      "clock": "2026-11-18T07:05:00Z",
+      "alerts": [
+        {
+          "name": "DemoHighErrorRate",
+          "severity": "CRITICAL",
+          "labels": {
+            "alertname": "DemoHighErrorRate",
+            "namespace": "demo",
+            "service": "podinfo"
+          },
+          "annotations": {
+            "summary": "podinfo 5xx rate above 5% (/status/500)"
+          },
+          "startsAt": "2026-11-18T07:05:00Z"
+        }
+      ],
+      "symptoms": "HTTP 500 on /status/500, 5xx rate above 5 percent after a rollout"
+    },
+    "evidenceFixture": {
+      "format": "roottrail.evidence-fixture.v1",
+      "items": [
+        {
+          "label": "E1",
+          "sourceKind": "METRICS",
+          "query": {
+            "tool": "metrics.range_query",
+            "connection": "prometheus",
+            "args": {
+              "dataSource": "prometheus",
+              "promql": "sum(rate(http_requests_total{service=\"podinfo\",status=~\"5..\"}[5m]))",
+              "start": "2026-11-18T07:05:00Z",
+              "end": "2026-11-18T07:05:00Z"
+            }
+          },
+          "status": "OK",
+          "resultSummary": "5xx rate 0.31 req/s",
+          "resultBody": "[{\"kind\":\"series\",\"labels\":{\"service\":\"podinfo\"},\"points\":[{\"timestamp\":\"2026-11-18T07:05:00Z\",\"value\":0.31}]}]",
+          "timeFrom": "2026-11-18T07:05:00Z",
+          "timeTo": "2026-11-18T07:05:00Z",
+          "sourceLink": null,
+          "injectionSuspected": false
+        },
+        {
+          "label": "E2",
+          "sourceKind": "KUBERNETES",
+          "query": {
+            "tool": "k8s.rollout_history",
+            "connection": "kubernetes",
+            "args": {
+              "cluster": "kind",
+              "namespace": "demo",
+              "deployment": "podinfo",
+              "since": "2026-11-18T06:05:00Z"
+            }
+          },
+          "status": "OK",
+          "resultSummary": "podinfo rolled out a new revision 3 minutes before the alert",
+          "resultBody": "[{\"kind\":\"rollout\",\"namespace\":\"demo\",\"deployment\":\"podinfo\",\"revision\":9,\"images\":[\"ghcr.io/stefanprodan/podinfo:6.6.2\"],\"change_cause\":null,\"created_at\":\"2026-11-18T07:02:00Z\"}]",
+          "timeFrom": null,
+          "timeTo": null,
+          "sourceLink": null,
+          "injectionSuspected": false
+        }
+      ]
+    },
+    "labelRootCause": "Rollout of podinfo 6.6.2 regressed the status handler",
+    "labelCategory": "DEPLOY"
+  }
+]

@@ -518,12 +518,17 @@ paths:
               type: object
               required: [bundle]
               properties:
-                bundle: { type: string, format: binary, description: 'zip with manifest.json, incidents.jsonl, attachments/ (historical-incident-import.v1.schema.json)' }
+                bundle: { type: string, format: binary, contentMediaType: application/octet-stream, description: 'zip with manifest.json, incidents.jsonl, attachments/ (historical-incident-import.v1.schema.json)' }
       responses:
         '202':
           content: { application/json: { schema: { $ref: '#/components/schemas/ImportRun' } } }
           description: Accepted; poll the run
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '413': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /api/v1/admin/imports/{id}:
     get:
       tags: [imports]
@@ -532,11 +537,16 @@ paths:
         '200':
           content: { application/json: { schema: { $ref: '#/components/schemas/ImportRun' } } }
           description: OK
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
 
   /api/v1/admin/memory-batches:
     get:
       tags: [imports]
-      summary: Incident memory promotion batches and their benchmark results (FR-042, research R22) - OPERATOR, AUDITOR
+      summary: Incident memory promotion batches and their benchmark results (FR-042, research R22) - OPERATOR, AUDITOR, waiver approvers
       parameters:
         - { name: status, in: query, schema: { type: string, enum: [OPEN, EVALUATING, PROMOTED, REJECTED] } }
         - { name: cursor, in: query, schema: { type: string } }
@@ -550,14 +560,24 @@ paths:
                   items: { type: array, items: { $ref: '#/components/schemas/MemoryPromotionBatch' } }
                   nextCursor: { type: [string, 'null'] }
           description: OK
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /api/v1/admin/memory-batches/{id}:
     get:
       tags: [imports]
+      summary: One memory promotion batch (FR-042) - OPERATOR, AUDITOR, waiver approvers
       parameters: [ { $ref: '#/components/parameters/Id' } ]
       responses:
         '200':
           content: { application/json: { schema: { $ref: '#/components/schemas/MemoryPromotionBatch' } } }
           description: OK
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /api/v1/admin/memory-batches/{id}/waiver-approvals:
     post:
       tags: [imports]
@@ -577,17 +597,21 @@ paths:
         '200':
           content: { application/json: { schema: { $ref: '#/components/schemas/MemoryPromotionBatch' } } }
           description: Approval recorded; batch PROMOTED when both approver groups have approved
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
 
   /api/v1/admin/benchmark-runs:
     get:
       tags: [imports]
-      summary: Replay-benchmark runs and reports per release (Principle IV, research R17) - OPERATOR, AUDITOR
+      summary: Replay-benchmark runs and reports per release (Principle IV, research R17) - OPERATOR, AUDITOR, waiver approvers
       parameters:
         - { name: suite, in: query, schema: { type: string, enum: [SYNTHETIC, PILOT, MEMORY_PROMOTION] } }
-        - { name: releaseVersion, in: query, schema: { type: string } }
+        - { name: releaseVersion, in: query, schema: { type: string, maxLength: 200 } }
         - { name: cursor, in: query, schema: { type: string } }
       responses:
         '200':
@@ -599,11 +623,29 @@ paths:
                   items: { type: array, items: { $ref: '#/components/schemas/BenchmarkRun' } }
                   nextCursor: { type: [string, 'null'] }
           description: OK
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /api/v1/admin/benchmark-runs/{id}:
+    get:
+      tags: [imports]
+      summary: One replay-benchmark run with its published report (Principle IV) - OPERATOR, AUDITOR, waiver approvers
+      parameters: [ { $ref: '#/components/parameters/Id' } ]
+      responses:
+        '200':
+          content: { application/json: { schema: { $ref: '#/components/schemas/BenchmarkRun' } } }
+          description: OK
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /api/v1/admin/benchmark-runs/{id}/waiver-approvals:
     post:
       tags: [imports]
       summary: Approve a waiver for a regressing release-gate run (Principle IV) - member of a configured approver group
-      description: Same approval rules as memory-batch waivers; gateStatus becomes WAIVED once both approver groups have approved, by two different users.
+      description: Same approval rules as memory-batch waivers (the caller's own SSO identity is recorded; no approver names are accepted from the request; AUDITOR is read-only). Only a PILOT run whose gateStatus is FAILED can be waived; gateStatus becomes WAIVED once both approver groups have approved, by two different users, and the release-gate hook then lets the upgrade proceed.
       parameters: [ { $ref: '#/components/parameters/Id' } ]
       requestBody:
         required: true
@@ -617,9 +659,14 @@ paths:
       responses:
         '200':
           content: { application/json: { schema: { $ref: '#/components/schemas/BenchmarkRun' } } }
-          description: Approval recorded
+          description: Approval recorded; gateStatus WAIVED when both approver groups have approved
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
 
   /api/v1/integrations/mattermost/actions:
     post:
@@ -672,6 +719,7 @@ paths:
                   roles: { type: array, items: { type: string, enum: [VIEWER, OPERATOR, AUDITOR] } }
                   services: { type: array, items: { type: string }, description: 'Service keys the user may see (all for AUDITOR), FR-040' }
                   waiverApprover: { type: boolean, description: 'True when the user belongs to one of roottrail.benchmark.waiver.approver-groups (may approve waivers, FR-042, FR-045)' }
+                  platformOperator: { type: boolean, description: 'True for an OPERATOR in roottrail.security.platform-operator-group (global actions: global kill switch, historical import)' }
           description: OK
 
   /auth/login:
@@ -867,15 +915,19 @@ components:
         nextSteps: { type: array, items: { type: string } }
     SimilarIncident:
       type: object
+      description: 'A similar past incident offered as a lead (FR-015, US6). Only promoted (ACTIVE) memory entries appear (FR-042).'
+      required: [memoryEntryId, similarity, matchingFeatures, disposition, hasPostmortemText]
       properties:
         memoryEntryId: { type: string, format: uuid }
-        provenance: { type: string, enum: [GRADED_INVESTIGATION, IMPORTED] }
+        provenance: { type: string, enum: [GRADED_INVESTIGATION, IMPORTED], description: 'IMPORTED is shown labelled "imported" (US6-4)' }
+        reference: { type: string, description: 'Short reference: the import sourceId (e.g. INC-1234) or "investigation <short id>"' }
         title: { type: string }
         occurredAt: { type: string, format: date-time }
         rootCause: { type: string }
-        link: { type: string, format: uri }
-        similarity: { type: number }
-        matchingFeatures: { type: array, items: { type: string } }
+        link: { type: string, format: uri, description: 'The original record (import) or the past investigation; http/https only, never fetched by RootTrail' }
+        similarity: { type: number, description: 'Cosine similarity of the incident signatures' }
+        rerankScore: { type: number, description: 'Deterministic re-score (alert-name overlap, category, labels, recency) the leads are ordered by' }
+        matchingFeatures: { type: array, items: { type: string }, description: 'name=value pairs, e.g. alertname=HighErrorRate, category=DEPLOY, namespace=shop' }
         disposition: { type: string, enum: [SUPPORTED_BY_EVIDENCE, CONTRADICTED, NOT_ASSESSED] }
         postmortemLink: { type: [string, 'null'], format: uri, description: 'Postmortem link attached when grading (FR-043) or from the import; never fetched by RootTrail' }
         hasPostmortemText: { type: boolean, description: 'A redacted postmortem text informed this lead (shown on the memory entry, not in the RCA)' }
@@ -1098,7 +1150,8 @@ components:
             callback), WEBHOOK_AUTH_REJECTED (intake token or allow-list failure),
             MEMORY_PROMOTION_DECIDED, ASSIST_GATE_WAIVER_APPROVED, ASSIST_GATE_WAIVER_EXPIRED,
             ASSIST_GATE_WAIVER_CANCELLED
-            (FR-045), LOGIN.
+            (FR-045), LOGIN, BENCHMARK_GATE_WAIVER_APPROVED (release-gate waiver approval,
+            Principle IV).
         targetType: { type: string }
         targetId: { type: string }
         investigationId: { type: [string, 'null'], format: uuid }
@@ -1110,21 +1163,39 @@ components:
       type: [object, 'null']
       properties:
         reason: { type: string }
-        approvals: { type: array, items: { type: object, properties: { subject: { type: string }, group: { type: string }, at: { type: string, format: date-time } } } }
+        approvals: { type: array, items: { type: object, properties: { subject: { type: string }, group: { type: string }, reason: { type: string, minLength: 3, maxLength: 2000, description: 'This approval''s reason, redacted' }, at: { type: string, format: date-time } } } }
     BenchmarkRun:
       type: object
+      description: One replay-benchmark run (data-model BenchmarkRun). Metadata, metrics and the published report only; no case content.
       properties:
         id: { type: string, format: uuid }
         suite: { type: string, enum: [SYNTHETIC, PILOT, MEMORY_PROMOTION] }
         releaseVersion: { type: string }
         modelRoutingVersion: { type: string }
+        status: { type: string, enum: [RUNNING, COMPLETED, FAILED], description: 'The run''s own lifecycle (FAILED e.g. when the kill switch stops it); gateStatus is the release gate' }
+        failureReason: { type: [string, 'null'] }
         startedAt: { type: string, format: date-time }
-        metrics: { type: object, additionalProperties: { type: number } }
+        finishedAt: { type: [string, 'null'], format: date-time }
+        caseCount: { type: integer }
+        metrics: { type: object, additionalProperties: { type: [number, 'null'] } }
         baselineRunId: { type: [string, 'null'], format: uuid }
-        regression: { type: boolean }
+        regression: { type: [boolean, 'null'] }
         gateStatus: { type: string, enum: [PENDING, PASSED, FAILED, WAIVED] }
         waiver: { $ref: '#/components/schemas/Waiver' }
         publishedAt: { type: [string, 'null'], format: date-time }
+        report:
+          type: [object, 'null']
+          description: The published per-release report (null until published); gatedMetrics holds the per-metric baseline, candidate and delta (top1, top3, citationValidity, injectionPassRate)
+          properties:
+            release: { type: string }
+            gateStatus: { type: string }
+            baselineRunId: { type: [string, 'null'], format: uuid }
+            baselineRelease: { type: [string, 'null'] }
+            gatedMetrics:
+              type: object
+              additionalProperties: { type: object, properties: { baseline: { type: [number, 'null'] }, candidate: { type: [number, 'null'] }, delta: { type: [number, 'null'] } } }
+            regressed: { type: array, items: { type: string } }
+            cases: { type: integer }
     MemoryPromotionBatch:
       type: object
       description: Batch promotion gate for incident memory (FR-042, data-model MemoryPromotionBatch). Metadata only, no memory content.
@@ -1154,19 +1225,21 @@ components:
         startedBy: { type: string }
         startedAt: { type: string, format: date-time }
         finishedAt: { type: [string, 'null'], format: date-time }
+        failureReason: { type: [string, 'null'], description: 'Reason code of a FAILED run (e.g. KILL_SWITCH_ACTIVE, MISSING_MANIFEST)' }
         counts:
           type: object
           properties:
             total: { type: integer }
             imported: { type: integer }
             updated: { type: integer }
+            unchanged: { type: integer, description: 'Records already imported with the same content (nothing written)' }
             skipped: { type: integer }
             benchmarkReplayable: { type: integer }
             benchmarkLabelOnly: { type: integer }
             redactions: { type: object, additionalProperties: { type: integer } }
         skipped:
           type: array
-          items: { type: object, properties: { line: { type: integer }, sourceId: { type: string }, reason: { type: string } } }
+          items: { type: object, properties: { line: { type: integer }, sourceId: { type: string }, reason: { type: string }, detail: { type: string, description: 'JSON pointer and failing schema keyword; never record content' } } }
     AlertmanagerWebhook:
       type: object
       description: Alertmanager webhook payload (version 4). Only fields used are listed; others ignored.

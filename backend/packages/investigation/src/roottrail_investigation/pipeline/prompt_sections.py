@@ -11,7 +11,7 @@ from collections.abc import Iterable
 
 from roottrail_domain.model import TracePhase
 from roottrail_investigation.pipeline.records import EvidenceRecord
-from roottrail_investigation.pipeline.run_context import RunContext
+from roottrail_investigation.pipeline.run_context import Lead, RunContext
 
 __all__ = ["evidence_blocks", "framing", "lead_blocks"]
 
@@ -74,15 +74,24 @@ def evidence_blocks(run: RunContext, items: Iterable[EvidenceRecord] | None = No
     return "Evidence:\n" + "\n".join(blocks)
 
 
-def lead_blocks(run: RunContext) -> str:
+def _lead_text(lead: Lead, *, with_postmortem: bool) -> str:
+    text = (
+        f"similarity={lead.similarity:.2f} category="
+        f"{lead.category.value if lead.category else '-'}\n{lead.text}"
+    )
+    if with_postmortem and lead.postmortem_text:
+        # The postmortem (FR-043) informs the lead only as data inside its block (R2, FR-008).
+        text += f"\nPostmortem (excerpt):\n{lead.postmortem_text}"
+    return text
+
+
+def lead_blocks(run: RunContext, *, with_postmortem: bool = False) -> str:
+    """Memory leads as data blocks; ``with_postmortem`` adds each lead's postmortem excerpt
+    (HYPOTHESIZE only)."""
     if not run.leads:
         return ""
     blocks = [
-        run.envelope.lead(
-            lead.lead_id,
-            f"similarity={lead.similarity:.2f} category="
-            f"{lead.category.value if lead.category else '-'}\n{lead.text}",
-        )
+        run.envelope.lead(lead.lead_id, _lead_text(lead, with_postmortem=with_postmortem))
         for lead in run.leads
     ]
     return "Similar past incidents (leads, not evidence):\n" + "\n".join(blocks)

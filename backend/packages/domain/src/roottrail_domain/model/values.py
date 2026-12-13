@@ -6,7 +6,7 @@ JSON forms use camelCase (e.g. `Investigation.usage` = `{wallClockMs, tokensIn, 
 
 from collections.abc import Mapping
 from decimal import Decimal
-from typing import Self
+from typing import Any, Literal, Self
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -216,19 +216,36 @@ class SimilarIncidentQuery(DomainValue):
 
     investigation_id: UUID
     service_id: UUID
+    service_key: str = ""
     alert_names: tuple[str, ...] = ()
     labels: Mapping[str, str] = Field(default_factory=dict[str, str])
     symptoms: str = ""
 
 
 class SimilarIncidentLead(DomainValue):
-    """A retrieved `ACTIVE` memory entry offered as a lead (untrusted data, never evidence)."""
+    """A retrieved `ACTIVE` memory entry offered as a lead (untrusted data, never evidence).
+
+    `summary` and `postmortem_text` are redacted, untrusted text: the pipeline offers them to the
+    analyst only inside the nonce-delimited data channel (R2, FR-008, FR-043). `source_link` and
+    `postmortem_url` are stored links, never fetched by RootTrail; `matching_features` says why the
+    entry is considered similar (shared alert names, category, labels; FR-015).
+    """
 
     memory_entry_id: UUID
     similarity: float = Field(ge=-1.0, le=1.0)
     rerank_score: float | None = None
     root_cause_category: RootCauseCategory | None = None
     summary: str = ""
+    provenance: Literal["GRADED_INVESTIGATION", "IMPORTED"] | None = None
+    reference: str = ""
+    """Short reference: the import `sourceId` (`INC-1234`) or the investigation's short id."""
+    title: str = ""
+    occurred_at: AwareDatetime | None = None
+    root_cause: str | None = None
+    source_link: str | None = None
+    postmortem_url: str | None = None
+    postmortem_text: str | None = None
+    matching_features: Mapping[str, Any] = Field(default_factory=dict[str, Any])
 
 
 class DeliveryReceipt(DomainValue):

@@ -132,6 +132,7 @@ class ContextPhase:
         query = SimilarIncidentQuery(
             investigation_id=run.investigation_id,
             service_id=run.service.id,
+            service_key=run.service.key,
             alert_names=tuple(dict.fromkeys(a.name for a in alerts)),
             labels=dict(primary.labels) if primary else {},
             symptoms=run.redact(render_alert_group(alerts))[:2000] if alerts else "",
@@ -144,6 +145,15 @@ class ContextPhase:
             await run.detector.observe(
                 run.investigation_id, TracePhase.CONTEXT, subject=lead_id, text=text
             )
+            # The postmortem is untrusted data like the summary (R2, FR-008, FR-043).
+            postmortem = run.redact(lead.postmortem_text) if lead.postmortem_text else None
+            if postmortem:
+                await run.detector.observe(
+                    run.investigation_id,
+                    TracePhase.CONTEXT,
+                    subject=f"{lead_id} postmortem",
+                    text=postmortem,
+                )
             leads.append(
                 Lead(
                     lead_id=lead_id,
@@ -152,6 +162,15 @@ class ContextPhase:
                     rerank_score=lead.rerank_score,
                     category=lead.root_cause_category,
                     text=text,
+                    postmortem_text=postmortem or None,
+                    provenance=lead.provenance,
+                    reference=run.redact(lead.reference),
+                    title=run.redact(lead.title),
+                    occurred_at=lead.occurred_at,
+                    root_cause=run.redact(lead.root_cause) if lead.root_cause else None,
+                    source_link=lead.source_link,
+                    postmortem_url=lead.postmortem_url,
+                    matching_features=dict(lead.matching_features),
                 )
             )
         return tuple(leads)

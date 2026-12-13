@@ -56,6 +56,10 @@ settings:
     waiver:
       # roottrail.benchmark.waiver.approver-groups: two distinct SSO groups (FR-042, FR-045)
       approverGroups: [tech-lead, product-lead]
+    releaseGate:
+      # roottrail.benchmark.release-gate.tolerance (0.0-0.05): allowed drop of top-1, top-3,
+      # citation validity and injection pass rate before the release gate FAILS (T175d)
+      tolerance: "0.0"
   postingMode:
     assistGate:
       # FR-044; below 0.50 / 20 only with global.profile local or test
@@ -76,6 +80,34 @@ settings:
     # plan P16: five-field cron, 10-10000 rows per table
     schedule: "0 4 1 * *"
     sampleSize: 200
+  memory:
+    promotion:
+      # roottrail.memory.promotion.* (FR-042, research R22, T175b): CronJob
+      # roottrail-memory-promotion schedule (five-field cron, at most hourly: a fixed minute),
+      # regression tolerance 0.0-0.05, and how long a batch may stay EVALUATING before the
+      # worker's bookkeeping fails it (1h-24h)
+      schedule: "0 2 * * *"
+      tolerance: "0.0"
+      evaluationTimeout: 6h
+  # roottrail.models (research R7; templates/_models.tpl): model profiles on the platform vLLM
+  # service, one route per task role, optional per-service overrides. Rendered as
+  # ROOTTRAIL__MODELS into roottrail-worker, the eval Job, the release-gate hook and the
+  # memory-promotion CronJob; never into roottrail-api (plan P15). API keys are never values:
+  # `apiKeySecretKey` (per profile) and `roleApiKeySecretKeys` (per role) name keys of the
+  # secrets.vllm Secret. Nothing is rendered while `profiles` is empty. Example:
+  #   profiles:
+  #     large-reasoner: {baseUrl: "http://vllm-large.vllm:8000/v1", model: "<model>",
+  #                      temperature: 0.1, maxTokens: 4096, apiKeySecretKey: large-reasoner}
+  #     embedder: {baseUrl: "http://vllm-embed.vllm:8000/v1", model: "<model>", dimensions: 1024}
+  #   routes: {planner: large-reasoner, analyst: large-reasoner, verifier: large-reasoner,
+  #            summarizer: large-reasoner, embedding: embedder}
+  models:
+    # Networks the model base URLs must resolve into; empty = the private ranges (R7)
+    allowedCidrs: []
+    profiles: {}
+    routes: {}
+    perServiceOverrides: {}
+    roleApiKeySecretKeys: {}
   kpi:
     storm:
       # SC-009
@@ -408,6 +440,56 @@ jobs:
       limits:
         cpu: 500m
         memory: 512Mi
+
+# Memory promotion benchmark CronJob roottrail-memory-promotion (T175b; research R22): the eval
+# image runs `roottrail-eval run --suite memory-promotion`; per-Job overrides of jobs.defaults.
+memoryPromotion:
+  enabled: true
+  activeDeadlineSeconds: 14400
+  backoffLimit: 0
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+# In-cluster pilot benchmark Job roottrail-eval (T175; research R17): the eval image runs
+# `roottrail-eval run --suite pilot` once per install/upgrade when enabled (re-run by hand with
+# `kubectl create job --from=job/roottrail-eval ...` or by re-applying); per-Job overrides.
+evalJob:
+  enabled: false
+  activeDeadlineSeconds: 14400
+  backoffLimit: 0
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+# Per-release benchmark gate, Helm pre-upgrade hook Job roottrail-release-gate (T175d; Principle
+# IV, research R17): `roottrail-eval run --suite pilot --release <release>` before the migration
+# hook; the upgrade fails unless the candidate's run is PASSED or WAIVED. Enabled in the pilot
+# environment (values-pilot.yaml). `release` defaults to the chart appVersion.
+releaseGate:
+  enabled: false
+  release: ""
+  # Helm hook weight: before roottrail-migrate, so a failing gate leaves the pilot schema untouched
+  hookWeight: "-10"
+  # roottrail_gate connects to the maintenance database to create/drop roottrail_gate_<release>
+  maintenanceDatabase: postgres
+  activeDeadlineSeconds: 14400
+  backoffLimit: 0
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
 
 # Alembic migration hook Job roottrail-migrate (plan P4; T055)
 migrate:

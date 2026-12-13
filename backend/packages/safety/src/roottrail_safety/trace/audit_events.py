@@ -26,6 +26,7 @@ __all__ = [
     "SYSTEM_ACTOR",
     "AlertSourceRateLimitedAudit",
     "AuditEvents",
+    "BenchmarkGateWaiverApprovalAudit",
     "CallbackRejectReason",
     "CallbackRejectedAudit",
     "DataSourceAudit",
@@ -37,6 +38,7 @@ __all__ = [
     "LoginAudit",
     "MatcherAudit",
     "MemoryPromotionAudit",
+    "MemoryWaiverApprovalAudit",
     "PostingModeAudit",
     "RejectionFloodSummaryAudit",
     "RetentionPurgeAudit",
@@ -210,6 +212,28 @@ class AlertSourceRateLimitedAudit(AuditPayload):
     services: tuple[uuid.UUID, ...] = ()
 
 
+class MemoryWaiverApprovalAudit(AuditPayload):
+    """One memory-promotion waiver approval (T175c): the approver's own subject and group and the
+    reason, already redacted (as ``WaiverApprovedAudit``)."""
+
+    approver: _Short
+    group: _Short
+    reason: Annotated[str, Field(min_length=3, max_length=2000)]
+
+
+class BenchmarkGateWaiverApprovalAudit(AuditPayload):
+    """One release-gate waiver approval of a FAILED pilot run (T175d, Principle IV): the
+    approver's own subject and group, the reason, already redacted, and whether this approval
+    completed the dual approval (the gate is then ``WAIVED``)."""
+
+    run_id: uuid.UUID
+    release: _Short
+    approver: _Short
+    group: _Short
+    reason: Annotated[str, Field(min_length=3, max_length=2000)]
+    waived: bool
+
+
 class MemoryPromotionAudit(AuditPayload):
     batch_id: uuid.UUID
     decision: Annotated[str, Field(pattern=r"^(PROMOTED|REJECTED)$")]
@@ -217,6 +241,12 @@ class MemoryPromotionAudit(AuditPayload):
     metric_deltas: Mapping[_Short, Decimal] = Field(default_factory=dict[str, Decimal])
     approvers: tuple[_Short, ...] = ()
     waived: bool = False
+    # T175b: a failed or halted run decides nothing (REJECTED without regression, entries moved
+    # to the open batch); entries still without an embedding are deferred to the open batch.
+    run_failed: bool = False
+    deferred_entries: Annotated[int, Field(ge=0)] = 0
+    # T175c: every waiver approval is audited; a first approval keeps the batch REJECTED.
+    approval: MemoryWaiverApprovalAudit | None = None
 
 
 class WaiverApprovedAudit(AuditPayload):
@@ -505,6 +535,19 @@ class AuditEvents:
             target_type="memory_promotion_batch",
             target_id=str(decision.batch_id),
             after=decision,
+        )
+
+    @staticmethod
+    def benchmark_gate_waiver_approved(
+        actor: str, role: Role | None, approval: BenchmarkGateWaiverApprovalAudit
+    ) -> AuditEventDraft:
+        return AuditEventDraft(
+            action=AuditAction.BENCHMARK_GATE_WAIVER_APPROVED,
+            actor=actor,
+            actor_role=role,
+            target_type="benchmark_run",
+            target_id=str(approval.run_id),
+            after=approval,
         )
 
     @staticmethod

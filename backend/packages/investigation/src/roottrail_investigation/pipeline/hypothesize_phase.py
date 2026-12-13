@@ -6,6 +6,10 @@ drops what still does not resolve), a ``category`` from the
 import ``rootCauseCategory`` enum (enforced by the schema) and an optional memory lead
 (``fromMemoryEntry``: the lead id ``M<n>`` or the memory entry id) that is kept only if it names
 a lead actually offered. A reply invalid twice fails soft: no hypotheses (FR-013).
+
+Memory leads (similar past incidents, FR-015) are offered as ``LEAD`` data blocks; only this phase
+also gets each lead's redacted postmortem excerpt, inside the same nonce-delimited block (R2,
+FR-008, FR-043, US6-6). A lead is a hint: the hypothesis must still cite current evidence.
 """
 
 import uuid
@@ -49,7 +53,7 @@ class HypothesizePhase:
             f" Citable evidence ids: {', '.join(sorted(citable, key=lambda s: int(s[1:])))}.",
             framing(run, phase),
             evidence_blocks(run),
-            lead_blocks(run),
+            lead_blocks(run, with_postmortem=True),
         ]
         try:
             reply = await self._caller.call(

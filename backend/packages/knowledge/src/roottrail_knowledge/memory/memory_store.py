@@ -153,6 +153,10 @@ class SqlMemoryStore:
     async def open_batch_id(self, db: SqlRunner) -> UUID:
         batch = (await db.execute(_OPEN_BATCH)).scalar_one_or_none()
         if batch is None:
+            # The promotion run (T175b) may have closed the batch while this statement waited for
+            # its row lock; its new OPEN batch is visible to the next statement's snapshot.
+            batch = (await db.execute(_OPEN_BATCH)).scalar_one_or_none()
+        if batch is None:
             msg = "no OPEN memory promotion batch"
             raise NoOpenBatchError(msg)
         return batch

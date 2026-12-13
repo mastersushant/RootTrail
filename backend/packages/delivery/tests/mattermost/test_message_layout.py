@@ -8,7 +8,7 @@ import pytest
 from pydantic import AnyUrl
 
 from roottrail_delivery.mattermost.message_layout import render_markdown, safe_text
-from roottrail_delivery.spi import AlertLine, EvidenceLink
+from roottrail_delivery.spi import AlertLine, EvidenceLink, SimilarIncidentLine
 from roottrail_delivery.testing.contract import sample_message
 
 _META = "\\[]()!*_`<>#|~"
@@ -92,3 +92,40 @@ def test_posted_message_has_only_roottrail_links() -> None:
     ]
     assert "attacker.example" not in text
     assert "@channel" not in text
+
+
+def test_similar_incidents_are_labelled_with_source_and_postmortem_links() -> None:
+    """US6-2/4, FR-043: "imported" label, the source and postmortem links, the mismatch noted;
+    a hostile reference stays inert and a hostile link cannot end its Markdown target."""
+    message = sample_message().model_copy(
+        update={
+            "similar": (
+                SimilarIncidentLine(
+                    reference="INC-1234",
+                    provenance="imported",
+                    occurred="2026-03",
+                    matched=("alertname=HighErrorRate", "category=DEPLOY"),
+                    url=AnyUrl("https://jira.example/browse/INC-1234"),
+                    postmortem_url=AnyUrl("https://wiki.example/pm/1)[x](https://evil.example"),
+                    contradicted=True,
+                ),
+                SimilarIncidentLine(
+                    reference="[pwn](https://attacker.example)",
+                    provenance="graded",
+                    occurred="2026-11",
+                ),
+            )
+        }
+    )
+
+    text = render_markdown(message)
+
+    [line] = [x for x in text.splitlines() if x.startswith("**Similar incidents:**")]
+    assert line.startswith(
+        "**Similar incidents:** [INC-1234](https://jira.example/browse/INC-1234)"
+        " (imported, 2026-03) - matched: alertname=HighErrorRate, category=DEPLOY"
+        " - contradicted by current evidence - [postmortem](https://wiki.example/pm/1%29%5Bx%5D%28"
+    )
+    graded = line.split("; ", 1)[1]
+    assert graded.endswith("(graded, 2026-11)")
+    assert_inert(graded.removesuffix(" (graded, 2026-11)"))

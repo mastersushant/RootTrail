@@ -1,0 +1,8 @@
+{
+  "schemaVersion": "1.0",
+  "exportedAt": "2026-12-01T09:00:00Z",
+  "exportedBy": "sre-platform",
+  "sourceSystems": ["jira", "confluence"],
+  "services": ["demo", "legacy-billing"],
+  "notes": "Synthetic sample bundle (T174, quickstart V9). The canary secret is injected by package_bundle.py."
+}

@@ -35,15 +35,7 @@ METHODS: Final = ("get", "put", "post", "delete", "patch", "head", "options", "t
 DOC_KEYS: Final = frozenset({"title", "description", "examples", "example", "$comment", "summary"})
 
 # Contract operations implemented by later tasks (tasks.md). Remove an entry when its route lands.
-PENDING: Final[Mapping[tuple[str, str], str]] = {
-    ("post", "/api/v1/admin/imports"): "T164",
-    ("get", "/api/v1/admin/imports/{id}"): "T164",
-    ("get", "/api/v1/admin/memory-batches"): "T175c",
-    ("get", "/api/v1/admin/memory-batches/{id}"): "T175c",
-    ("post", "/api/v1/admin/memory-batches/{id}/waiver-approvals"): "T175c",
-    ("get", "/api/v1/admin/benchmark-runs"): "T175d",
-    ("post", "/api/v1/admin/benchmark-runs/{id}/waiver-approvals"): "T175d",
-}
+PENDING: Final[Mapping[tuple[str, str], str]] = {}
 
 Doc = Mapping[str, Any]
 Operation = tuple[str, str]

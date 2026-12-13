@@ -17,6 +17,8 @@ export interface CurrentUser {
   services: readonly string[];
   /** Member of a `roottrail.benchmark.waiver.approver-groups` group (may approve waivers). */
   waiverApprover: boolean;
+  /** OPERATOR in `roottrail.security.platform-operator-group` (global kill switch, imports). */
+  platformOperator: boolean;
 }
 
 export type SessionState = { status: "authenticated"; user: CurrentUser } | { status: "anonymous" };
@@ -44,7 +46,8 @@ function toCurrentUser(body: unknown): CurrentUser {
       ? me["displayName"]
       : me["subject"];
   const waiverApprover = me["waiverApprover"] === true;
-  return { subject: me["subject"], displayName, roles, services, waiverApprover };
+  const platformOperator = me["platformOperator"] === true;
+  return { subject: me["subject"], displayName, roles, services, waiverApprover, platformOperator };
 }
 
 /** Who is signed in: `anonymous` on 401, otherwise the user from `/api/v1/me`. */
@@ -96,6 +99,10 @@ export interface NavItem {
   label: string;
   href: string;
   roles: readonly Role[];
+  /** Shown only to platform operators (`platformOperator` of GET /me). */
+  platformOperatorOnly?: boolean;
+  /** Also shown to waiver approvers (`waiverApprover` of GET /me), whatever their role. */
+  waiverApprovers?: boolean;
 }
 
 /**
@@ -109,12 +116,29 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { label: "KPIs", href: "/kpis", roles: ALL_ROLES },
   { label: "Services", href: "/services", roles: ALL_ROLES },
   { label: "Kill switch", href: "/kill-switch", roles: ["OPERATOR", "AUDITOR"] },
-  { label: "Imports", href: "/admin/imports", roles: ["OPERATOR", "AUDITOR"] },
-  { label: "Memory & benchmarks", href: "/admin/memory", roles: ["OPERATOR", "AUDITOR"] },
+  // Imports need OPERATOR plus the platform-operator group (`platformOperator` of GET /me, T176).
+  { label: "Imports", href: "/admin/imports", roles: ["OPERATOR"], platformOperatorOnly: true },
+  // Waiver approvers (e.g. a VIEWER tech lead) must see what they approve (T175c, T175d).
+  {
+    label: "Memory & benchmarks",
+    href: "/admin/memory",
+    roles: ["OPERATOR", "AUDITOR"],
+    waiverApprovers: true,
+  },
+  {
+    label: "Release benchmarks",
+    href: "/admin/benchmarks",
+    roles: ["OPERATOR", "AUDITOR"],
+    waiverApprovers: true,
+  },
   // OPERATOR sees the audit events of its own services, AUDITOR all of them (T116).
   { label: "Audit", href: "/audit", roles: ["OPERATOR", "AUDITOR"] },
 ];
 
 export function navigationFor(user: CurrentUser): NavItem[] {
-  return NAV_ITEMS.filter((item) => hasAnyRole(user, item.roles));
+  return NAV_ITEMS.filter(
+    (item) =>
+      (hasAnyRole(user, item.roles) || (item.waiverApprovers === true && user.waiverApprover)) &&
+      (item.platformOperatorOnly !== true || user.platformOperator),
+  );
 }

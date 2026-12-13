@@ -1,9 +1,10 @@
 """State shared by the phases of one investigation run."""
 
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Any
 
 from roottrail_connectors.spi import TimeRange
 from roottrail_domain.clock import Clock
@@ -48,6 +49,16 @@ class Lead:
     rerank_score: float | None
     category: RootCauseCategory | None
     text: str
+    postmortem_text: str | None = None
+    """Redacted postmortem excerpt; offered only inside the data channel (R2, FR-043)."""
+    provenance: str | None = None
+    reference: str = ""
+    title: str = ""
+    occurred_at: datetime | None = None
+    root_cause: str | None = None
+    source_link: str | None = None
+    postmortem_url: str | None = None
+    matching_features: Mapping[str, Any] = field(default_factory=dict[str, Any])
 
 
 class EvidenceBook:

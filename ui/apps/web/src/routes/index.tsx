@@ -6,6 +6,9 @@ import { KillSwitchPage } from "../features/killswitch/KillSwitchPage";
 import { KpiDashboard } from "../features/kpis/KpiDashboard";
 import { QueuePage } from "../features/queue/QueuePage";
 import { rootRoute } from "./__root";
+import { benchmarkRunsRoute } from "./admin/benchmarks";
+import { importsRoute } from "./admin/imports";
+import { memoryBatchesRoute } from "./admin/memory";
 import { investigationDetailRoute } from "./investigations/$id";
 import { investigationsRoute } from "./investigations/index";
 import { serviceSettingsRoute } from "./services/$key";
@@ -66,4 +69,9 @@ export const routeTree = rootRoute.addChildren([
   queueRoute,
   servicesRoute,
   serviceSettingsRoute,
+  // US6 historical import (T176) and memory promotion batches (T175c)
+  importsRoute,
+  memoryBatchesRoute,
+  // Release benchmarks and their waivers (T175d)
+  benchmarkRunsRoute,
 ]);

@@ -110,7 +110,10 @@ function Set-RootTrailEnvironment {
     # out; with thinking off the same call takes about 20 s / 1000 tokens). max-tokens 4096 is
     # ample for every structured reply (a full plan is about 1000 tokens); timeout-seconds 300
     # bounds one call (the service wall clock is 900 s).
+    # allowed-cidrs is spelled out because roottrail-eval (memory-promotion, pilot suites) has no
+    # local-profile loopback allowance of its own; the app accepts these only with ROOTTRAIL_PROFILE=local.
     $env:ROOTTRAIL__MODELS = ConvertTo-CompactJson @{
+        'allowed-cidrs' = @('127.0.0.0/8', '::1/128')
         profiles = @{
             local    = @{ 'base-url' = $script:OllamaUrl; model = $script:OllamaModel; 'max-tokens' = 4096; 'timeout-seconds' = 300; reasoning = 'off' }
             embedder = @{ 'base-url' = $script:OllamaUrl; model = $script:OllamaEmbeddingModel; dimensions = 1024 }

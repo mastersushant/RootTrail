@@ -1,0 +1,64 @@
+{{- /*
+In-cluster pilot benchmark Job roottrail-eval (T175; research R17, Principle IV). The eval image
+runs `roottrail-eval run --suite pilot`: it reads benchmark_case, replays every active case and
+writes benchmark_run/benchmark_result. Benchmark code stays out of the runtime image. Shared Job
+defaults (_job-defaults.tpl); own ServiceAccount without Kubernetes API rights and without a
+token; only the runtime roottrail_app DB Secret (never the migrator role, plan P1), the vLLM API
+keys and the redaction HMAC key (the retrieval query is redacted before it is embedded). The
+kill switch stops a run within 10 s and fails it (research R11). Egress: Postgres and the platform
+vLLM only (networkpolicy.yaml, component eval).
+*/ -}}
+{{- if .Values.evalJob.enabled }}
+{{- $secrets := list
+  (list "redaction-hmac" .Values.secrets.redactionHmac)
+  (list "vllm" .Values.secrets.vllm) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: roottrail-eval
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "eval") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: roottrail-eval
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "eval") | nindent 4 }}
+spec:
+  {{- include "roottrail.job.spec" (dict "ctx" . "job" .Values.evalJob) | nindent 2 }}
+  template:
+    metadata:
+      labels:
+        {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "eval") | nindent 8 }}
+    spec:
+      {{- include "roottrail.job.podSpec" (dict "ctx" . "serviceAccount" "roottrail-eval") | nindent 6 }}
+      {{- with .Values.images.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: eval
+          image: {{ include "roottrail.image" (dict "image" .Values.images.eval "ctx" .) }}
+          {{- include "roottrail.job.container" (dict "ctx" . "job" .Values.evalJob) | nindent 10 }}
+          command: ["roottrail-eval", "run", "--suite", "pilot"]
+          envFrom:
+            # Kill-switch staleness and the governance settings
+            - configMapRef:
+                name: roottrail-config
+          env:
+            - name: ROOTTRAIL_PROFILE
+              value: {{ .Values.global.profile | quote }}
+            - name: ROOTTRAIL_RELEASE
+              value: {{ .Chart.AppVersion | quote }}
+            {{- include "roottrail.dbUrlEnv" (dict "ctx" . "role" "app" "env" "ROOTTRAIL__DB__URL") | trim | nindent 12 }}
+            # roottrail.models and the vLLM API keys (_models.tpl)
+            {{- include "roottrail.modelsEnv" . | trim | nindent 12 }}
+          volumeMounts:
+            {{- include "roottrail.job.tmpMount" . | nindent 12 }}
+            {{- include "roottrail.secretMounts" (dict "secrets" $secrets) | trim | nindent 12 }}
+      volumes:
+        {{- include "roottrail.job.tmpVolume" . | nindent 8 }}
+        {{- include "roottrail.secretVolumes" (dict "secrets" $secrets) | trim | nindent 8 }}
+{{- end }}

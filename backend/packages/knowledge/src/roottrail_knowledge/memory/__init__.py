@@ -18,6 +18,10 @@ from roottrail_knowledge.memory.signature import (
     SignatureParts,
     canonical_signature,
 )
+from roottrail_knowledge.memory.similar_incident_retriever import (
+    ReplayMemoryView,
+    SimilarIncidentRetriever,
+)
 
 __all__ = [
     "MEMORY_EMBEDDING_INTERVAL",
@@ -30,7 +34,9 @@ __all__ = [
     "MemoryWriter",
     "NewMemoryEntry",
     "NoOpenBatchError",
+    "ReplayMemoryView",
     "SignatureParts",
+    "SimilarIncidentRetriever",
     "SqlMemoryStore",
     "canonical_signature",
     "superseded_entry_id",

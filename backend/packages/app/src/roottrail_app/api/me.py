@@ -24,6 +24,10 @@ class Me(BaseModel):
         description="True when the user belongs to one of roottrail.benchmark.waiver."
         "approver-groups (may approve waivers, FR-042, FR-045)"
     )
+    platform_operator: bool = Field(
+        description="True for an OPERATOR in roottrail.security.platform-operator-group "
+        "(global actions: global kill switch, historical import)"
+    )
 
 
 @router.get(
@@ -41,4 +45,5 @@ async def me(principal: PrincipalDep, services: SecurityDep) -> Me:
         roles=[role for role in ROLE_ORDER if role in caller.roles],
         services=await services.service_keys.keys(scope),
         waiver_approver=bool(caller.groups & services.waiver_approver_groups),
+        platform_operator=principal.is_platform_operator,
     )

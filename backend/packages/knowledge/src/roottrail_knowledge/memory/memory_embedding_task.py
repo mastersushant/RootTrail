@@ -23,6 +23,7 @@ from typing import Final, Protocol
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from roottrail_domain.clock import Clock
+from roottrail_knowledge.memory.bounded_embedding import bounded_embed
 from roottrail_knowledge.memory.memory_entry import PendingEmbedding
 from roottrail_knowledge.memory.memory_store import SqlMemoryStore
 from roottrail_llm.messages import EmbeddingReply
@@ -101,7 +102,12 @@ class MemoryEmbeddingTask:
                 break
             sendable = self._guarded(todo, skipped)
             if sendable:
-                embedded += await self._embed(sendable)
+                try:
+                    embedded += await self._embed(sendable)
+                except TimeoutError:
+                    # The entries stay unembedded; the next tick (or the promotion run) retries.
+                    _log.warning("memory embedding timed out", extra={"entries": len(sendable)})
+                    break
             if len(pending) < limit:
                 break
         return embedded
@@ -124,7 +130,7 @@ class MemoryEmbeddingTask:
         return sendable
 
     async def _embed(self, entries: Sequence[PendingEmbedding]) -> int:
-        reply = await self._embedder.embed([e.signature_text for e in entries])
+        reply = await bounded_embed(self._embedder, [e.signature_text for e in entries])
         if len(reply.vectors) != len(entries):
             msg = f"{len(reply.vectors)} vectors for {len(entries)} texts"
             raise ValueError(msg)

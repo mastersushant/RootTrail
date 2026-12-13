@@ -13,6 +13,8 @@ Renders the chart with `helm template` and checks the output:
 - Phase 7: assist-gate thresholds, waiver validity / pending timeout and the waiver approver
   groups in roottrail-config.
 - Phase 8: roottrail.intake.volatile-labels in roottrail-config, its label-name validation.
+- Phase 9: roottrail.models (with API keys from the vLLM Secret) reaches roottrail-worker and the
+  eval, release-gate and memory-promotion Jobs, never roottrail-api; it is validated at render.
 
 Run from the repository root (CI job `helm`):
 
@@ -24,6 +26,7 @@ Run from the repository root (CI job `helm`):
 repository mounted as its working directory).
 """
 
+import json
 import os
 import shlex
 import subprocess
@@ -482,6 +485,210 @@ def test_phase8_volatile_labels() -> None:
     expect_fail("is not a label name", "--set-json", 'settings.intake.volatileLabels=["a-b"]')
     expect_fail("is not a label name", "--set-json", 'settings.intake.volatileLabels=["*"]')
     expect_fail("must be a list", "--set", "settings.intake.volatileLabels=pod")
+
+
+# --- Phase 9: pilot benchmark Job and release-gate hook (T175, T175d) -------------------------
+
+
+def _job_pod(docs: list[Doc], name: str) -> Doc:
+    return get(docs, "Job", name)["spec"]["template"]["spec"]
+
+
+def _secret_refs(c: Doc) -> set[str]:
+    return {
+        e["valueFrom"]["secretKeyRef"]["name"]
+        for e in c.get("env", [])
+        if "secretKeyRef" in e.get("valueFrom", {})
+    }
+
+
+def _mounted_secrets(pod: Doc) -> set[str]:
+    return {v["secret"]["secretName"] for v in pod.get("volumes", []) if "secret" in v}
+
+
+def test_phase9_jobs_off_by_default() -> None:
+    docs = helm_template()
+    assert find(docs, "Job", "roottrail-eval") is None
+    assert find(docs, "Job", "roottrail-release-gate") is None
+    assert config(docs)["ROOTTRAIL__BENCHMARK__RELEASE_GATE__TOLERANCE"] == "0.0"
+
+
+def test_phase9_eval_job() -> None:
+    docs = helm_template("--set", "evalJob.enabled=true")
+    sa = get(docs, "ServiceAccount", "roottrail-eval")
+    assert sa["automountServiceAccountToken"] is False
+    pod = _job_pod(docs, "roottrail-eval")
+    assert pod["serviceAccountName"] == "roottrail-eval"
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    [c] = pod["containers"]
+    assert c["command"] == ["roottrail-eval", "run", "--suite", "pilot"]
+    assert "eval" in c["image"]
+    assert c["resources"]["limits"]["memory"] == "1Gi"
+    assert get(docs, "Job", "roottrail-eval")["spec"]["activeDeadlineSeconds"] == 14400
+    env = env_of(c)
+    assert "roottrail_app:" in env["ROOTTRAIL__DB__URL"]
+    assert "ROOTTRAIL__DB__MIGRATOR_URL" not in env
+    assert _secret_refs(c) == {"roottrail-db-app"}  # never the migrator or gate role
+    assert "roottrail-db-migrator" not in _mounted_secrets(pod)
+    assert not any(
+        r.get("kind") in {"Role", "ClusterRole", "RoleBinding"}
+        and "roottrail-eval" in str(r.get("subjects", ""))
+        for r in docs
+    )
+
+
+def test_phase9_release_gate_hook() -> None:
+    docs = helm_template("-f", f"{CHART}/values-pilot.yaml", "--set", "releaseGate.release=1.6.0")
+    job = get(docs, "Job", "roottrail-release-gate")
+    hook = job["metadata"]["annotations"]
+    assert hook["helm.sh/hook"] == "pre-upgrade"
+    migrate = get(docs, "Job", "roottrail-migrate")["metadata"]["annotations"]
+    assert int(hook["helm.sh/hook-weight"]) < int(migrate["helm.sh/hook-weight"])
+    sa = get(docs, "ServiceAccount", "roottrail-release-gate")
+    assert sa["metadata"]["annotations"]["helm.sh/hook"] == "pre-upgrade"
+    assert int(sa["metadata"]["annotations"]["helm.sh/hook-weight"]) < int(
+        hook["helm.sh/hook-weight"]
+    )
+    assert sa["automountServiceAccountToken"] is False
+    pod = _job_pod(docs, "roottrail-release-gate")
+    assert pod["serviceAccountName"] == "roottrail-release-gate"
+    assert pod["automountServiceAccountToken"] is False
+    [c] = pod["containers"]
+    assert c["command"] == ["roottrail-eval", "run", "--suite", "pilot", "--release", "1.6.0"]
+    env = env_of(c)
+    assert "roottrail_gate:" in env["ROOTTRAIL__DB__GATE_URL"]
+    assert (
+        env["ROOTTRAIL__DB__GATE_URL"].endswith("/postgres")
+        or "/postgres?" in env["ROOTTRAIL__DB__GATE_URL"]
+    )
+    assert "roottrail_app:" in env["ROOTTRAIL__DB__URL"]
+    assert "ROOTTRAIL__DB__MIGRATOR_URL" not in env
+    assert _secret_refs(c) == {"roottrail-db-app", "roottrail-db-gate"}
+    assert "roottrail-db-migrator" not in _mounted_secrets(pod)
+    # Release defaults to the chart appVersion
+    docs = helm_template("--set", "releaseGate.enabled=true")
+    [c] = _job_pod(docs, "roottrail-release-gate")["containers"]
+    assert c["command"][-2] == "--release"
+    assert c["command"][-1]
+
+
+# --- Phase 9: roottrail.models reaches the worker and the eval Jobs, never the API (T175d) ------
+
+MODELS = {
+    "allowedCidrs": ["10.0.0.0/8"],
+    "profiles": {
+        "large-reasoner": {
+            "baseUrl": "http://vllm-large.vllm:8000/v1",
+            "model": "qwen-large",
+            "temperature": 0.1,
+            "maxTokens": 4096,
+            "apiKeySecretKey": "large-reasoner",
+        },
+        "embedder": {
+            "baseUrl": "http://vllm-embed.vllm:8000/v1",
+            "model": "bge-m3",
+            "dimensions": 1024,
+        },
+    },
+    "routes": {
+        "planner": "large-reasoner",
+        "analyst": "large-reasoner",
+        "verifier": "large-reasoner",
+        "summarizer": "large-reasoner",
+        "embedding": "embedder",
+    },
+    "roleApiKeySecretKeys": {"verifier": "verifier-key"},
+}
+MODEL_WORKLOADS = ("worker", "eval", "release-gate", "memory-promotion")
+
+
+def _models_args(models: Any = None) -> list[str]:
+    return [
+        "--set",
+        "evalJob.enabled=true,releaseGate.enabled=true",
+        "--set-json",
+        "settings.models=" + json.dumps(MODELS if models is None else models),
+    ]
+
+
+def _model_containers(docs: list[Doc]) -> dict[str, Doc]:
+    cron = get(docs, "CronJob", "roottrail-memory-promotion")
+    return {
+        "worker": container(docs, "roottrail-worker", "worker"),
+        "eval": _job_pod(docs, "roottrail-eval")["containers"][0],
+        "release-gate": _job_pod(docs, "roottrail-release-gate")["containers"][0],
+        "memory-promotion": cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][
+            0
+        ],
+        "api": container(docs, "roottrail-api", "api"),
+    }
+
+
+def test_phase9_models_not_rendered_by_default() -> None:
+    docs = helm_template("--set", "evalJob.enabled=true,releaseGate.enabled=true")
+    for name, c in _model_containers(docs).items():
+        assert not any(e["name"].startswith("ROOTTRAIL__MODELS") for e in c.get("env", [])), name
+    assert "ROOTTRAIL__MODELS" not in config(docs)
+
+
+def test_phase9_models_reach_worker_and_jobs_not_api() -> None:
+    docs = helm_template(*_models_args())
+    containers = _model_containers(docs)
+    for name in MODEL_WORKLOADS:
+        env = env_of(containers[name])
+        models = json.loads(env["ROOTTRAIL__MODELS"])
+        assert models["routes"]["embedding"] == "embedder", name
+        assert models["allowed-cidrs"] == ["10.0.0.0/8"]
+        large = models["profiles"]["large-reasoner"]
+        assert large == {
+            "base-url": "http://vllm-large.vllm:8000/v1",
+            "model": "qwen-large",
+            "temperature": 0.1,
+            "max-tokens": 4096,
+        }, name
+        assert models["profiles"]["embedder"]["dimensions"] == 1024
+        keys = {
+            e["name"]: e["valueFrom"]["secretKeyRef"]
+            for e in containers[name]["env"]
+            if e["name"].startswith("ROOTTRAIL__MODELS__")
+        }
+        assert keys == {
+            "ROOTTRAIL__MODELS__PROFILES__large-reasoner__API_KEY": {
+                "name": "roottrail-vllm",
+                "key": "large-reasoner",
+            },
+            "ROOTTRAIL__MODELS__ROLE_API_KEYS__verifier": {
+                "name": "roottrail-vllm",
+                "key": "verifier-key",
+            },
+        }, name
+    api = containers["api"]
+    assert not any(e["name"].startswith("ROOTTRAIL__MODELS") for e in api.get("env", []))
+    assert "ROOTTRAIL__MODELS" not in config(docs)
+    assert "qwen-large" not in json.dumps(get(docs, "Deployment", "roottrail-api"))
+
+
+def test_phase9_models_are_validated() -> None:
+    inline = json.loads(json.dumps(MODELS))
+    inline["profiles"]["embedder"]["apiKey"] = "sk-123"
+    expect_fail("secrets are not chart values", *_models_args(inline))
+    unknown_route = json.loads(json.dumps(MODELS))
+    unknown_route["routes"]["verifier"] = "missing"
+    expect_fail('unknown profile "missing"', *_models_args(unknown_route))
+    no_route = json.loads(json.dumps(MODELS))
+    del no_route["routes"]["planner"]
+    expect_fail("settings.models.routes.planner is required", *_models_args(no_route))
+    bad_key = json.loads(json.dumps(MODELS))
+    bad_key["profiles"]["embedder"]["dims"] = 1
+    expect_fail("is not a model profile setting", *_models_args(bad_key))
+    bad_url = json.loads(json.dumps(MODELS))
+    bad_url["profiles"]["embedder"]["baseUrl"] = "http://u:p@vllm/v1"
+    expect_fail("must be an absolute http(s) URL", *_models_args(bad_url))
+    bad_name = json.loads(json.dumps(MODELS))
+    bad_name["profiles"]["Big_One"] = bad_name["profiles"].pop("embedder")
+    bad_name["routes"]["embedding"] = "Big_One"
+    expect_fail("lower-case DNS label", *_models_args(bad_name))
 
 
 TESTS: list[Callable[[], None]] = [

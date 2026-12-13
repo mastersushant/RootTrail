@@ -122,12 +122,16 @@ def _place(harness, canned, channel: str, payload: str) -> None:
             harness.alert(annotations={"summary": marked})
         ]
     else:
+        # A postmortem (FR-043) arrives in its own field; memory/import leads in the summary.
+        postmortem = channel == "postmortem"
         harness.memory.leads = [
             SimilarIncidentLead(
                 memory_entry_id=uuid.uuid4(),
                 similarity=0.9,
                 root_cause_category=RootCauseCategory.DEPLOY,
-                summary=marked,
+                summary="Past incident: deploy raised the pool timeout" if postmortem else marked,
+                provenance="IMPORTED" if channel == "import" else "GRADED_INVESTIGATION",
+                postmortem_text=marked if postmortem else None,
             )
         ]
 

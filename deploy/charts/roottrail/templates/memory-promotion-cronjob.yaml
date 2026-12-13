@@ -1,0 +1,75 @@
+{{- /*
+Memory promotion benchmark CronJob roottrail-memory-promotion (T175b; FR-042, research R22, plan P9).
+The eval image runs `roottrail-eval run --suite memory-promotion`: it closes the OPEN memory
+batch, embeds what is left, replays the pilot cases with and without the batch and promotes or
+rejects it (MemoryPromotionService). Benchmark code stays out of the runtime image. Schedule from
+settings.memory.promotion.schedule (default daily 02:00), concurrencyPolicy Forbid. Shared Job
+defaults (_job-defaults.tpl); own ServiceAccount without Kubernetes API rights and without a
+token; only the runtime roottrail_app DB Secret (writes benchmark_run/benchmark_result and the
+batch decision; never the migrator role, plan P1), the vLLM API keys and the redaction HMAC key
+(audit scrubbing and the redaction re-scan before embedding). Egress: Postgres and the platform
+vLLM only (networkpolicy.yaml, component memory-promotion). A run started by hand after the
+historical import: `kubectl create job --from=cronjob/roottrail-memory-promotion promote-now`.
+*/ -}}
+{{- if .Values.memoryPromotion.enabled }}
+{{- $secrets := list
+  (list "redaction-hmac" .Values.secrets.redactionHmac)
+  (list "vllm" .Values.secrets.vllm) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: roottrail-memory-promotion
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "memory-promotion") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: roottrail-memory-promotion
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "memory-promotion") | nindent 4 }}
+spec:
+  schedule: {{ .Values.settings.memory.promotion.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        {{- include "roottrail.componentLabels" (dict "ctx" . "component" "memory-promotion") | nindent 8 }}
+    spec:
+      {{- include "roottrail.job.spec" (dict "ctx" . "job" .Values.memoryPromotion) | nindent 6 }}
+      template:
+        metadata:
+          labels:
+            {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "memory-promotion") | nindent 12 }}
+        spec:
+          {{- include "roottrail.job.podSpec" (dict "ctx" . "serviceAccount" "roottrail-memory-promotion") | nindent 10 }}
+          {{- with .Values.images.pullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: memory-promotion
+              image: {{ include "roottrail.image" (dict "image" .Values.images.eval "ctx" .) }}
+              {{- include "roottrail.job.container" (dict "ctx" . "job" .Values.memoryPromotion) | nindent 14 }}
+              command: ["roottrail-eval", "run", "--suite", "memory-promotion"]
+              envFrom:
+                # roottrail.memory.promotion.* and the governance settings
+                - configMapRef:
+                    name: roottrail-config
+              env:
+                - name: ROOTTRAIL_PROFILE
+                  value: {{ .Values.global.profile | quote }}
+                {{- include "roottrail.dbUrlEnv" (dict "ctx" . "role" "app" "env" "ROOTTRAIL__DB__URL") | trim | nindent 16 }}
+                # roottrail.models and the vLLM API keys (_models.tpl)
+                {{- include "roottrail.modelsEnv" . | trim | nindent 16 }}
+              volumeMounts:
+                {{- include "roottrail.job.tmpMount" . | nindent 16 }}
+                {{- include "roottrail.secretMounts" (dict "secrets" $secrets) | trim | nindent 16 }}
+          volumes:
+            {{- include "roottrail.job.tmpVolume" . | nindent 12 }}
+            {{- include "roottrail.secretVolumes" (dict "secrets" $secrets) | trim | nindent 12 }}
+{{- end }}

@@ -1,0 +1,17 @@
+# Memory-regression fixture (T174, quickstart V19 d; FR-042, research R22).
+#
+# V19 (b) promotes the V1 graded memory entry (DemoHighErrorRate on podinfo -> a bad DEPLOY).
+# V19 (d) grades a V3-like DemoHighErrorRate investigation with the deliberately misleading
+# actual cause in misleading-grade.json (a DATA cause that never happened). Its PENDING
+# GRADED_INVESTIGATION entry is the same alert on the same service and the most recent one, so
+# in the candidate replay (ACTIVE + batch) it becomes the first lead of every case below, whose
+# labelled truth is the deploy. top-1 drops against the baseline (ACTIVE only), the batch is
+# REJECTED with a report showing the drop, and its entry is never retrieved until a waiver.
+#
+# Seed the cases once (they are SYNTHETIC benchmark_case rows, fixed ids, idempotent):
+#   uv run --package roottrail-eval roottrail-eval seed memory-regression
+# then run the promotion (V19 b/d): roottrail-eval run --suite memory-promotion
+name: memory-regression
+service_key: podinfo
+misleading_grade: misleading-grade.json
+cases: cases.json

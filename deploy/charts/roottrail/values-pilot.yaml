@@ -87,3 +87,8 @@ networkPolicy:
       to: []
     alertmanager:
       to: []
+
+# Per-release benchmark gate (T175d, Principle IV): every upgrade of the pilot runs the pilot
+# suite first; a regression without a waiver fails the upgrade
+releaseGate:
+  enabled: true

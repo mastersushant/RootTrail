@@ -102,6 +102,7 @@ async def test_full_login_rotates_the_session_id_and_sets_csrf_cookie(harness: H
         "roles": ["VIEWER", "OPERATOR"],
         "services": ["checkout", "payments"],
         "waiverApprover": False,
+        "platformOperator": False,
     }
 
 
@@ -125,6 +126,17 @@ async def test_me_reports_waiver_approvers(harness: Harness) -> None:
     assert (await harness.client.get("/api/v1/me")).json()["waiverApprover"] is True
     await harness.login(["ops", "platform"])
     assert (await harness.client.get("/api/v1/me")).json()["waiverApprover"] is False
+
+
+async def test_me_reports_platform_operators(harness: Harness) -> None:
+    """`platformOperator`: OPERATOR plus the platform-operator group (same check as the
+    global kill switch and `POST /api/v1/admin/imports`)."""
+    await harness.login(["ops", "platform"])
+    assert (await harness.client.get("/api/v1/me")).json()["platformOperator"] is True
+    await harness.login(["ops"])
+    assert (await harness.client.get("/api/v1/me")).json()["platformOperator"] is False
+    await harness.login(["team-a", "platform"])  # the group without the OPERATOR role
+    assert (await harness.client.get("/api/v1/me")).json()["platformOperator"] is False
 
 
 async def test_me_without_session_is_401_problem(harness: Harness) -> None:

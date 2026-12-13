@@ -15,6 +15,13 @@
    capping alone never turns an RCA into insufficient evidence; ``excluded_from_accuracy``.
 5. Conflicting hypotheses (verified, within ``conflict_margin`` of each other) are both listed,
    with the evidence that would distinguish them as a manual next step (spec edge case).
+6. Memory leads (FR-015, US6-2, Principle V comparability): a hypothesis taken from a similar past
+   incident (``from_memory_entry_id``) whose cause current evidence contradicts (verdict
+   ``REFUTED``, or the verifier lists contradicting evidence) is ranked below every hypothesis
+   that is not, and is never reported as the root cause. ``lead_dispositions`` sets
+   ``SimilarIncidentLink.disposition`` from the ranked hypotheses: ``SUPPORTED_BY_EVIDENCE`` when a
+   hypothesis using the lead is not contradicted, ``CONTRADICTED`` when every one using it is,
+   ``NOT_ASSESSED`` when none uses it.
 """
 
 from collections.abc import Collection, Mapping, Sequence
@@ -30,6 +37,7 @@ from roottrail_domain.model import (
     VerificationStatus,
     VerifierVerdict,
 )
+from roottrail_investigation.pipeline.records import SimilarIncidentDisposition
 from roottrail_investigation.pipeline.schemas import HypothesisOut, VerifierFinding
 
 __all__ = [
@@ -40,6 +48,8 @@ __all__ = [
     "RankedHypothesis",
     "adjusted_score",
     "clean_candidates",
+    "lead_dispositions",
+    "memory_contradicted",
     "order_candidates",
     "to_score",
 ]
@@ -99,6 +109,11 @@ class RankedHypothesis:
     def shows_band(self) -> bool:
         return self.presentation is not Presentation.UNVERIFIED_LEAD
 
+    @property
+    def contradicted(self) -> bool:
+        """Current evidence contradicts it: refuted, or the verifier cites evidence against it."""
+        return self.verdict is VerifierVerdict.REFUTED or bool(self.contradicting)
+
 
 @dataclass(frozen=True, slots=True)
 class Calibration:
@@ -109,8 +124,8 @@ class Calibration:
     dropped: tuple[int, ...]
     conflict_next_steps: tuple[str, ...]
     reason: str
-    """``ACCEPTED``, ``BELOW_THRESHOLD``, ``LEADER_NOT_VERIFIED``, ``LEADER_REFUTED`` or
-    ``NO_HYPOTHESES`` (trace and report)."""
+    """``ACCEPTED``, ``BELOW_THRESHOLD``, ``LEADER_NOT_VERIFIED``, ``LEADER_REFUTED``,
+    ``LEADER_MEMORY_CONTRADICTED`` or ``NO_HYPOTHESES`` (trace and report)."""
 
     @property
     def leader(self) -> RankedHypothesis | None:
@@ -153,11 +168,18 @@ def adjusted_score(raw: Decimal, verdict: VerifierVerdict) -> Decimal:
             return raw
 
 
+def memory_contradicted(candidate: Candidate, finding: VerifierFinding | None) -> bool:
+    """A memory-lead hypothesis whose cause current evidence contradicts (item 6)."""
+    if candidate.from_memory_entry_id is None or finding is None:
+        return False
+    return verdict_of(finding) is VerifierVerdict.REFUTED or bool(finding.contradicting_evidence)
+
+
 def order_candidates(
     candidates: Sequence[Candidate], findings: Mapping[int, VerifierFinding]
 ) -> list[tuple[Candidate, VerifierVerdict, Decimal]]:
     """Re-rank after verification: non-refuted by adjusted score (ties: analyst order), then the
-    refuted ones (demoted)."""
+    contradicted memory leads, then the refuted ones (demoted)."""
     scored = [
         (
             c,
@@ -168,8 +190,29 @@ def order_candidates(
     ]
     return sorted(
         scored,
-        key=lambda t: (t[1] is VerifierVerdict.REFUTED, -t[2], t[0].number),
+        key=lambda t: (
+            t[1] is VerifierVerdict.REFUTED,
+            memory_contradicted(t[0], findings.get(t[0].number)),
+            -t[2],
+            t[0].number,
+        ),
     )
+
+
+def lead_dispositions(
+    ranked: Sequence[RankedHypothesis], memory_entry_ids: Sequence[UUID]
+) -> dict[UUID, SimilarIncidentDisposition]:
+    """``SimilarIncidentLink.disposition`` of each offered lead (item 6)."""
+    out: dict[UUID, SimilarIncidentDisposition] = {}
+    for entry_id in memory_entry_ids:
+        using = [h for h in ranked if h.candidate.from_memory_entry_id == entry_id]
+        if any(not h.contradicted for h in using):
+            out[entry_id] = SimilarIncidentDisposition.SUPPORTED_BY_EVIDENCE
+        elif using:
+            out[entry_id] = SimilarIncidentDisposition.CONTRADICTED
+        else:
+            out[entry_id] = SimilarIncidentDisposition.NOT_ASSESSED
+    return out
 
 
 def _distinguishing_step(
@@ -275,13 +318,17 @@ class RankCalibrator:
         threshold: Decimal,
         dropped: tuple[int, ...],
     ) -> Calibration:
-        _, leader_verdict, leader_score = ordered[0]
+        leader, leader_verdict, leader_score = ordered[0]
         if leader_verdict not in _REPORTABLE:
             reason = (
                 "LEADER_REFUTED"
                 if leader_verdict is VerifierVerdict.REFUTED
                 else "LEADER_NOT_VERIFIED"
             )
+        elif memory_contradicted(leader, findings.get(leader.number)):
+            # Only contradicted memory leads are left: a past cause is never the root cause
+            # against current evidence (FR-015, US6-2).
+            reason = "LEADER_MEMORY_CONTRADICTED"
         elif leader_score < threshold:
             reason = "BELOW_THRESHOLD"
         else:

@@ -492,7 +492,7 @@ published). Result: `run_id`, `case_id`, `top1_match`, `top3_match`, `outcome`, 
 (`SERVICE_CREATED`, `SERVICE_UPDATED`, `POSTING_MODE_CHANGED`, `POSTING_MODE_CHANGE_REFUSED`, `KILL_SWITCH_ACTIVATED`,
 `KILL_SWITCH_RELEASED`, `IMPORT_RUN`, `RETENTION_PURGE`, `EXTERNAL_CALL`, `EXTERNAL_CALL_BLOCKED`,
 `GRADE_RECORDED`, `GRADE_CHANGED`, `CALLBACK_REJECTED`, `WEBHOOK_AUTH_REJECTED`,
-`ALERT_SOURCE_RATE_LIMITED`, `MEMORY_PROMOTION_DECIDED`, `ASSIST_GATE_WAIVER_APPROVED`, `ASSIST_GATE_WAIVER_EXPIRED`, `ASSIST_GATE_WAIVER_CANCELLED`, `LOGIN`), `target_type`/`target_id`,
+`ALERT_SOURCE_RATE_LIMITED`, `MEMORY_PROMOTION_DECIDED`, `ASSIST_GATE_WAIVER_APPROVED`, `ASSIST_GATE_WAIVER_EXPIRED`, `ASSIST_GATE_WAIVER_CANCELLED`, `LOGIN`, `BENCHMARK_GATE_WAIVER_APPROVED` (one per release-gate waiver approval: run id, release, approver, group, redacted reason, `waived`; revision 0015)), `target_type`/`target_id`,
 `before`/`after` (jsonb, redacted), `investigation_id` (nullable; may point to a purged tombstone),
 `classification` (`READ`,`WRITE`,`BLOCKED`) for external calls (US7-3, SC-005), `approved` (bool,
 for `WRITE`: true only for the approved chat-message action type of FR-006: a channel configured

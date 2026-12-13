@@ -96,6 +96,8 @@ spec:
               value: {{ .Values.worker.healthPort | quote }}
             {{- include "roottrail.dbUrlEnv" (dict "ctx" . "role" "app" "env" "ROOTTRAIL__DB__URL") | trim | nindent 12 }}
             {{- include "roottrail.dbUrlEnv" (dict "ctx" . "role" "retention" "env" "ROOTTRAIL__DB__RETENTION_URL") | trim | nindent 12 }}
+            # roottrail.models and the vLLM API keys (_models.tpl)
+            {{- include "roottrail.modelsEnv" . | trim | nindent 12 }}
             {{- range $k, $v := .Values.worker.env }}
             - name: {{ $k }}
               value: {{ $v | quote }}

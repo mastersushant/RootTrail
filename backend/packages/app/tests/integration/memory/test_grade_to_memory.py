@@ -42,6 +42,7 @@ from roottrail_app.testing.grading import (
 from roottrail_app.testing.postgres import DbRole, RoottrailPostgres
 from roottrail_app.testing.sessions import InMemorySessionStore
 from roottrail_domain.clock import FixedClock, SystemClock
+from roottrail_knowledge.benchmark.graded_case_builder import GradedCaseBuilder
 from roottrail_knowledge.memory import MemoryEmbeddingTask, MemoryEntryBuilder, MemoryWriter
 from roottrail_llm.messages import EmbeddingReply, TokenUsage
 from roottrail_safety.redaction import HmacPseudonymiser, PipelineRedactor
@@ -192,4 +193,6 @@ def test_api_main_wires_memory_writer_into_grading(
     resources = build_resources(settings)
     assert resources.grading_endpoint is not None
     memory = resources.grading_endpoint.service._memory  # pyright: ignore[reportPrivateUsage]
-    assert isinstance(memory, MemoryWriter)
+    # T175a: the benchmark-case builder wraps MemoryWriter; both run on every verdict grade.
+    assert isinstance(memory, GradedCaseBuilder)
+    assert isinstance(memory.inner, MemoryWriter)

@@ -383,6 +383,8 @@ class AuditAction(StrEnum):
     ASSIST_GATE_WAIVER_EXPIRED = "ASSIST_GATE_WAIVER_EXPIRED"
     ASSIST_GATE_WAIVER_CANCELLED = "ASSIST_GATE_WAIVER_CANCELLED"
     LOGIN = "LOGIN"
+    BENCHMARK_GATE_WAIVER_APPROVED = "BENCHMARK_GATE_WAIVER_APPROVED"
+    """One approval of a release-gate waiver (T175d, Principle IV; revision 0015)."""
 
 
 @unique
@@ -430,6 +432,61 @@ class BenchmarkSuite(StrEnum):
     SYNTHETIC = "SYNTHETIC"
     PILOT = "PILOT"
     MEMORY_PROMOTION = "MEMORY_PROMOTION"
+
+
+@unique
+class BenchmarkCaseOrigin(StrEnum):
+    """`BenchmarkCase.origin`."""
+
+    IMPORTED = "IMPORTED"
+    GRADED_INVESTIGATION = "GRADED_INVESTIGATION"
+    SYNTHETIC = "SYNTHETIC"
+
+
+@unique
+class Replayability(StrEnum):
+    """`BenchmarkCase.replayability`: a `LABEL_ONLY` case is scored on retrieval and category."""
+
+    REPLAYABLE = "REPLAYABLE"
+    LABEL_ONLY = "LABEL_ONLY"
+
+
+@unique
+class BenchmarkGateStatus(StrEnum):
+    """`BenchmarkRun.gate_status` (Principle IV, T175d)."""
+
+    PENDING = "PENDING"
+    PASSED = "PASSED"
+    FAILED = "FAILED"
+    WAIVED = "WAIVED"
+
+
+@unique
+class BenchmarkRunStatus(StrEnum):
+    """`BenchmarkRun.status`: the run's own lifecycle (a kill switch or error fails it)."""
+
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+
+
+@unique
+class BenchmarkMemoryScope(StrEnum):
+    """`BenchmarkRun.memory_scope`: which incident memory the replay could retrieve (R22)."""
+
+    NONE = "NONE"
+    ACTIVE = "ACTIVE"
+    ACTIVE_PLUS_BATCH = "ACTIVE_PLUS_BATCH"
+
+
+@unique
+class ImportRunStatus(StrEnum):
+    """`ImportRun.status` (FR-033)."""
+
+    VALIDATING = "VALIDATING"
+    IMPORTING = "IMPORTING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
 
 
 @unique

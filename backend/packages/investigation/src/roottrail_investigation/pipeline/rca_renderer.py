@@ -5,14 +5,16 @@ similar incidents, limitations and a link to the full investigation.
 Only structured data is rendered. Model-written text appears only where it is attached to a cited
 hypothesis (claim, mechanism, next steps, verifier notes) or to a summary sentence that references
 an existing hypothesis; links in model text are removed (only evidence source links, built by
-connectors, are shown) and ``@`` mentions are defused (R2 item 4). An RCA whose verification was
-skipped carries the "UNVERIFIED - partial" label everywhere (FR-037).
+connectors, are shown) and ``@`` mentions are defused (R2 item 4). Similar past incidents show
+their stored source and postmortem links (``http``/``https`` only, never fetched; FR-043), are
+labelled "imported" or "graded" and say what current evidence made of them (FR-015, US6-2/4).
+An RCA whose verification was skipped carries the "UNVERIFIED - partial" label everywhere (FR-037).
 """
 
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, cast
 from uuid import UUID
 
 from roottrail_domain.model import AlertSummary, ExhaustedLimit, Outcome, VerificationStatus
@@ -28,8 +30,10 @@ __all__ = [
     "RenderInput",
     "SummaryLine",
     "clean_model_text",
+    "feature_strings",
     "render_json",
     "render_markdown",
+    "safe_link",
 ]
 
 UNVERIFIED_LABEL: Final = "UNVERIFIED - partial"
@@ -181,15 +185,7 @@ def render_json(data: RenderInput) -> dict[str, Any]:
             for a in data.alerts
         ],
         "hypotheses": hypotheses,
-        "similarIncidents": [
-            {
-                "memoryEntryId": str(s.memory_entry_id),
-                "similarity": s.similarity,
-                "disposition": s.disposition.value,
-                "matchingFeatures": dict(s.matching_features),
-            }
-            for s in data.similar
-        ],
+        "similarIncidents": [_similar_json(s) for s in data.similar],
         "limitations": [lim.model_dump(mode="json") for lim in data.limitations],
         "sourcesChecked": list(data.sources_checked),
         "manualNextSteps": list(data.manual_next_steps),
@@ -252,11 +248,7 @@ def render_markdown(data: RenderInput) -> str:
     if data.similar:
         lines.append("")
         lines.append("**Similar past incidents**")
-        lines.extend(
-            f"- memory entry `{s.memory_entry_id}` (similarity {s.similarity:.2f},"
-            f" {s.disposition.value.lower().replace('_', ' ')})"
-            for s in data.similar
-        )
+        lines.extend(_similar_md(s) for s in data.similar)
     if data.limitations:
         lines.append("")
         lines.append("**Limitations**")
@@ -284,3 +276,82 @@ def _cite_md(label: str, evidence: Mapping[str, EvidenceRecord]) -> str:
     if record is None or not record.source_link:
         return label
     return f"[{label}]({record.source_link})"
+
+
+# -- similar past incidents (FR-015, FR-043, US6-1/2/4/6) ------------------------------------
+
+_DISPOSITION_TEXT: Final[dict[str, str]] = {
+    "SUPPORTED_BY_EVIDENCE": "supported by current evidence",
+    "CONTRADICTED": "contradicted by current evidence",
+    "NOT_ASSESSED": "not assessed",
+}
+_URL_UNSAFE: Final = re.compile(r"[\x00-\x20\x7f()<>\[\]{}\"'`\\|^]")
+
+
+def safe_link(url: str | None) -> str | None:
+    """A stored link (import record, postmortem) fit for a Markdown link target, or ``None``.
+
+    Only ``http``/``https``; characters that could end or break the target are percent-encoded.
+    The link is shown, never fetched by RootTrail (FR-043).
+    """
+    if not url or not url.lower().startswith(("http://", "https://")) or len(url) > 2_048:
+        return None
+    return _URL_UNSAFE.sub(lambda m: f"%{ord(m.group()):02X}", url)
+
+
+def feature_strings(features: Mapping[str, Any]) -> list[str]:
+    """Matching features as ``name=value`` strings (API ``matchingFeatures``, chat ``matched``)."""
+    out: list[str] = []
+    names = features.get("alertNames")
+    if isinstance(names, list):
+        out.extend(f"alertname={n}" for n in cast("list[object]", names) if isinstance(n, str))
+    category = features.get("category")
+    if isinstance(category, str) and category:
+        out.append(f"category={category}")
+    labels = features.get("labels")
+    if isinstance(labels, dict):
+        for key, value in sorted(cast("dict[object, object]", labels).items(), key=str):
+            if isinstance(key, str) and isinstance(value, str):
+                out.append(f"{key}={value}")
+    # the `alertname` key label repeats a shared alert name: list each feature once
+    return list(dict.fromkeys(out))
+
+
+def _similar_json(s: SimilarIncidentLinkRecord) -> dict[str, Any]:
+    return {
+        "memoryEntryId": str(s.memory_entry_id),
+        "provenance": s.provenance,
+        "reference": clean_model_text(s.reference, 120),
+        "title": clean_model_text(s.title, 300),
+        "occurredAt": s.occurred_at.isoformat() if s.occurred_at else None,
+        "rootCause": clean_model_text(s.root_cause or "", 800) or None,
+        "link": safe_link(s.source_link),
+        "similarity": s.similarity,
+        "rerankScore": s.rerank_score,
+        "matchingFeatures": feature_strings(s.matching_features),
+        "disposition": s.disposition.value,
+        "postmortemLink": safe_link(s.postmortem_url),
+        "hasPostmortemText": s.has_postmortem_text,
+    }
+
+
+def _similar_md(s: SimilarIncidentLinkRecord) -> str:
+    reference = _md_escape(clean_model_text(s.reference, 120)) or f"memory {s.memory_entry_id}"
+    reference = reference.replace("[", "(").replace("]", ")")
+    link = safe_link(s.source_link)
+    head = f"[{reference}]({link})" if link else reference
+    kind = "imported" if s.provenance == "IMPORTED" else "graded"
+    when = f", {s.occurred_at.strftime('%Y-%m')}" if s.occurred_at else ""
+    parts = [f"- {head} ({kind}{when})"]
+    title = _md_escape(clean_model_text(s.title, 200))
+    if title:
+        parts[0] += f": {title}"
+    parts.append(f"similarity {s.similarity:.2f}")
+    matched = feature_strings(s.matching_features)
+    if matched:
+        parts.append("matched: " + _md_escape(clean_model_text(", ".join(matched), 400)))
+    parts.append(_DISPOSITION_TEXT[s.disposition.value])
+    postmortem = safe_link(s.postmortem_url)
+    if postmortem:
+        parts.append(f"[postmortem]({postmortem})")
+    return " - ".join(parts)

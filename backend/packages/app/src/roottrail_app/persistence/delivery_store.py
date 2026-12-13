@@ -23,6 +23,7 @@ from roottrail_delivery.spi import (
     HypothesisLine,
     InteractiveAction,
     RcaMessage,
+    SimilarIncidentLine,
 )
 from roottrail_domain.model import (
     ConfidenceBand,
@@ -178,6 +179,21 @@ def _url(value: object) -> AnyUrl | None:
         return None
 
 
+def _similar(s: Mapping[str, Any]) -> SimilarIncidentLine:
+    """A similar past incident of the stored RCA (FR-015, FR-043, US6-1/2/4)."""
+    occurred = str(s.get("occurredAt") or "")[:7] or "-"
+    entry = str(s.get("memoryEntryId") or "")
+    return SimilarIncidentLine(
+        reference=str(s.get("reference") or "").strip() or f"memory {entry[:8] or '-'}",
+        provenance="imported" if s.get("provenance") == "IMPORTED" else "graded",
+        occurred=occurred,
+        matched=tuple(_strings(s.get("matchingFeatures"))[:6]),
+        postmortem_url=_url(s.get("postmortemLink")),
+        url=_url(s.get("link")),
+        contradicted=s.get("disposition") == "CONTRADICTED",
+    )
+
+
 def _supports(hypothesis: Mapping[str, Any]) -> list[str]:
     return [
         str(c["evidenceLabel"])
@@ -238,6 +254,7 @@ class SqlRcaMessageSource:
                 if label in by_label
             ),
             next_steps=tuple(_strings(report.get("manualNextSteps"))[:8]),
+            similar=tuple(_similar(s) for s in _items(report.get("similarIncidents"))[:3]),
             limitations=tuple(
                 f"{lim.get('source', '-')}: {lim.get('impact', lim.get('problem', ''))}"
                 for lim in _items(report.get("limitations"))

@@ -144,6 +144,7 @@ EXPECTED: list[tuple[type[StrEnum], list[str]]] = [
             "ASSIST_GATE_WAIVER_EXPIRED",
             "ASSIST_GATE_WAIVER_CANCELLED",
             "LOGIN",
+            "BENCHMARK_GATE_WAIVER_APPROVED",
         ],
     ),
     (AuditClassification, ["READ", "WRITE", "BLOCKED"]),

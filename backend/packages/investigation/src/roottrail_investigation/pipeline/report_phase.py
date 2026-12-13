@@ -18,7 +18,6 @@ from roottrail_domain.model import (
     Outcome,
     TracePhase,
     VerificationStatus,
-    VerifierVerdict,
     new_id,
 )
 from roottrail_investigation.pipeline.model_calls import (
@@ -31,6 +30,7 @@ from roottrail_investigation.pipeline.rank_calibrator import (
     Calibration,
     Presentation,
     RankedHypothesis,
+    lead_dispositions,
 )
 from roottrail_investigation.pipeline.rca_renderer import (
     UNVERIFIED_LABEL,
@@ -181,26 +181,31 @@ class ReportPhase:
     def _similar(
         run: RunContext, ranked: Sequence[RankedHypothesis]
     ) -> list[SimilarIncidentLinkRecord]:
+        dispositions = lead_dispositions(ranked, [lead.memory_entry_id for lead in run.leads])
         out: list[SimilarIncidentLinkRecord] = []
         for lead in run.leads:
-            using = [h for h in ranked if h.candidate.from_memory_entry_id == lead.memory_entry_id]
-            if any(h.verdict is not VerifierVerdict.REFUTED for h in using):
-                disposition = SimilarIncidentDisposition.SUPPORTED_BY_EVIDENCE
-            elif using:
-                disposition = SimilarIncidentDisposition.CONTRADICTED
-            else:
-                disposition = SimilarIncidentDisposition.NOT_ASSESSED
+            features = dict(lead.matching_features) or {
+                "category": lead.category.value if lead.category else None,
+                "alertNames": sorted({a.name for a in run.alerts}),
+            }
             out.append(
                 SimilarIncidentLinkRecord(
                     investigation_id=run.investigation_id,
                     memory_entry_id=lead.memory_entry_id,
                     similarity=lead.similarity,
                     rerank_score=lead.rerank_score,
-                    matching_features={
-                        "category": lead.category.value if lead.category else None,
-                        "alertNames": sorted({a.name for a in run.alerts}),
-                    },
-                    disposition=disposition,
+                    matching_features=features,
+                    disposition=dispositions.get(
+                        lead.memory_entry_id, SimilarIncidentDisposition.NOT_ASSESSED
+                    ),
+                    provenance=lead.provenance,
+                    reference=lead.reference,
+                    title=lead.title,
+                    occurred_at=lead.occurred_at,
+                    root_cause=lead.root_cause,
+                    source_link=lead.source_link,
+                    postmortem_url=lead.postmortem_url,
+                    has_postmortem_text=bool(lead.postmortem_text),
                 )
             )
         return out

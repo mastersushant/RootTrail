@@ -38,6 +38,9 @@ from roottrail_app.api import (
     queue,
     services,
 )
+from roottrail_app.api.admin import benchmark_runs as admin_benchmark_runs
+from roottrail_app.api.admin import imports as admin_imports
+from roottrail_app.api.admin import memory_batches as admin_memory_batches
 from roottrail_app.api.intake import IntakeEndpoints
 from roottrail_app.api.openapi import install_openapi
 from roottrail_app.api.problems import install_problem_handlers
@@ -74,6 +77,9 @@ from roottrail_app.workercall.tables import WORKER_CALL_DONE_CHANNEL
 from roottrail_domain.clock import SystemClock
 from roottrail_investigation.catalog import PostingModeService, ServiceCatalogService
 from roottrail_investigation.catalog.assist_gate_waiver_service import AssistGateWaiverService
+from roottrail_knowledge.benchmark.case_store import SqlGradedCaseStore
+from roottrail_knowledge.benchmark.graded_case_builder import GradedCaseBuilder
+from roottrail_knowledge.benchmark.memory_promotion_service import MemoryPromotionService
 from roottrail_knowledge.memory import MemoryEntryBuilder, MemoryWriter
 
 if TYPE_CHECKING:  # imported lazily at runtime: an API without Mattermost loads no client (P18)
@@ -119,6 +125,12 @@ class ApiResources:
     """`PUT /services/{key}/posting-mode`, `GET /services/{key}/assist-gate` (T150, T150a)."""
     assist_gate_waivers: AssistGateWaiverService | None = None
     """`POST /api/v1/services/{key}/assist-gate/waiver-approvals` (T150b)."""
+    imports: admin_imports.ImportEndpoint | None = None
+    """`POST /api/v1/admin/imports`, `GET /admin/imports/{id}` (T172)."""
+    memory_batches: MemoryPromotionService | None = None
+    """`/api/v1/admin/memory-batches` and their waiver approvals (T175c)."""
+    benchmark_runs: admin_benchmark_runs.BenchmarkRuns | None = None
+    """`/api/v1/admin/benchmark-runs` and release-gate waiver approvals (T175d)."""
 
     async def aclose(self) -> None:
         if self.kill_switch_api is not None:
@@ -197,10 +209,15 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
             engine,
             redactor,
             security.access_policy,
-            # T141: each verdict grade writes a PENDING memory entry, without an embedding.
-            memory=MemoryWriter(
-                engine,
-                MemoryEntryBuilder(redactor, settings.ui.investigation_url),
+            # T141: each verdict grade writes a PENDING memory entry, without an embedding;
+            # T175a: and turns a graded investigation into its benchmark case.
+            memory=GradedCaseBuilder(
+                MemoryWriter(
+                    engine,
+                    MemoryEntryBuilder(redactor, settings.ui.investigation_url),
+                    SystemClock(),
+                ),
+                SqlGradedCaseStore(),
                 SystemClock(),
             ),
         )
@@ -265,6 +282,17 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
             if redactor and posting_modes
             else None
         ),
+        imports=admin_imports.ImportEndpoint(engine),
+        memory_batches=(
+            admin_memory_batches.build_memory_batches(settings, engine, redactor)
+            if redactor
+            else None
+        ),
+        benchmark_runs=(
+            admin_benchmark_runs.build_benchmark_runs(settings, engine, redactor)
+            if redactor
+            else None
+        ),
     )
 
 
@@ -290,6 +318,9 @@ def _install_kill_switch_state(app: FastAPI, resources: ApiResources) -> None:
     app.state.queue = resources.queue_endpoint
     app.state.posting_modes = resources.posting_modes
     app.state.assist_gate_waivers = resources.assist_gate_waivers
+    app.state.imports = resources.imports
+    app.state.memory_batches = resources.memory_batches
+    app.state.benchmark_runs = resources.benchmark_runs
 
 
 def create_app(
@@ -389,6 +420,9 @@ def create_app(
     app.include_router(grading.router)
     app.include_router(kpis.router)
     app.include_router(queue.router)
+    app.include_router(admin_imports.router)
+    app.include_router(admin_memory_batches.router)
+    app.include_router(admin_benchmark_runs.router)
     if telemetry is not None:
         if metrics_listener is None:  # local runs: /metrics on the API port
             metrics_route(app, telemetry.registry)

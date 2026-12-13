@@ -93,6 +93,20 @@ def safe_text(text: str, *, limit: int = 2_000) -> str:
     return cut + "…"
 
 
+_URL_UNSAFE: Final = re.compile(r"[\x00-\x20\x7f()<>\[\]{}\"'`\\|^]")
+
+
+def _link_target(url: object) -> str | None:
+    """A stored link (import record, postmortem; never fetched) as a Markdown link target:
+    ``http``/``https`` only, characters that could end the target percent-encoded."""
+    if url is None:
+        return None
+    text = str(url)
+    if not text.lower().startswith(("http://", "https://")) or len(text) > 2_048:
+        return None
+    return _URL_UNSAFE.sub(lambda m: f"%{ord(m.group()):02X}", text)
+
+
 def defang_urls(text: str) -> str:
     """URL-like text made unlinkable but readable: ``https://a.example/x`` becomes
     ``https[:]/[/]a[.]example/x``; ``//host`` becomes ``/[/]host``; ``www.x.y`` and bare domains
@@ -166,12 +180,17 @@ def render_markdown(message: RcaMessage) -> str:
     if message.similar:
         parts: list[str] = []
         for s in message.similar:
-            part = f"{safe_text(s.reference, limit=60)} ({safe_text(s.provenance, limit=20)}, "
-            part += f"{safe_text(s.occurred, limit=20)})"
+            reference = safe_text(s.reference, limit=60)
+            url = _link_target(s.url)
+            part = f"[{reference}]({url})" if url else reference
+            part += f" ({safe_text(s.provenance, limit=20)}, {safe_text(s.occurred, limit=20)})"
             if s.matched:
                 part += " - matched: " + ", ".join(safe_text(m, limit=80) for m in s.matched)
-            if s.postmortem_url is not None:
-                part += f" - [postmortem]({s.postmortem_url})"
+            if s.contradicted:
+                part += " - contradicted by current evidence"
+            postmortem = _link_target(s.postmortem_url)
+            if postmortem:
+                part += f" - [postmortem]({postmortem})"
             parts.append(part)
         lines.append("**Similar incidents:** " + "; ".join(parts))
     if message.limitations:

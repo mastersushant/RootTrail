@@ -1,0 +1,85 @@
+{{- /*
+Per-release benchmark gate, Helm pre-upgrade hook Job roottrail-release-gate (T175d; Principle IV,
+research R17). The candidate's eval image runs `roottrail-eval run --suite pilot --release
+<release>` before the migration hook roottrail-migrate (hook weight -10): it creates the scratch
+database roottrail_gate_<release> as the CNPG-managed role roottrail_gate (CREATEDB, no rights on
+the pilot database), migrates it with the candidate's packaged Alembic revisions, replays the
+pilot cases as roottrail_app (reads benchmark_case, writes benchmark_run/benchmark_result and the
+gate status), publishes the per-release report and drops the scratch database. The upgrade fails
+unless the run is PASSED or WAIVED (waiver: POST /api/v1/admin/benchmark-runs/{id}/waiver-approvals
+by both approver groups, then re-run the upgrade). Honours the kill switch. Shared Job defaults;
+own ServiceAccount without Kubernetes API rights and without a token (a hook itself, so it exists
+before the Job on the first upgrade that enables the gate); only the roottrail_gate and
+roottrail_app DB Secrets, the vLLM API keys and the redaction HMAC key. Never the migrator role.
+Egress: Postgres and the platform vLLM only (networkpolicy.yaml, component release-gate).
+*/ -}}
+{{- if .Values.releaseGate.enabled }}
+{{- $secrets := list
+  (list "redaction-hmac" .Values.secrets.redactionHmac)
+  (list "vllm" .Values.secrets.vllm) }}
+{{- $gate := .Values.database.roles.gate }}
+{{- $release := .Values.releaseGate.release | default .Chart.AppVersion }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: roottrail-release-gate
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "release-gate") | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-11"
+    helm.sh/hook-delete-policy: before-hook-creation
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: roottrail-release-gate
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "release-gate") | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: {{ .Values.releaseGate.hookWeight | quote }}
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  {{- include "roottrail.job.spec" (dict "ctx" . "job" .Values.releaseGate) | nindent 2 }}
+  template:
+    metadata:
+      labels:
+        {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "release-gate") | nindent 8 }}
+    spec:
+      {{- include "roottrail.job.podSpec" (dict "ctx" . "serviceAccount" "roottrail-release-gate") | nindent 6 }}
+      {{- with .Values.images.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: release-gate
+          image: {{ include "roottrail.image" (dict "image" .Values.images.eval "ctx" .) }}
+          {{- include "roottrail.job.container" (dict "ctx" . "job" .Values.releaseGate) | nindent 10 }}
+          command: ["roottrail-eval", "run", "--suite", "pilot", "--release", {{ $release | quote }}]
+          envFrom:
+            # Kill-switch staleness and roottrail.benchmark.release-gate.*
+            - configMapRef:
+                name: roottrail-config
+          env:
+            - name: ROOTTRAIL_PROFILE
+              value: {{ .Values.global.profile | quote }}
+            {{- include "roottrail.dbUrlEnv" (dict "ctx" . "role" "app" "env" "ROOTTRAIL__DB__URL") | trim | nindent 12 }}
+            # The candidate's roottrail.models and the vLLM API keys (_models.tpl)
+            {{- include "roottrail.modelsEnv" . | trim | nindent 12 }}
+            # roottrail_gate on the maintenance database: creates and drops roottrail_gate_<release>
+            - name: ROOTTRAIL_DB_GATE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "roottrail.dbRoleSecret" (dict "ctx" . "role" "gate") }}
+                  key: password
+            - name: ROOTTRAIL__DB__GATE_URL
+              value: {{ printf "postgresql+psycopg://%s:$(ROOTTRAIL_DB_GATE_PASSWORD)@%s:%v/%s%s" $gate.name (include "roottrail.dbHost" .) .Values.database.port .Values.releaseGate.maintenanceDatabase .Values.database.urlParams | quote }}
+          volumeMounts:
+            {{- include "roottrail.job.tmpMount" . | nindent 12 }}
+            {{- include "roottrail.secretMounts" (dict "secrets" $secrets) | trim | nindent 12 }}
+      volumes:
+        {{- include "roottrail.job.tmpVolume" . | nindent 8 }}
+        {{- include "roottrail.secretVolumes" (dict "secrets" $secrets) | trim | nindent 8 }}
+{{- end }}

@@ -31,6 +31,7 @@ from roottrail_app.config.ui_settings import UiSettings
 from roottrail_app.config.worker_call_settings import WorkerCallSettings
 from roottrail_investigation.pipeline.settings import PipelineSettings
 from roottrail_investigation.queue import QueueSettings
+from roottrail_knowledge.memory.memory_promotion_settings import MemorySettings
 from roottrail_llm.profiles import ModelProfilesSettings
 from roottrail_safety.budget import BudgetSettings
 from roottrail_safety.killswitch import KillSwitchSettings
@@ -99,3 +100,5 @@ class Settings(BaseSettings):
     # --- Acknowledgement tracking and grade reminders (T143, T145) ---
     ack_tracking: AckTrackingSettings = AckTrackingSettings()
     grade_reminders: GradeReminderSettings = GradeReminderSettings()
+    # --- Memory promotion gate (T175b): `roottrail.memory.promotion.*` ---
+    memory: MemorySettings = MemorySettings()

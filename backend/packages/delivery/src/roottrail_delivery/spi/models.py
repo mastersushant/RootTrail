@@ -104,6 +104,10 @@ class SimilarIncidentLine(FrozenModel):
     """Month of occurrence, ``2026-03``."""
     matched: tuple[str, ...] = ()
     postmortem_url: AnyUrl | None = None
+    url: AnyUrl | None = None
+    """The original record (import) or the past investigation; stored, never fetched."""
+    contradicted: bool = False
+    """Current evidence contradicts the past cause (US6-2: the mismatch is noted)."""
 
 
 class RcaMessage(FrozenModel):

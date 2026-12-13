@@ -15,7 +15,8 @@ Builds, from settings:
 - delivery: `MattermostClient` (`ChatWriteGuard`, `FULL` profile), `MattermostChatDelivery` (opener
   buttons signed with the callback HMAC key) and `DeliveryService` (the pipeline's
   `RcaPublisher`, whose `retry_due` the worker's scheduler ticks);
-- incident memory (T141): `MemoryWriter` as the pipeline's `InvestigationOutcomeSink` and the
+- incident memory (T141, T169): `SimilarIncidentRetriever` as the pipeline's
+  `SimilarIncidentFinder`, `MemoryWriter` as the pipeline's `InvestigationOutcomeSink` and the
   memory-embedding task (`roottrail_app.wiring.memory_wiring`) the worker schedules;
 - the `InvestigationPipeline`, whose `run_claimed` the worker's queue loop calls
   (`roottrail_app.worker.investigation_runner`).
@@ -49,7 +50,10 @@ from roottrail_app.wiring.connector_wiring import (
     default_factories,
 )
 from roottrail_app.wiring.evidence_access import RegistryEvidenceAccess
-from roottrail_app.wiring.memory_wiring import build_memory_embedding_task
+from roottrail_app.wiring.memory_wiring import (
+    build_memory_embedding_task,
+    build_similar_incident_retriever,
+)
 from roottrail_connectors.spi import Connector
 from roottrail_delivery.delivery_service import DeliveryService
 from roottrail_delivery.mattermost import (
@@ -63,7 +67,6 @@ from roottrail_delivery.mattermost.grade_reminder_job import (
     SqlGradeReminderStore,
 )
 from roottrail_domain.clock import Clock, SystemClock
-from roottrail_domain.ports import NoOpSimilarIncidentFinder
 from roottrail_investigation.catalog import ServiceCatalogService
 from roottrail_investigation.pipeline.cancellation import CancelToken
 from roottrail_investigation.pipeline.investigation_pipeline import InvestigationPipeline
@@ -270,7 +273,15 @@ def build_investigation_runtime(
         investigations=investigations,
         alerts=SqlAlertRepository(engine),
         services=catalog,
-        memory=NoOpSimilarIncidentFinder(),
+        memory=build_similar_incident_retriever(
+            models,
+            engine,
+            clock,
+            kill_switch=kill_switch,
+            redactor=redactor,
+            resolver=model_resolver,
+            http_client=model_http_client,
+        ),
         outcome_sink=MemoryWriter(
             engine, MemoryEntryBuilder(redactor, settings.ui.investigation_url), clock
         ),
