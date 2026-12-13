@@ -4,6 +4,7 @@ import { AlertsPage } from "../features/alerts/AlertsPage";
 import { AuditPage } from "../features/audit/AuditPage";
 import { KillSwitchPage } from "../features/killswitch/KillSwitchPage";
 import { KpiDashboard } from "../features/kpis/KpiDashboard";
+import { QueuePage } from "../features/queue/QueuePage";
 import { rootRoute } from "./__root";
 import { investigationDetailRoute } from "./investigations/$id";
 import { investigationsRoute } from "./investigations/index";
@@ -47,6 +48,13 @@ const kpisRoute = createRoute({
   component: KpiDashboard,
 });
 
+// US5 investigation queue (T161); every role may see the queue of the services it sees.
+const queueRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/queue",
+  component: QueuePage,
+});
+
 export const routeTree = rootRoute.addChildren([
   homeRoute,
   investigationsRoute,
@@ -55,6 +63,7 @@ export const routeTree = rootRoute.addChildren([
   alertsRoute,
   auditRoute,
   kpisRoute,
+  queueRoute,
   servicesRoute,
   serviceSettingsRoute,
 ]);

@@ -70,8 +70,15 @@ from roottrail_app.workercall.executor import WorkerCallExecutor, WorkerCallHand
 from roottrail_app.workercall.listener import NotificationListener
 from roottrail_app.workercall.sanitizer import RedactingResultSanitizer
 from roottrail_app.workercall.tables import WORKER_CALL_CHANNEL, WORKER_CALL_DONE_CHANNEL
+from roottrail_domain.clock import SystemClock
 from roottrail_domain.model import WorkerCallKind
 from roottrail_investigation.catalog.assist_waiver_expiry_task import AssistWaiverExpiryTask
+from roottrail_investigation.correlation import (
+    RCA_AMENDMENT_INTERVAL,
+    RCA_AMENDMENT_TASK_NAME,
+    RcaAmender,
+    SqlAmendmentStore,
+)
 from roottrail_investigation.queue import InvestigationWorker
 from roottrail_knowledge.memory import MEMORY_ENTRY_CHANNEL
 from roottrail_safety.redaction import HmacPseudonymiser, PipelineRedactor
@@ -224,6 +231,13 @@ class WorkerRuntime:
                 ScheduledTask(
                     "delivery-retry", DELIVERY_RETRY_INTERVAL, self.investigations.retry_deliveries
                 )
+            )
+            # T160: late-member and auto-resolve amendments (thread replies, RcaReport.version).
+            amender = RcaAmender(
+                SqlAmendmentStore(self.engine), self.investigations.delivery, SystemClock()
+            )
+            tasks.append(
+                ScheduledTask(RCA_AMENDMENT_TASK_NAME, RCA_AMENDMENT_INTERVAL, amender.tick)
             )
             memory_embedding = self.investigations.memory_embedding
             if memory_embedding is not None:

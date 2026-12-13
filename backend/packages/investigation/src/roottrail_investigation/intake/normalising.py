@@ -1,6 +1,5 @@
 """Helpers shared by the source normalisers: timestamps, fingerprint fallback, intake redaction."""
 
-import hashlib
 import json
 import re
 from collections.abc import Mapping
@@ -10,6 +9,7 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
+from roottrail_investigation.correlation.alert_key import VolatileLabels, label_fingerprint
 from roottrail_safety.redaction import Redactor
 
 ZERO_TIME_YEAR: Final = 1
@@ -43,13 +43,10 @@ def optional_time(value: datetime | None) -> datetime | None:
     return value.astimezone(UTC)
 
 
-def computed_fingerprint(labels: Mapping[str, str]) -> str:
-    """Fallback fingerprint when the payload has none: SHA-256 (16 hex) of the sorted label set.
-
-    The configurable volatile-label exclusion is added with the US5 fallback (T157).
-    """
-    canonical = json.dumps(dict(sorted(labels.items())), separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(canonical.encode()).hexdigest()[:16]
+def computed_fingerprint(labels: Mapping[str, str], volatile: VolatileLabels | None = None) -> str:
+    """Fallback fingerprint when the payload has none: SHA-256 (16 hex) of the sorted label set
+    without the volatile labels (`correlation.alert_key.label_fingerprint`, T157)."""
+    return label_fingerprint(labels, volatile or VolatileLabels())
 
 
 def http_url(value: str | None) -> str | None:

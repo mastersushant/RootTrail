@@ -24,6 +24,7 @@ from roottrail_investigation.pipeline.tool_definitions import (
     TOOLS,
     GitRecentChangesInput,
     LogsSearchInput,
+    MetricsRangeInput,
     ToolArgumentsInvalid,
     ToolWindow,
     tool_definition,
@@ -190,6 +191,46 @@ def test_list_arguments_accept_a_single_string_or_null(canned) -> None:
     )
     assert isinstance(logs_args, LogsSearchInput)
     assert logs_args.fields == ["level"]
+
+
+@pytest.mark.parametrize(
+    ("step", "expected"),
+    [
+        ("300s", timedelta(seconds=300)),
+        ("5m", timedelta(minutes=5)),
+        ("1h30m", timedelta(hours=1, minutes=30)),
+        ("500ms", timedelta(milliseconds=500)),
+        ("PT30S", timedelta(seconds=30)),
+        (60, timedelta(seconds=60)),
+    ],
+)
+def test_metrics_step_accepts_prometheus_durations(canned, step: object, expected) -> None:
+    """T163: qwen3:8b writes the range-query step as PromQL does (``"300s"``); every metrics range
+    query of the local V8 run was refused for it. Prometheus durations are accepted alongside
+    seconds and ISO-8601."""
+    metrics = tool_definition("metrics.range_query")
+    base = {
+        "dataSource": canned.METRICS,
+        "promql": "up",
+        "start": canned.T_START.isoformat(),
+        "end": canned.NOW.isoformat(),
+    }
+    args = metrics.parse_args({**base, "step": step})
+    assert isinstance(args, MetricsRangeInput)
+    assert args.step == expected
+
+
+@pytest.mark.parametrize("step", ["0s", "5x", "-5m", "s", "5 m"])
+def test_metrics_step_rejects_bad_durations(canned, step: str) -> None:
+    metrics = tool_definition("metrics.range_query")
+    base = {
+        "dataSource": canned.METRICS,
+        "promql": "up",
+        "start": canned.T_START.isoformat(),
+        "end": canned.NOW.isoformat(),
+    }
+    with pytest.raises(ToolArgumentsInvalid):
+        metrics.parse_args({**base, "step": step})
 
 
 def test_tool_schemas_describe_arrays_and_timestamps() -> None:

@@ -9,6 +9,7 @@ the service scope serves them, and how to shape a ``ConnectorResult`` as the too
 There are no write tools.
 """
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -88,6 +89,33 @@ def _one_or_many(value: object) -> object:
     return [value] if isinstance(value, str) else value
 
 
+_PROM_DURATION = re.compile(r"(?:\d+(?:ms|[smhdw]))+")
+_PROM_UNIT = re.compile(r"(\d+)(ms|[smhdw])")
+_UNIT_KW = {
+    "ms": "milliseconds",
+    "s": "seconds",
+    "m": "minutes",
+    "h": "hours",
+    "d": "days",
+    "w": "weeks",
+}
+
+
+def _prometheus_duration(value: object) -> object:
+    """A PromQL duration string (``"300s"``, ``"5m"``, ``"1h30m"``) becomes a ``timedelta``.
+
+    Models write the range-query step as PromQL does (T163: qwen3:8b sent ``"300s"``, and every
+    metrics range query of the run was refused). The meaning is unambiguous; anything else
+    (seconds as a number, ISO-8601) is validated as the declared ``timedelta``.
+    """
+    if isinstance(value, str) and _PROM_DURATION.fullmatch(value):
+        total = timedelta(0)
+        for amount, unit in _PROM_UNIT.findall(value):
+            total += timedelta(**{_UNIT_KW[unit]: int(amount)})
+        return total
+    return value
+
+
 _TIMESTAMP = "ISO-8601 timestamp with a time zone, e.g. 2026-12-10T12:00:00Z."
 _Timestamp = Annotated[AwareDatetime, Field(description=_TIMESTAMP)]
 _DataSource = Annotated[
@@ -111,9 +139,13 @@ class MetricsRangeInput(ToolInput):
     step: (
         Annotated[
             timedelta,
+            BeforeValidator(_prometheus_duration),
             Field(
                 gt=timedelta(0),
-                description="Optional resolution: seconds (number) or ISO-8601 duration (PT30S).",
+                description=(
+                    "Optional resolution: seconds (number), a PromQL duration (30s, 5m) or an"
+                    " ISO-8601 duration (PT30S)."
+                ),
             ),
         ]
         | None

@@ -38,6 +38,26 @@ include "roottrail.uiBaseUrl" .
 {{- end -}}
 
 {{/*
+roottrail.intake.volatile-labels (T157, research R4) as one JSON list for
+ROOTTRAIL__INTAKE__VOLATILE_LABELS: label names (Prometheus syntax), each optionally ending in one
+`*` (prefix match). The same rule as roottrail_investigation.correlation.VolatileLabels, so a bad
+pattern fails the render instead of the roottrail-api start-up. An empty list excludes no label.
+include "roottrail.volatileLabels" .
+*/}}
+{{- define "roottrail.volatileLabels" -}}
+{{- $labels := .Values.settings.intake.volatileLabels -}}
+{{- if not (kindIs "slice" $labels) -}}
+{{- fail "settings.intake.volatileLabels must be a list of label names, e.g. [\"pod\", \"instance\", \"__*\"]" -}}
+{{- end -}}
+{{- range $labels -}}
+{{- if not (regexMatch "^[A-Za-z_][A-Za-z0-9_]*\\*?$" (toString .)) -}}
+{{- fail (printf "settings.intake.volatileLabels: %q is not a label name (a prefix may end in one *)" (toString .)) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $labels -}}
+{{- end -}}
+
+{{/*
 L7 (research R14a): secrets are never chart values. Render fails when one is given inline:
 - any non-empty value whose key is a secret name (token, password, clientSecret, apiKey, hmacKey,
   ...) anywhere in the values except the `secrets` map (which holds Secret *names*);

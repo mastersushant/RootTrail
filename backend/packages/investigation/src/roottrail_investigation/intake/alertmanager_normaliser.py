@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
 
 from roottrail_domain.clock import Clock
 from roottrail_domain.model import AlertSourceType, AlertStatus, Severity
+from roottrail_investigation.correlation.alert_key import VolatileLabels
 from roottrail_investigation.intake.alert_record import (
     MAX_ALERTS_PER_NOTIFICATION,
     InvalidAlertPayloadError,
@@ -60,9 +61,12 @@ class AlertmanagerNormaliser:
 
     source_type = AlertSourceType.ALERTMANAGER
 
-    def __init__(self, redactor: Redactor, clock: Clock) -> None:
+    def __init__(
+        self, redactor: Redactor, clock: Clock, *, volatile_labels: VolatileLabels | None = None
+    ) -> None:
         self._redactor = redactor
         self._clock = clock
+        self._volatile = volatile_labels or VolatileLabels()
 
     def normalise(self, body: bytes | str, source_instance: str) -> list[NormalisedAlert]:
         """All alerts of the notification; raises `InvalidAlertPayloadError` when malformed."""
@@ -85,7 +89,8 @@ class AlertmanagerNormaliser:
                 NormalisedAlert(
                     source_type=self.source_type,
                     source_instance=source_instance,
-                    source_fingerprint=fingerprint or computed_fingerprint(raw_labels),
+                    source_fingerprint=fingerprint
+                    or computed_fingerprint(raw_labels, self._volatile),
                     fingerprint_computed=not fingerprint,
                     name=redact_text(
                         self._redactor, raw_labels.get("alertname") or UNNAMED_ALERT, scope

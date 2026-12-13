@@ -173,9 +173,11 @@ async def test_resends_update_the_alert_and_never_open_more_work(
     assert error_rate["notification_count"] == 5
 
 
-async def test_firing_again_after_a_resolve_opens_a_new_investigation(
+async def test_firing_again_after_the_dedup_scope_opens_a_new_investigation(
     api: ApiClient, postgres: RoottrailPostgres
 ) -> None:
+    """A resolve updates the alert; once its investigation ended more than the correlation
+    window ago (T158), the next firing is a recurrence: a new alert and a new investigation."""
     service = new_service()
     await onboard(api, service)
     firing = payload("alertmanager_firing.json", service)
@@ -185,6 +187,13 @@ async def test_firing_again_after_a_resolve_opens_a_new_investigation(
     for _ in range(2):  # a re-sent resolve stays deduplicated
         done = await api.client.post(AM_URL, json=resolved, headers=bearer(AM_TOKEN))
         assert done.json()["alerts"][0]["disposition"] == "DEDUPLICATED"
+    rows(
+        postgres,
+        "UPDATE roottrail.investigation SET status = 'COMPLETED', outcome = 'RCA', "
+        "completed_at = now() - interval '1 hour', group_opened_at = now() - interval '2 hours' "
+        "WHERE id = %s RETURNING id",
+        first["alerts"][0]["investigationId"],
+    )
     again = (await api.client.post(AM_URL, json=firing, headers=bearer(AM_TOKEN))).json()
 
     first_ids = {r["alertId"] for r in first["alerts"]}

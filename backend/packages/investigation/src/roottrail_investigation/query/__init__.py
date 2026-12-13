@@ -7,6 +7,7 @@ from roottrail_investigation.query.investigation_query_repository import (
     InvestigationPage,
     InvestigationQueryRepository,
     InvestigationView,
+    QueueView,
     TracePage,
 )
 
@@ -17,5 +18,6 @@ __all__ = [
     "InvestigationPage",
     "InvestigationQueryRepository",
     "InvestigationView",
+    "QueueView",
     "TracePage",
 ]

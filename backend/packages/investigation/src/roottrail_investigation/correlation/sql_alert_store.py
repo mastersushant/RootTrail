@@ -9,9 +9,16 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from roottrail_domain.model import AlertStatus, IntakeDisposition, InvestigationStatus
+from roottrail_domain.model import (
+    AlertStatus,
+    IntakeDisposition,
+    InvestigationStatus,
+    NotInvestigatedReason,
+)
 from roottrail_investigation.correlation.alert_grouper import service_lock_key
 from roottrail_investigation.correlation.alert_store import (
+    UNROUTED_CORRELATION_WINDOW,
+    CurrentGroup,
     HourlyCap,
     NewAlert,
     NewInvestigation,
@@ -20,6 +27,37 @@ from roottrail_investigation.correlation.alert_store import (
 from roottrail_investigation.queue.queue_repository import INVESTIGATION_QUEUED_CHANNEL
 
 _LOCK: Final = text("SELECT pg_advisory_xact_lock(:key)")
+_CLOSE_EXPIRED: Final = text(
+    "UPDATE roottrail.alert a SET dedup_open = false WHERE a.alert_key = :key AND a.dedup_open "
+    "AND CASE WHEN a.investigation_id IS NULL THEN a.last_seen_at < :now - make_interval(secs => "
+    "coalesce((SELECT s.correlation_window_s FROM roottrail.service s WHERE s.id = a.service_id), "
+    ":unrouted_window_s)) "
+    "ELSE EXISTS (SELECT 1 FROM roottrail.investigation i "
+    "JOIN roottrail.service s ON s.id = i.service_id WHERE i.id = a.investigation_id "
+    "AND i.status IN ('COMPLETED', 'HALTED', 'FAILED', 'NOT_INVESTIGATED', 'PURGED') "
+    "AND coalesce(i.completed_at, i.group_opened_at) "
+    "< :now - make_interval(secs => s.correlation_window_s)) END"
+)
+"""T158: the key's dedup scope has passed (data-model.md `Alert.dedup_open`)."""
+_CURRENT_GROUP: Final = text(
+    "SELECT i.id, i.status, i.not_investigated_reason, i.severity_rank "
+    "FROM roottrail.investigation i JOIN roottrail.service s ON s.id = i.service_id "
+    "WHERE i.service_id = :service_id AND ("
+    "(i.status IN ('QUEUED', 'RUNNING', 'NOT_INVESTIGATED') "
+    "AND i.group_opened_at > :now - make_interval(secs => s.correlation_window_s)) "
+    "OR i.status = 'REPORTING' "
+    "OR (i.status = 'COMPLETED' "
+    "AND i.completed_at > :now - make_interval(secs => s.correlation_window_s))) "
+    "ORDER BY i.group_opened_at DESC, i.id DESC LIMIT 1"
+)
+"""T159: the service's group a new alert may join or be a late member of."""
+_AUTO_RESOLVED: Final = text(
+    "UPDATE roottrail.investigation i SET auto_resolved = true WHERE i.id = :id "
+    "AND i.status IN ('RUNNING', 'REPORTING') AND NOT i.auto_resolved "
+    "AND NOT EXISTS (SELECT 1 FROM roottrail.alert a WHERE a.investigation_id = i.id "
+    "AND a.status <> 'RESOLVED') RETURNING i.id"
+)
+"""T160: the whole group resolved while the investigation runs."""
 _FIND_OPEN: Final = text(
     "SELECT id, investigation_id, service_id, intake_disposition, status, notification_count "
     "FROM roottrail.alert WHERE alert_key = :key AND dedup_open FOR UPDATE"
@@ -37,8 +75,8 @@ _REPEAT: Final = text(
 )
 _INSERT_INVESTIGATION: Final = text(
     "INSERT INTO roottrail.investigation (id, service_id, status, severity_rank, group_opened_at, "
-    "first_alert_at, queued_at) VALUES (:id, :service_id, :status, :severity_rank, "
-    ":group_opened_at, :first_alert_at, :queued_at)"
+    "first_alert_at, queued_at, follow_up_of) VALUES (:id, :service_id, :status, :severity_rank, "
+    ":group_opened_at, :first_alert_at, :queued_at, :follow_up_of)"
 )
 _NOT_INVESTIGATED: Final = text(
     "UPDATE roottrail.investigation SET status = :status, not_investigated_reason = :reason "
@@ -70,6 +108,33 @@ class SqlAlertStore:
 
     async def lock_service(self, service_id: UUID | None) -> None:
         await self._session.execute(_LOCK, {"key": service_lock_key(service_id)})
+
+    async def close_expired(self, alert_key: str, now: datetime) -> None:
+        await self._session.execute(
+            _CLOSE_EXPIRED,
+            {
+                "key": alert_key,
+                "now": now,
+                "unrouted_window_s": UNROUTED_CORRELATION_WINDOW.total_seconds(),
+            },
+        )
+
+    async def current_group(self, service_id: UUID, now: datetime) -> CurrentGroup | None:
+        row = (
+            await self._session.execute(_CURRENT_GROUP, {"service_id": service_id, "now": now})
+        ).first()
+        if row is None:
+            return None
+        return CurrentGroup(
+            investigation_id=row[0],
+            status=InvestigationStatus(row[1]),
+            not_investigated_reason=NotInvestigatedReason(row[2]) if row[2] else None,
+            severity_rank=int(row[3]),
+        )
+
+    async def mark_auto_resolved(self, investigation_id: UUID) -> bool:
+        result = await self._session.execute(_AUTO_RESOLVED, {"id": investigation_id})
+        return result.first() is not None
 
     async def find_open_alert(self, alert_key: str) -> OpenAlert | None:
         return _open_alert((await self._session.execute(_FIND_OPEN, {"key": alert_key})).first())
@@ -117,6 +182,7 @@ class SqlAlertStore:
                 "group_opened_at": investigation.group_opened_at,
                 "first_alert_at": investigation.first_alert_at,
                 "queued_at": investigation.queued_at,
+                "follow_up_of": investigation.follow_up_of,
             },
         )
         if reason is not None:  # RECEIVED -> NOT_INVESTIGATED, never queued

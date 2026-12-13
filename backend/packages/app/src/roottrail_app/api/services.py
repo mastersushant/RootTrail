@@ -228,7 +228,7 @@ SERVICE_WRITE_SCHEMA: Final[dict[str, Any]] = {
                     "maximum": 900,
                 },
                 "maxTokens": {"type": "integer", "minimum": 30000},
-                "maxToolCalls": {"type": "integer", "minimum": 1},
+                "maxToolCalls": {"type": "integer", "minimum": 4},
                 "maxRounds": {"type": "integer", "default": 3, "minimum": 1, "maximum": 5},
             },
         },

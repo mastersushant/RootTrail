@@ -35,6 +35,7 @@ from roottrail_app.api import (
     kpis,
     mattermost,
     me,
+    queue,
     services,
 )
 from roottrail_app.api.intake import IntakeEndpoints
@@ -112,6 +113,8 @@ class ApiResources:
     """`POST/GET /api/v1/investigations/{id}/grades` (T139)."""
     kpi_endpoint: kpis.KpiEndpoint | None = None
     """`GET /api/v1/kpis` (T144)."""
+    queue_endpoint: queue.QueueEndpoint | None = None
+    """`GET /api/v1/queue` (T161)."""
     posting_modes: PostingModeService | None = None
     """`PUT /services/{key}/posting-mode`, `GET /services/{key}/assist-gate` (T150, T150a)."""
     assist_gate_waivers: AssistGateWaiverService | None = None
@@ -253,6 +256,7 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
         investigation_endpoints=investigations.build_investigation_endpoints(engine),
         grading_endpoint=grading_endpoint,
         kpi_endpoint=kpis.build_kpi_endpoint(settings, engine),
+        queue_endpoint=queue.build_queue_endpoint(settings, engine),
         posting_modes=posting_modes,
         assist_gate_waivers=(
             services.build_assist_gate_waivers(
@@ -283,6 +287,7 @@ def _install_kill_switch_state(app: FastAPI, resources: ApiResources) -> None:
     app.state.investigations = resources.investigation_endpoints
     app.state.grading = resources.grading_endpoint
     app.state.kpis = resources.kpi_endpoint
+    app.state.queue = resources.queue_endpoint
     app.state.posting_modes = resources.posting_modes
     app.state.assist_gate_waivers = resources.assist_gate_waivers
 
@@ -383,6 +388,7 @@ def create_app(
     app.include_router(investigations.router)
     app.include_router(grading.router)
     app.include_router(kpis.router)
+    app.include_router(queue.router)
     if telemetry is not None:
         if metrics_listener is None:  # local runs: /metrics on the API port
             metrics_route(app, telemetry.registry)

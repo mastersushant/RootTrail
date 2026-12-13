@@ -45,6 +45,7 @@ __all__ = [
     "InvestigationPage",
     "InvestigationQueryRepository",
     "InvestigationView",
+    "QueueView",
     "TracePage",
 ]
 
@@ -79,7 +80,7 @@ SELECT i.id, i.service_id, s.key AS service, s.posting_mode, i.status, i.not_inv
         FROM roottrail.hypothesis x
        WHERE x.investigation_id = i.id AND x.verifier_verdict <> 'REFUTED'
          AND x.rca_version = (
-             SELECT max(r.version) FROM roottrail.rca_report r WHERE r.investigation_id = i.id
+             SELECT max(y.rca_version) FROM roottrail.hypothesis y WHERE y.investigation_id = i.id
          )
        ORDER BY x.rank LIMIT 1
   ) h ON true
@@ -140,6 +141,15 @@ class InvestigationFilters:
 class InvestigationPage:
     items: list[dict[str, Any]]
     next_cursor: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class QueueView:
+    """`GET /api/v1/queue` (T161): `RUNNING`/`REPORTING` and `QUEUED` summaries, each in claim
+    order (severity, then age; the queue's own order, R12)."""
+
+    running: list[dict[str, Any]]
+    queued: list[dict[str, Any]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,6 +228,30 @@ class InvestigationQueryRepository:
         if len(rows) > limit:
             next_cursor = encode_cursor(page[-1]["listed_at"], page[-1]["id"])
         return InvestigationPage(items=[_summary(row) for row in page], next_cursor=next_cursor)
+
+    async def queue(self, scope: ServiceScope, *, limit: int = 500) -> QueueView:
+        """Running and queued investigations of the caller's services in claim order (at most
+        `limit` of each). `queuePosition` counts the whole queue, as in the list."""
+        if not scope.all_services and not scope.service_ids:
+            return QueueView(running=[], queued=[])
+        where, params = _where(scope, InvestigationFilters())
+        params["limit"] = limit
+        lists: dict[str, list[dict[str, Any]]] = {}
+        async with self._engine.connect() as conn:
+            for name, statuses in (("running", ["RUNNING", "REPORTING"]), ("queued", ["QUEUED"])):
+                statement = (
+                    _SELECT
+                    + " WHERE "
+                    + " AND ".join([*where, "i.status = ANY(:statuses)"])
+                    + " ORDER BY i.severity_rank, i.first_alert_at, i.id LIMIT :limit"
+                )
+                rows = (
+                    (await conn.execute(text(statement), {**params, "statuses": statuses}))
+                    .mappings()
+                    .all()
+                )
+                lists[name] = [_summary(row) for row in rows]
+        return QueueView(running=lists["running"], queued=lists["queued"])
 
     async def locate(self, investigation_id: UUID) -> InvestigationLocation | None:
         async with self._engine.connect() as conn:

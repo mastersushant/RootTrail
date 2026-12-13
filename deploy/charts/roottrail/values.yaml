@@ -129,6 +129,11 @@ settings:
     # judged by its own address. Required in pilot while trustedProxyHops > 0 (the start-up
     # validator refuses an empty list); empty = X-Forwarded-For is never trusted (security review M1)
     trustedProxyCidrs: []
+    # roottrail.intake.volatile-labels (roottrail-api; research R4, T157): labels left out of the
+    # fallback fingerprint (dedup key) of alerts whose payload has no usable fingerprint, so the
+    # same alert re-fired from another pod or scrape target deduplicates. Exact label names, or a
+    # prefix ending in `*`
+    volatileLabels: ["pod", "instance", "container_id", "__*"]
 
 # Alert sources allowed to call the intake webhooks (roottrail.alert-sources.<name>; FR-001,
 # FR-041, research R4). Rendered as one JSON value ROOTTRAIL__ALERT_SOURCES; the keys of each entry

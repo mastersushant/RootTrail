@@ -9,7 +9,9 @@
 - **Expired leases** (crashed worker): a `RUNNING` investigation is re-queued once; one that was
   already re-queued, or one in `REPORTING` (the state machine has no way back), becomes `FAILED`
   with a `LEASE_EXPIRED` limitation. "Already re-queued" is `started_at < queued_at`: `queued_at`
-  is the last time it was queued, `started_at` its first start.
+  is the last time it was queued, `started_at` its first start. The intake sets the first
+  `queued_at` from its own clock, which may run ahead of the database's, so the first start is
+  never earlier than `queued_at` and a re-queue always sets `queued_at` after `started_at` (T156).
 - **Kill switch, fail closed (T106, FR-038)**: a lease that expired while the kill-switch state
   could not be confirmed (its worker stopped heartbeating on purpose) is not re-queued: the first
   worker that confirms the state again passes `halt_since` (the last time it had confirmed it) and
@@ -52,7 +54,7 @@ _NEXT = text(
 )
 _START = text(
     "UPDATE roottrail.investigation SET status = 'RUNNING', "
-    "started_at = coalesce(started_at, now()), lease_owner = :owner, "
+    "started_at = coalesce(started_at, greatest(now(), queued_at)), lease_owner = :owner, "
     "lease_expires_at = now() + make_interval(secs => :ttl) "
     "WHERE id = :id AND status = 'QUEUED' "
     "RETURNING id, service_id, severity_rank, first_alert_at, started_at, lease_expires_at"
@@ -79,7 +81,8 @@ _EXPIRED = text(
     "ORDER BY lease_expires_at FOR UPDATE SKIP LOCKED LIMIT :limit"
 )
 _REQUEUE = text(
-    "UPDATE roottrail.investigation SET status = 'QUEUED', queued_at = now(), "
+    "UPDATE roottrail.investigation SET status = 'QUEUED', "
+    "queued_at = greatest(now(), started_at + interval '1 microsecond'), "
     "lease_owner = NULL, lease_expires_at = NULL WHERE id = :id AND status = 'RUNNING'"
 )
 _HALT_SET = (

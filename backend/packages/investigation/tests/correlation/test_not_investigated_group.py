@@ -26,6 +26,7 @@ from roottrail_domain.model import (
 from roottrail_investigation.correlation import (
     HOURLY_CAP_WINDOW,
     AlertGrouper,
+    CurrentGroup,
     HourlyCap,
     NewAlert,
     NewInvestigation,
@@ -66,8 +67,19 @@ class GroupingStore:
         del severity_rank, starts_at
         self.joined.append(investigation_id)
 
+    async def current_group(self, service_id: UUID, now: datetime) -> CurrentGroup | None:
+        """No earlier group is open: each batch here opens its own (windows: test_deduplicator)."""
+        del service_id, now
+        return None
+
+    async def mark_auto_resolved(self, investigation_id: UUID) -> bool:
+        del investigation_id
+        return False
+
     # Dedup half, unused by the grouper.
     async def lock_service(self, service_id: UUID | None) -> None: ...
+
+    async def close_expired(self, alert_key: str, now: datetime) -> None: ...
 
     async def find_open_alert(self, alert_key: str) -> OpenAlert | None:
         return None

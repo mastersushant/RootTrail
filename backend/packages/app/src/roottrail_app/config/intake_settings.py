@@ -12,12 +12,18 @@ inside one of these networks (the Ingress controller pods); a request from any o
 that reaches `roottrail-api` directly) is judged by its peer address. Empty: `X-Forwarded-For` is
 never trusted. Required outside the local and test profiles when `trusted-proxy-hops` > 0
 (`SafetyConfigValidator`).
+
+`volatile-labels` (research R4, T157): labels left out of the fallback fingerprint of alerts whose
+payload has no usable fingerprint (the alert's dedup key): exact label names, or prefixes ending in
+`*`. Default `pod`, `instance`, `container_id`, `__*`.
 """
 
 import ipaddress
 from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+from roottrail_investigation.correlation import DEFAULT_VOLATILE_LABELS, VolatileLabels
 
 
 def _networks(cidrs: tuple[str, ...]) -> tuple[str, ...]:
@@ -30,8 +36,18 @@ def _networks(cidrs: tuple[str, ...]) -> tuple[str, ...]:
     return cidrs
 
 
+def _volatile(patterns: tuple[str, ...]) -> tuple[str, ...]:
+    VolatileLabels(patterns)  # raises ValueError for an invalid pattern
+    return patterns
+
+
 class IntakeSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     trusted_proxy_hops: int = Field(default=1, ge=0, le=5)
     trusted_proxy_cidrs: Annotated[tuple[str, ...], AfterValidator(_networks)] = ()
+    # --- lane C (T157): fallback fingerprint ---
+    volatile_labels: Annotated[tuple[str, ...], AfterValidator(_volatile)] = DEFAULT_VOLATILE_LABELS
+
+    def volatile(self) -> VolatileLabels:
+        return VolatileLabels(self.volatile_labels)

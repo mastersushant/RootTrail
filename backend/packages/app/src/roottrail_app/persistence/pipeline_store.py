@@ -47,8 +47,9 @@ _END: Final = text(
     "verification_status = :verification_status, "
     "excluded_from_accuracy = :excluded_from_accuracy, exhausted_limit = :exhausted_limit, "
     "limitations = limitations || CAST(:limitations AS jsonb), usage = CAST(:usage AS jsonb), "
-    "auto_resolved = :auto_resolved, completed_at = :completed_at WHERE id = :id"
+    "auto_resolved = auto_resolved OR :auto_resolved, completed_at = :completed_at WHERE id = :id"
 )
+"""`auto_resolved` is only ever set: the intake may set it while the report renders (T160)."""
 _LATEST_VERSION: Final = text(
     "SELECT coalesce(max(version), 0) FROM roottrail.rca_report WHERE investigation_id = :id"
 )

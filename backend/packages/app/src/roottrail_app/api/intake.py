@@ -400,8 +400,10 @@ def build_intake_endpoints(
             {name: source.rate_limit for name, source in settings.alert_sources.items()}
         ),
         sources=dict(settings.alert_sources),
-        alertmanager=AlertmanagerNormaliser(redactor, clock),
-        grafana=GrafanaNormaliser(redactor, clock),
+        alertmanager=AlertmanagerNormaliser(
+            redactor, clock, volatile_labels=settings.intake.volatile()
+        ),
+        grafana=GrafanaNormaliser(redactor, clock, volatile_labels=settings.intake.volatile()),
         intake=AlertIntakeService(
             sql_intake_unit_of_work(sessions, audit), clock, kill_switch=kill_switch
         ),

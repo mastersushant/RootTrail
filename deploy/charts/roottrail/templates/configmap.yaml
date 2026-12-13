@@ -77,6 +77,8 @@ data:
   # controller pods) whose X-Forwarded-For is read at all (security review M1)
   ROOTTRAIL__INTAKE__TRUSTED_PROXY_HOPS: {{ $s.intake.trustedProxyHops | toString | quote }}
   ROOTTRAIL__INTAKE__TRUSTED_PROXY_CIDRS: {{ toJson ($s.intake.trustedProxyCidrs | default list) | quote }}
+  # Labels left out of the fallback dedup fingerprint (roottrail-api; research R4, T157)
+  ROOTTRAIL__INTAKE__VOLATILE_LABELS: {{ include "roottrail.volatileLabels" . | quote }}
   {{- with .Values.security.platformOperatorGroup }}
   # Global actions need OPERATOR plus this group (FR-040)
   ROOTTRAIL__SECURITY__PLATFORM_OPERATOR_GROUP: {{ . | quote }}

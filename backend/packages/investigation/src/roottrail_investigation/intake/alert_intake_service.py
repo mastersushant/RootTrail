@@ -2,9 +2,16 @@
 
 Called by `roottrail-api` in the intake request. Inside a single transaction it routes every alert
 (FR-003), takes the grouping locks of the services involved (sorted by lock key, so concurrent
-deliveries cannot deadlock), deduplicates known alert keys (`Deduplicator`), groups new alerts of
-onboarded services into `QUEUED` investigations (`AlertGrouper`, enqueued in the same transaction)
-and records alerts of services that are not onboarded as `NOT_ONBOARDED`.
+deliveries cannot deadlock), deduplicates known alert keys (`Deduplicator`, T158), groups new
+alerts of onboarded services by the per-service correlation windows (`AlertGrouper`, T159: joined
+as `CORRELATED`, attached to a finished group as `LATE`, or a new `QUEUED` investigation, enqueued
+in the same transaction, possibly a `follow_up_of` a finished group) and records alerts of services
+that are not onboarded as `NOT_ONBOARDED`.
+
+Resolution (T160): a resolved notification updates its alert; when it leaves every member of an
+investigation that is `RUNNING` or `REPORTING` resolved, `Investigation.auto_resolved` is set (the
+pipeline's report notes it; if the RCA was already rendered, the worker's `RcaAmender` adds the
+note as a new `RcaReport.version` and replies in the RCA thread, as it does for `LATE` members).
 
 Kill switch (T106; FR-017, FR-038), checked on arrival: `kill_switch` is the API replica's
 `KillSwitchGuard`, and its state is snapshotted when the notification arrives (`arrival()`, before
@@ -20,10 +27,11 @@ Interim flood guard (security review M3, until the per-service cap T111 and the 
 limit T118): a `SourcePolicy` caps the investigations that alerts of one source may open per
 rolling hour. Under the source's advisory lock the investigations its alerts opened (as `PRIMARY`)
 in the last hour are counted; a new alert that would open one more beyond the cap is recorded as
-`RATE_LIMITED` with its service and no investigation (joining a group opened in the same
-notification is still allowed), and one `ALERT_SOURCE_RATE_LIMITED` audit event per notification
-records how many. The policy's `services` allow-list limits which services the source's alerts may
-be routed to (rules of other services are skipped).
+`RATE_LIMITED` with its service and no investigation (joining an existing group, opened in the
+same notification or earlier within the correlation window, is still allowed), and one
+`ALERT_SOURCE_RATE_LIMITED` audit event per notification records how many. The policy's
+`services` allow-list limits which services the source's alerts may be routed to (rules of other
+services are skipped).
 """
 
 from collections.abc import Sequence
@@ -34,7 +42,7 @@ from typing import Final, Protocol
 from uuid import UUID
 
 from roottrail_domain.clock import Clock
-from roottrail_domain.model import AlertMembership, IntakeDisposition, new_id
+from roottrail_domain.model import AlertMembership, AlertStatus, IntakeDisposition, new_id
 from roottrail_investigation.correlation.alert_grouper import AlertGrouper, service_lock_key
 from roottrail_investigation.correlation.alert_store import NewAlert
 from roottrail_investigation.correlation.deduplicator import Deduplicator, Repeat, alert_key
@@ -154,7 +162,6 @@ class AlertIntakeService:
                 await store.lock_service(service_id)
             batch = self._grouper.new_batch(received_at)
             stopped: dict[UUID, bool] = {}
-            grouped: set[UUID] = set()
             limited: list[UUID] = []
             for alert, service_id in routed:
                 key = alert_key(alert.source_type, alert.source_instance, alert.source_fingerprint)
@@ -162,6 +169,8 @@ class AlertIntakeService:
                     store, key, Repeat(alert.status, alert.ends_at, received_at)
                 )
                 if known is not None:
+                    if alert.status is AlertStatus.RESOLVED and known.investigation_id is not None:
+                        await store.mark_auto_resolved(known.investigation_id)
                     results.append(
                         IntakeResult(
                             known.id, IntakeDispositionResult.DEDUPLICATED, known.investigation_id
@@ -179,12 +188,15 @@ class AlertIntakeService:
                     continue
                 if service_id not in stopped:
                     stopped[service_id] = switch.is_blocked(service_id)
-                if (
-                    not stopped[service_id]
-                    and remaining is not None
-                    and service_id not in grouped
-                    and remaining <= 0
-                ):
+                placement = await batch.place(
+                    store,
+                    service_id,
+                    alert.severity,
+                    alert.starts_at,
+                    stopped=stopped[service_id],
+                    may_open=remaining is None or remaining > 0,
+                )
+                if placement is None:  # the source's flood guard: it would open one more
                     await store.insert_alert(
                         _new_alert(
                             alert,
@@ -202,13 +214,6 @@ class AlertIntakeService:
                         IntakeResult(alert_id, IntakeDispositionResult.RATE_LIMITED, None)
                     )
                     continue
-                placement = await batch.place(
-                    store,
-                    service_id,
-                    alert.severity,
-                    alert.starts_at,
-                    stopped=stopped[service_id],
-                )
                 await store.insert_alert(
                     _new_alert(
                         alert,
@@ -221,7 +226,6 @@ class AlertIntakeService:
                         placement.disposition,
                     )
                 )
-                grouped.add(service_id)
                 if placement.queued and remaining is not None:
                     remaining -= 1
                 results.append(

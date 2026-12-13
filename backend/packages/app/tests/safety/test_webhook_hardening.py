@@ -223,6 +223,17 @@ def rows(postgres: RoottrailPostgres, sql: str, *params: object) -> list[dict[st
         return list(cur.fetchall())
 
 
+def age_groups(postgres: RoottrailPostgres, service_key: str) -> None:
+    """Move the service's groups out of its correlation window (T159), so the next alert opens a
+    new group instead of joining one."""
+    rows(
+        postgres,
+        "UPDATE roottrail.investigation i SET group_opened_at = group_opened_at - interval '1 day' "
+        "FROM roottrail.service s WHERE s.id = i.service_id AND s.key = %s RETURNING i.id",
+        service_key,
+    )
+
+
 def rejections(postgres: RoottrailPostgres, source: str) -> list[dict[str, Any]]:
     return rows(
         postgres,
@@ -353,7 +364,8 @@ async def test_hourly_cap_gives_capped_alerts(
     await hardened.onboard(service, cap=2)
 
     dispositions: list[str] = []
-    for _ in range(3):  # three unrelated notifications
+    for _ in range(3):  # three unrelated notifications, each outside the correlation window
+        age_groups(postgres, service)
         response = await hardened.post(body=notification(service))
         assert response.status_code == 202, response.text
         dispositions.extend(a["disposition"] for a in response.json()["alerts"])
@@ -384,6 +396,7 @@ async def test_capped_group_is_stored_not_investigated(
 
     placements: list[Placement] = []
     for _ in range(3):
+        age_groups(postgres, service)  # each opens its own group
         async with sessions() as session, session.begin():
             store = SqlIntakeStore(session)
             await store.lock_service(service_id)

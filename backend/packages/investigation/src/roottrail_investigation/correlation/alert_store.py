@@ -6,8 +6,8 @@ fake. Every method runs inside the caller's open transaction.
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Protocol
+from datetime import datetime, timedelta
+from typing import Final, Protocol
 from uuid import UUID
 
 from roottrail_domain.model import (
@@ -15,9 +15,14 @@ from roottrail_domain.model import (
     AlertSourceType,
     AlertStatus,
     IntakeDisposition,
+    InvestigationStatus,
     NotInvestigatedReason,
     Severity,
 )
+
+UNROUTED_CORRELATION_WINDOW: Final = timedelta(seconds=600)
+"""The dedup window of alerts of services that are not onboarded (data-model.md `Alert.dedup_open`:
+default 600 s); onboarded services use `Service.correlation_window_s`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,11 +74,24 @@ class NewInvestigation:
     first_alert_at: datetime
     queued_at: datetime | None
     not_investigated_reason: NotInvestigatedReason | None = None
+    follow_up_of: UUID | None = None
+    """data-model.md `Investigation.follow_up_of`: the completed group a higher-severity late
+    alert followed up (R4, T159)."""
 
     def __post_init__(self) -> None:
         if (self.not_investigated_reason is None) == (self.queued_at is None):
             msg = "an investigation is either queued or not investigated (with its reason)"
             raise ValueError(msg)
+
+
+@dataclass(frozen=True, slots=True)
+class CurrentGroup:
+    """The service's group a new alert may belong to (`AlertStore.current_group`)."""
+
+    investigation_id: UUID
+    status: InvestigationStatus
+    not_investigated_reason: NotInvestigatedReason | None
+    severity_rank: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +109,14 @@ class HourlyCap:
 class AlertStore(Protocol):
     async def lock_service(self, service_id: UUID | None) -> None:
         """Take the transaction-scoped grouping lock of a service (`None`: unrouted alerts)."""
+        ...
+
+    async def close_expired(self, alert_key: str, now: datetime) -> None:
+        """Clear `dedup_open` of the key's open row once its dedup scope has passed (T158): its
+        investigation ended (`COMPLETED`, `HALTED`, `FAILED`, `NOT_INVESTIGATED`, `PURGED`; at
+        `completed_at`, else `group_opened_at`) more than the service's correlation window before
+        `now`, or, without an investigation (`NOT_ONBOARDED`, `RATE_LIMITED`), `last_seen_at` is
+        older than that window (`UNROUTED_CORRELATION_WINDOW` without a service)."""
         ...
 
     async def find_open_alert(self, alert_key: str) -> OpenAlert | None:
@@ -119,6 +145,18 @@ class AlertStore(Protocol):
     async def hourly_cap(self, service_id: UUID, since: datetime) -> HourlyCap:
         """`Service.max_investigations_per_hour` and the investigations of the service queued
         after `since` (`NOT_INVESTIGATED` ones never count). Called under the service's lock."""
+        ...
+
+    async def current_group(self, service_id: UUID, now: datetime) -> CurrentGroup | None:
+        """The service's most recently opened group (by `group_opened_at`) that is `QUEUED`,
+        `RUNNING` or `NOT_INVESTIGATED` and opened within `Service.correlation_window_s` of
+        `now`, or `REPORTING`, or `COMPLETED` within that window of `now`; else `None`. Called
+        under the service's lock (T159)."""
+        ...
+
+    async def mark_auto_resolved(self, investigation_id: UUID) -> bool:
+        """Set `Investigation.auto_resolved` if the investigation is `RUNNING` or `REPORTING` and
+        every member alert is `RESOLVED`; whether it was set (T160)."""
         ...
 
     async def insert_investigation(self, investigation: NewInvestigation) -> None: ...

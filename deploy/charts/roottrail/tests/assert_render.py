@@ -12,6 +12,7 @@ Renders the chart with `helm template` and checks the output:
   grade reminders and KPI storm keys in roottrail-config.
 - Phase 7: assist-gate thresholds, waiver validity / pending timeout and the waiver approver
   groups in roottrail-config.
+- Phase 8: roottrail.intake.volatile-labels in roottrail-config, its label-name validation.
 
 Run from the repository root (CI job `helm`):
 
@@ -466,6 +467,21 @@ def test_phase7_settings_values() -> None:
     assert data["ROOTTRAIL__BENCHMARK__WAIVER__APPROVER_GROUPS"] == (
         '["sre-leads","product-owners"]'
     )
+
+
+# --- Phase 8 settings -------------------------------------------------------------------------
+
+
+def test_phase8_volatile_labels() -> None:
+    data = config(helm_template())
+    assert data["ROOTTRAIL__INTAKE__VOLATILE_LABELS"] == '["pod","instance","container_id","__*"]'
+    data = config(helm_template("--set-json", 'settings.intake.volatileLabels=["pod","k8s_*"]'))
+    assert data["ROOTTRAIL__INTAKE__VOLATILE_LABELS"] == '["pod","k8s_*"]'
+    data = config(helm_template("--set-json", "settings.intake.volatileLabels=[]"))
+    assert data["ROOTTRAIL__INTAKE__VOLATILE_LABELS"] == "[]"
+    expect_fail("is not a label name", "--set-json", 'settings.intake.volatileLabels=["a-b"]')
+    expect_fail("is not a label name", "--set-json", 'settings.intake.volatileLabels=["*"]')
+    expect_fail("must be a list", "--set", "settings.intake.volatileLabels=pod")
 
 
 TESTS: list[Callable[[], None]] = [
