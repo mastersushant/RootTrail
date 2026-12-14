@@ -85,7 +85,7 @@ known-first-party = [
   "roottrail_investigation", "roottrail_knowledge", "roottrail_delivery", "roottrail_app",
   "roottrail_eval",
 ]
-known-third-party = ["elasticsearch", "opensearchpy", "kubernetes", "kubernetes_asyncio", "git"]
+known-third-party = ["elasticsearch", "opensearchpy", "kubernetes", "kubernetes_asyncio", "git", "mcp"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
