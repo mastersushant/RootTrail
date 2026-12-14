@@ -24,6 +24,7 @@ from roottrail_app.config.governance_settings import (
 )
 from roottrail_app.config.intake_settings import IntakeSettings
 from roottrail_app.config.mattermost_settings import MattermostSettings
+from roottrail_app.config.mcp_settings import McpSettings
 from roottrail_app.config.observability_settings import ObservabilitySettings
 from roottrail_app.config.redaction_settings import RedactionSettings
 from roottrail_app.config.security_settings import SecuritySettings
@@ -102,3 +103,5 @@ class Settings(BaseSettings):
     grade_reminders: GradeReminderSettings = GradeReminderSettings()
     # --- Memory promotion gate (T175b): `roottrail.memory.promotion.*` ---
     memory: MemorySettings = MemorySettings()
+    # --- /mcp (T181): `roottrail.mcp.*` ---
+    mcp: McpSettings = McpSettings()

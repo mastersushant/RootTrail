@@ -20,8 +20,9 @@ from roottrail_domain.model import BudgetLimits
 PILOT_ACCESS: Mapping[str, Any] = {
     "security": {"platform_operator_group": "platform-sre"},
     "intake": {"trusted_proxy_cidrs": ["10.42.0.0/16"]},
+    "mcp": {"audiences": ["roottrail-mcp"]},
 }
-"""The pilot access settings without a default (security review M1, M4)."""
+"""The pilot access settings without a default (security review M1, M4; T181 /mcp audience)."""
 
 
 def settings(profile: Profile = Profile.PILOT, **extra: Any) -> Settings:
@@ -200,6 +201,7 @@ def test_governance_settings_come_from_the_environment(monkeypatch: pytest.Monke
     monkeypatch.setenv("ROOTTRAIL__KILL_SWITCH__MAX_STALENESS", "PT6S")
     monkeypatch.setenv("ROOTTRAIL__SECURITY__PLATFORM_OPERATOR_GROUP", "platform-sre")
     monkeypatch.setenv("ROOTTRAIL__INTAKE__TRUSTED_PROXY_CIDRS", '["10.42.0.0/16"]')
+    monkeypatch.setenv("ROOTTRAIL__MCP__AUDIENCES", '["roottrail-mcp"]')
     config = Settings()  # pyright: ignore[reportCallIssue]
     assert config.benchmark.waiver.approver_groups == ("sre-leads", "po")
     assert config.posting_mode.assist_gate.min_graded == 40
@@ -273,6 +275,17 @@ def test_pilot_needs_a_platform_operator_group() -> None:
             "roottrail.security.platform-operator-group"
         }
     assert SafetyConfigValidator(settings(Profile.LOCAL)).violations() == []
+
+
+def test_pilot_mcp_needs_an_access_token_audience() -> None:
+    """T181: with no audience /mcp would accept the BFF client id, the ID tokens' audience."""
+    for audiences in ([], ["", " "]):
+        base = nested(settings(), "mcp.audiences", tuple(audiences))
+        assert keys(SafetyConfigValidator(base).violations()) == {"roottrail.mcp.audiences"}
+    disabled = nested(nested(settings(), "mcp.audiences", ()), "mcp.enabled", value=False)
+    assert SafetyConfigValidator(disabled).violations() == []
+    assert SafetyConfigValidator(settings(Profile.LOCAL)).violations() == []
+    assert SafetyConfigValidator(settings(Profile.TEST)).violations() == []
 
 
 def test_pilot_alert_sources_need_narrow_cidrs_and_a_service_list() -> None:

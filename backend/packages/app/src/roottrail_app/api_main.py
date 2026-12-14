@@ -21,6 +21,7 @@ from opentelemetry.instrumentation.sqlalchemy import (  # pyright: ignore[report
     SQLAlchemyInstrumentor,
 )
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from starlette.routing import Route
 
 from roottrail_app.api import (
     acknowledge,
@@ -48,6 +49,7 @@ from roottrail_app.config import Profile, Settings
 from roottrail_app.config.safety_config_validator import SafetyConfigValidator
 from roottrail_app.db.schema_check import SchemaCheck
 from roottrail_app.db.urls import libpq_conninfo
+from roottrail_app.mcp.server import MCP_PATH, McpEndpoint, McpRoute
 from roottrail_app.observability.health import (
     CheckKind,
     HealthRegistry,
@@ -100,6 +102,8 @@ class ApiResources:
     schema: SchemaCheck | None = None
     listener: NotificationListener | None = None
     worker_calls: WorkerCallClient | None = None
+    mcp: McpEndpoint | None = None
+    """`/mcp` (T181): bearer-authenticated MCP tools, executed by the worker."""
     service_catalog: ServiceCatalogService | None = None
     intake: IntakeEndpoints | None = None
     redelivery: delivery.RedeliveryEndpoint | None = None
@@ -242,6 +246,7 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
             # T140: Useful/Not useful and the grade dialog record through the same GradeService.
             grades=grading_endpoint.service if grading_endpoint is not None else None,
         )
+    worker_calls = WorkerCallClient(engine, settings.worker_call, listener=listener)
     posting_modes = (
         services.build_posting_modes(settings, engine, sessions, redactor) if redactor else None
     )
@@ -251,7 +256,17 @@ def build_resources(settings: Settings, telemetry: Telemetry | None = None) -> A
         engine=engine,
         schema=schema,
         listener=listener,
-        worker_calls=WorkerCallClient(engine, settings.worker_call, listener=listener),
+        worker_calls=worker_calls,
+        mcp=None
+        if not settings.mcp.enabled
+        else McpEndpoint(
+            engine=engine,
+            oidc=oidc,
+            role_mapper=security.role_mapper,
+            access_policy=security.access_policy,
+            worker_calls=worker_calls,
+            settings=settings.mcp,
+        ),
         service_catalog=catalog,
         intake=(
             intake.build_intake_endpoints(settings, sessions, redactor, kill_switch=switches.guard)
@@ -346,6 +361,7 @@ def create_app(
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         owned: ApiResources | None = None
+        mcp_stack = contextlib.AsyncExitStack()
         active = resources
         if active is None and settings is not None:
             owned = active = build_resources(settings, telemetry)
@@ -362,6 +378,9 @@ def create_app(
         if active is not None:
             app.state.security = active.security
             app.state.worker_calls = active.worker_calls
+            app.state.mcp = active.mcp
+            if active.mcp is not None:
+                await mcp_stack.enter_async_context(active.mcp.run())
             app.state.service_catalog = active.service_catalog
             app.state.intake = active.intake
             app.state.redelivery = active.redelivery
@@ -379,6 +398,7 @@ def create_app(
         try:
             yield
         finally:
+            await mcp_stack.aclose()
             if metrics_listener is not None:
                 await metrics_listener.stop()
             if active is not None and active.kill_switch_api is not None:
@@ -397,6 +417,7 @@ def create_app(
     if resources is not None:
         app.state.security = resources.security
         app.state.worker_calls = resources.worker_calls
+        app.state.mcp = resources.mcp
         app.state.service_catalog = resources.service_catalog
         app.state.intake = resources.intake
         app.state.redelivery = resources.redelivery
@@ -423,6 +444,7 @@ def create_app(
     app.include_router(admin_imports.router)
     app.include_router(admin_memory_batches.router)
     app.include_router(admin_benchmark_runs.router)
+    app.router.routes.append(Route(MCP_PATH, endpoint=McpRoute()))  # T181, internal Ingress only
     if telemetry is not None:
         if metrics_listener is None:  # local runs: /metrics on the API port
             metrics_route(app, telemetry.registry)

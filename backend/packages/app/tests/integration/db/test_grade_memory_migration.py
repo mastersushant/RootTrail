@@ -286,8 +286,19 @@ def test_hypothesis_memory_lead_is_a_deferred_foreign_key(
         assert inserted
 
 
-@pytest.mark.parametrize("table", ["grade", "incident_memory_entry", "memory_promotion_batch"])
-def test_auditor_has_no_grants_yet(postgres: RoottrailPostgres, table: str) -> None:
-    # Revision 0013 (T186a) grants SELECT on grade and incident_memory_entry.
-    with postgres.connect(DbRole.AUDITOR) as conn, pytest.raises(errors.InsufficientPrivilege):
-        conn.execute(sql.SQL("SELECT 1 FROM {t}").format(t=sql.Identifier("roottrail", table)))
+@pytest.mark.parametrize(
+    ("table", "readable"),
+    [("grade", True), ("incident_memory_entry", True), ("memory_promotion_batch", False)],
+)
+def test_auditor_is_select_only(postgres: RoottrailPostgres, table: str, *, readable: bool) -> None:
+    # Revision 0018 (T186a) grants SELECT on grade and incident_memory_entry, nothing else.
+    ident = sql.Identifier("roottrail", table)
+    with postgres.connect(DbRole.AUDITOR) as conn:
+        if readable:
+            conn.execute(sql.SQL("SELECT 1 FROM {t} LIMIT 1").format(t=ident))
+        else:
+            with pytest.raises(errors.InsufficientPrivilege):
+                conn.execute(sql.SQL("SELECT 1 FROM {t}").format(t=ident))
+    for statement in ("DELETE FROM {t}", "UPDATE {t} SET id = id"):
+        with postgres.connect(DbRole.AUDITOR) as conn, pytest.raises(errors.InsufficientPrivilege):
+            conn.execute(sql.SQL(statement).format(t=ident))

@@ -1,0 +1,78 @@
+{{- /*
+Sampled secret/PII content audit CronJob roottrail-content-audit (T186a; plan P16; research R26;
+SC-007, SC-012). The backend image runs `roottrail-worker job content-audit --scope <scope>` as
+roottrail_auditor (USAGE on schema roottrail and SELECT on the seven audited tables only, Alembic
+revision 0018) in a read-only transaction. It writes a metadata-only JSON report to its log and
+nothing to the database; a finding exits 1, so the Job fails and cluster monitoring alerts.
+Schedule settings.contentAudit.schedule (default monthly), concurrencyPolicy Forbid. Shared Job
+defaults (_job-defaults.tpl); own ServiceAccount without Kubernetes API rights and without a token;
+only the roottrail_auditor DB Secret; egress to Postgres only (networkpolicy.yaml, component
+content-audit).
+
+Two CronJobs share the ServiceAccount: roottrail-content-audit (`--scope all`, scheduled) and the
+suspended roottrail-content-audit-import (`--scope import`), which only runs by hand, after the
+historical import and before shadow mode (SC-012), because `kubectl create job --from` cannot
+change a CronJob's arguments:
+  kubectl create job --from=cronjob/roottrail-content-audit audit-now
+  kubectl create job --from=cronjob/roottrail-content-audit-import audit-import-now
+See docs/runbooks/secret-pii-audit.md.
+*/ -}}
+{{- if .Values.contentAuditJob.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: roottrail-content-audit
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "content-audit") | nindent 4 }}
+automountServiceAccountToken: false
+{{- range $variant := list (dict "name" "roottrail-content-audit" "scope" "all" "suspend" false) (dict "name" "roottrail-content-audit-import" "scope" "import" "suspend" true) }}
+{{- with $ }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $variant.name }}
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" . "component" "content-audit") | nindent 4 }}
+spec:
+  schedule: {{ .Values.settings.contentAudit.schedule | quote }}
+  suspend: {{ $variant.suspend }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        {{- include "roottrail.componentLabels" (dict "ctx" . "component" "content-audit") | nindent 8 }}
+    spec:
+      {{- include "roottrail.job.spec" (dict "ctx" . "job" .Values.contentAuditJob) | nindent 6 }}
+      template:
+        metadata:
+          labels:
+            {{- include "roottrail.selectorLabels" (dict "ctx" . "component" "content-audit") | nindent 12 }}
+        spec:
+          {{- include "roottrail.job.podSpec" (dict "ctx" . "serviceAccount" "roottrail-content-audit") | nindent 10 }}
+          {{- with .Values.images.pullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: content-audit
+              image: {{ include "roottrail.image" (dict "image" .Values.images.backend "ctx" .) }}
+              {{- include "roottrail.job.container" (dict "ctx" . "job" .Values.contentAuditJob) | nindent 14 }}
+              command: ["roottrail-worker", "job", "content-audit"]
+              args: ["--scope", {{ $variant.scope | quote }}]
+              env:
+                - name: ROOTTRAIL_PROFILE
+                  value: {{ .Values.global.profile | quote }}
+                - name: ROOTTRAIL__CONTENT_AUDIT__SAMPLE_SIZE
+                  value: {{ .Values.settings.contentAudit.sampleSize | toString | quote }}
+                {{- include "roottrail.dbUrlEnv" (dict "ctx" . "role" "auditor" "env" "ROOTTRAIL__DB__AUDITOR_URL") | trim | nindent 16 }}
+              volumeMounts:
+                {{- include "roottrail.job.tmpMount" . | nindent 16 }}
+          volumes:
+            {{- include "roottrail.job.tmpVolume" . | nindent 12 }}
+{{- end }}
+{{- end }}
+{{- end }}

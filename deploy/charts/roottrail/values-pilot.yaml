@@ -1,5 +1,7 @@
 # Pilot deployment overrides (3-5 services, shadow mode first). Image digests are set by the
-# release pipeline (--set images.<name>.digest=sha256:...); finished by T183.
+# release pipeline (--set images.<name>.digest=sha256:...). Values marked "placeholder" are the
+# platform team's to replace (hosts, groups, namespaces, CIDRs, model names); secrets are never
+# values here (chart README "Secrets").
 global:
   profile: pilot
 
@@ -30,12 +32,77 @@ settings:
   intake:
     # Pod CIDR of the Ingress controllers (placeholder: replace with the cluster's value)
     trustedProxyCidrs: [10.42.0.0/16]
+  mcp:
+    # `aud` of the IdP access tokens issued for /mcp (placeholder: replace with the audience the
+    # IdP puts in those tokens, e.g. a dedicated `roottrail-mcp` client scope). Required in pilot:
+    # without it /mcp would accept the BFF client id, the audience of the login's ID tokens.
+    audiences: [REPLACE-ME-roottrail-mcp-audience]
+  # Model profiles on the platform team's shared vLLM (research R7; placeholders: service names
+  # and model names come from the platform team, the per-role model choice from the benchmark).
+  # API keys are keys of the roottrail-vllm Secret, never values.
+  models:
+    profiles:
+      large-reasoner:
+        baseUrl: http://vllm-large.vllm:8000/v1
+        model: open-weight-large
+        temperature: 0.1
+        maxTokens: 4096
+        apiKeySecretKey: large-reasoner
+      small-fast:
+        baseUrl: http://vllm-small.vllm:8000/v1
+        model: open-weight-small
+        temperature: 0.0
+        apiKeySecretKey: small-fast
+      embedder:
+        baseUrl: http://vllm-embed.vllm:8000/v1
+        model: open-weight-embedding
+        dimensions: 1024
+        apiKeySecretKey: embedder
+    routes:
+      planner: small-fast
+      analyst: large-reasoner
+      verifier: large-reasoner
+      summarizer: small-fast
+      embedding: embedder
 
 security:
+  # OIDC client of RootTrail at the IdP (placeholders); the client secret is key `client-secret`
+  # of the roottrail-oidc Secret
+  oidc:
+    issuer: https://sso.internal/realms/platform
+    clientId: roottrail
+    redirectUri: https://roottrail.internal/auth/callback
+  # SSO groups per role (placeholders)
+  roles:
+    viewer: [roottrail-viewers]
+    operator: [roottrail-operators]
+    auditor: [roottrail-auditors]
   # SSO group of the platform operators (placeholder: replace with the real group)
   platformOperatorGroup: roottrail-platform-operators
   # Mattermost channel ids owners may pick; maintained by hand (README)
   ownerAllowedChannelIds: []
+
+# Mattermost (placeholders): buttons and dialogs call back through the internal Ingress only
+mattermost:
+  baseUrl: https://mattermost.internal
+  # The bot's user id (mmctl user list); placeholder
+  botUserId: ""
+  actionsUrl: https://roottrail-int.internal/api/v1/integrations/mattermost/actions
+  dialogCallbackUrls:
+    - https://roottrail-int.internal/api/v1/integrations/mattermost/dialogs
+
+# In-boundary OTel Collector (placeholder service name; egress below)
+otel:
+  endpoint: http://otel-collector.observability:4317
+
+# Prometheus Operator ServiceMonitors for roottrail-api (api.metricsPort) and roottrail-worker
+# (T183); `labels` must match the Prometheus serviceMonitorSelector (placeholder)
+serviceMonitor:
+  enabled: true
+  interval: 30s
+  scrapeTimeout: 10s
+  labels:
+    release: kube-prometheus-stack
 
 # Each alert source needs allowed_cidrs and services in pilot; its token is key <name> of the
 # roottrail-webhook-tokens Secret, never a value here:
@@ -71,12 +138,22 @@ networkPolicy:
   egress:
     idp:
       to: []
+    # Placeholder namespaces of the platform services named above
     otelCollector:
-      to: []
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
     mattermost:
-      to: []
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: mattermost
     vllm:
-      to: []
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: vllm
     kubernetesApi:
       to: []
     prometheus:

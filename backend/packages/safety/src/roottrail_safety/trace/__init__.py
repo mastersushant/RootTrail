@@ -56,6 +56,12 @@ from roottrail_safety.trace.models import (
     TraceStep,
     TraceStepDraft,
 )
+from roottrail_safety.trace.trace_retention_purger import (
+    AuditAnchor,
+    PartitionPurge,
+    RetentionPurgeError,
+    TraceRetentionPurger,
+)
 from roottrail_safety.trace.trace_step_store import TraceStepStore, TraceWriteError
 from roottrail_safety.trace.tracing_connector import TracingConnector
 from roottrail_safety.trace.writer import (
@@ -73,6 +79,7 @@ __all__ = [
     "REJECTION_AUDIT_WINDOW",
     "SYSTEM_ACTOR",
     "AlertSourceRateLimitedAudit",
+    "AuditAnchor",
     "AuditEvent",
     "AuditEventDraft",
     "AuditEventStore",
@@ -102,13 +109,16 @@ __all__ = [
     "MatcherAudit",
     "MemoryPromotionAudit",
     "MemoryWaiverApprovalAudit",
+    "PartitionPurge",
     "PostingModeAudit",
     "RejectionFloodSummaryAudit",
     "RetentionPurgeAudit",
+    "RetentionPurgeError",
     "RoutingRuleAudit",
     "ServiceConfigAudit",
     "SessionTraceWriter",
     "TraceRedactionFailureSink",
+    "TraceRetentionPurger",
     "TraceStep",
     "TraceStepDraft",
     "TraceStepStore",

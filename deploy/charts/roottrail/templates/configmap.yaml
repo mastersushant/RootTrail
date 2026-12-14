@@ -37,7 +37,8 @@ data:
   ROOTTRAIL__BUDGET__VERIFIER_RESERVE_TOKENS: {{ $s.budget.verifierReserve.tokens | toString | quote }}
   # Waiver approver groups (FR-042, FR-045)
   ROOTTRAIL__BENCHMARK__WAIVER__APPROVER_GROUPS: {{ toJson $s.benchmark.waiver.approverGroups | quote }}
-  ROOTTRAIL__BENCHMARK__RELEASE_GATE__TOLERANCE: {{ $s.benchmark.releaseGate.tolerance | toString | quote }}
+  # roottrail.benchmark.release-gate.tolerance is not here: the api/worker settings reject it
+  # (extra="forbid"); only the release-gate hook Job reads it (env in release-gate-job.yaml)
   # Assist gate and its waiver (FR-044, FR-045, plan P19)
   {{- with $s.postingMode.assistGate }}
   ROOTTRAIL__POSTING_MODE__ASSIST_GATE__MIN_TOP1_ACCURACY: {{ .minTop1Accuracy | toString | quote }}
@@ -50,6 +51,11 @@ data:
   ROOTTRAIL__WORKER_CALL__MCP_TIMEOUT: {{ include "roottrail.isoDuration" $s.workerCall.mcpTimeout | quote }}
   ROOTTRAIL__WORKER_CALL__SLOTS: {{ $s.workerCall.slots | toString | quote }}
   ROOTTRAIL__WORKER_CALL__RETENTION_HOURS: {{ $s.workerCall.retentionHours | toString | quote }}
+  # /mcp bearer audiences and ad-hoc budget (T181)
+  ROOTTRAIL__MCP__ENABLED: {{ $s.mcp.enabled | toString | quote }}
+  ROOTTRAIL__MCP__AUDIENCES: {{ toJson ($s.mcp.audiences | default list) | quote }}
+  ROOTTRAIL__MCP__ADHOC_MAX_TOOL_CALLS: {{ $s.mcp.adhocMaxToolCalls | toString | quote }}
+  ROOTTRAIL__MCP__ADHOC_WINDOW: {{ include "roottrail.isoDuration" $s.mcp.adhocWindow | quote }}
   # Content audit (plan P16)
   ROOTTRAIL__CONTENT_AUDIT__SCHEDULE: {{ $s.contentAudit.schedule | quote }}
   ROOTTRAIL__CONTENT_AUDIT__SAMPLE_SIZE: {{ $s.contentAudit.sampleSize | toString | quote }}

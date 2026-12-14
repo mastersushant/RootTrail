@@ -59,9 +59,14 @@ _START = text(
     "WHERE id = :id AND status = 'QUEUED' "
     "RETURNING id, service_id, severity_rank, first_alert_at, started_at, lease_expires_at"
 )
+# Ownership is the lease owner alone: after `COMPLETED` the run still delivers the RCA until the
+# worker releases the lease, and must not be cancelled as "lease lost" meanwhile. Only an active
+# investigation's lease is extended (recovery never looks at finished ones).
 _HEARTBEAT = text(
-    "UPDATE roottrail.investigation SET lease_expires_at = now() + make_interval(secs => :ttl) "
-    "WHERE id = :id AND lease_owner = :owner AND status IN ('RUNNING', 'REPORTING') "
+    "UPDATE roottrail.investigation SET lease_expires_at = CASE "
+    "WHEN status IN ('RUNNING', 'REPORTING') THEN now() + make_interval(secs => :ttl) "
+    "ELSE lease_expires_at END "
+    "WHERE id = :id AND lease_owner = :owner "
     "RETURNING id"
 )
 _RELEASE = text(
@@ -209,7 +214,10 @@ class PostgresQueueRepository:
             )
 
     async def heartbeat(self, investigation_id: UUID, owner: str, lease_ttl: timedelta) -> bool:
-        """Extend the lease; `False` when this worker no longer owns a running investigation."""
+        """Extend the lease; `False` when this worker no longer owns the investigation.
+
+        A finished investigation (e.g. `COMPLETED`, still delivering) whose lease this worker has
+        not released yet is still owned: `True`, and its lease is left as it is."""
         async with self._engine.begin() as conn:
             result = await conn.execute(
                 _HEARTBEAT,

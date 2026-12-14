@@ -76,6 +76,15 @@ settings:
     mcpTimeout: 60s
     slots: 4
     retentionHours: 24
+  mcp:
+    # T181: serve /mcp. `audiences`: accepted `aud` values of its bearer access tokens; empty
+    # means the OIDC client id and is allowed only with the local/test profiles (pilot refuses to
+    # start without one). Ad-hoc budget per caller and service: 1-1000 tool calls per window
+    # (1m-24h)
+    enabled: true
+    audiences: []
+    adhocMaxToolCalls: 20
+    adhocWindow: 10m
   contentAudit:
     # plan P16: five-field cron, 10-10000 rows per table
     schedule: "0 4 1 * *"
@@ -241,6 +250,16 @@ otel:
   # OTLP endpoint of the OTel Collector (in-boundary), e.g. http://otel-collector.observability:4317
   endpoint: ""
 
+# Prometheus Operator ServiceMonitors for the OpenTelemetry Prometheus exporters of roottrail-api
+# (api.metricsPort, required) and roottrail-worker (worker.healthPort) (T183). Needs the
+# monitoring.coreos.com CRDs in the cluster; Prometheus must run in networkPolicy.monitoring.
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  scrapeTimeout: 10s
+  # Extra labels, e.g. the one the Prometheus serviceMonitorSelector matches (release: kps)
+  labels: {}
+
 # ---------------------------------------------------------------------------------------------
 # Kubernetes Secrets referenced by the workloads (created outside the chart; never stored in the
 # DB). Each is mounted read-only under /var/run/secrets/roottrail/<purpose> and only in the
@@ -290,7 +309,10 @@ database:
     limits:
       cpu: "2"
       memory: 2Gi
-  postgresqlParameters: {}
+  # JIT off (T187): the investigation list with the UNGRADED grade filter is estimated expensive
+  # enough to be JIT-compiled, which took ~0.5 s for a query that runs in < 1 ms at 100k rows.
+  postgresqlParameters:
+    jit: "off"
   # Managed roles (data-model.md; plan P1, P16). Passwords live in basic-auth Secrets named
   # <clusterName>-<key>; the chart generates them (alphanumeric, kept across upgrades) unless
   # existingSecret names one (it must hold URL-safe `username`/`password` keys).
@@ -410,7 +432,8 @@ ingress:
     # Secret with the TLS certificate for the host; empty = no TLS section
     tlsSecretName: ""
   # Internal Ingress for the machine-to-machine paths only: /api/v1/intake/* (Alertmanager,
-  # Grafana) and /api/v1/integrations/mattermost/* (button and dialog callbacks). Use an Ingress
+  # Grafana), /api/v1/integrations/mattermost/* (button and dialog callbacks) and /mcp (MCP tools
+  # for in-boundary agents, OIDC bearer token with the operator role; plan P3, T182). Use an Ingress
   # class reachable only from inside the network (own controller or internal load balancer) and
   # allow its controller pods in networkPolicy.internalIngressController.from. Disabled: callers
   # reach roottrail-api in-cluster (networkPolicy.apiExtraIngressFrom) or not at all.
@@ -420,10 +443,11 @@ ingress:
     host: roottrail-int.internal
     annotations: {}
     tlsSecretName: ""
-    # Route only the intake webhooks or only the Mattermost callbacks if the other caller reaches
-    # roottrail-api another way
+    # Route only some of these paths (intake webhooks, Mattermost callbacks, /mcp) if the other
+    # callers reach roottrail-api another way
     intake: true
     mattermost: true
+    mcp: true
 
 # ---------------------------------------------------------------------------------------------
 # Jobs (shared defaults in templates/_job-defaults.tpl)
@@ -454,6 +478,18 @@ memoryPromotion:
     limits:
       cpu: "1"
       memory: 1Gi
+
+# Sampled secret/PII content audit CronJob roottrail-content-audit (T186a; plan P16, research
+# R26): the backend image runs `roottrail-worker job content-audit` as roottrail_auditor (SELECT
+# only); schedule and sample size from settings.contentAudit. The suspended twin
+# roottrail-content-audit-import (`--scope import`) runs only by hand, before shadow mode (SC-012):
+# kubectl create job --from=cronjob/roottrail-content-audit-import audit-import-now
+# (docs/runbooks/secret-pii-audit.md). Per-Job overrides of jobs.defaults; a finding fails the
+# Job, so no retries (backoffLimit 0).
+contentAuditJob:
+  enabled: true
+  activeDeadlineSeconds: 3600
+  backoffLimit: 0
 
 # In-cluster pilot benchmark Job roottrail-eval (T175; research R17): the eval image runs
 # `roottrail-eval run --suite pilot` once per install/upgrade when enabled (re-run by hand with

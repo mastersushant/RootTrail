@@ -197,6 +197,76 @@ async def test_heartbeat_only_for_the_owner(
     assert not await queue.heartbeat(investigation, "w2", TTL)
 
 
+async def test_heartbeat_after_completed_keeps_ownership_until_release(
+    queue: PostgresQueueRepository, postgres: RoottrailPostgres
+) -> None:
+    """Regression (T187a): the run delivers the RCA after `COMPLETED`; a heartbeat in that window
+    must not report the lease as lost (which cancelled the delivery and posted it ~2 min late)."""
+    investigation = enqueue(postgres, service(postgres), 1, T0)
+    assert await queue.claim("w1", max_active=10, lease_ttl=TTL) is not None
+    sql(
+        postgres,
+        "UPDATE roottrail.investigation SET status = 'COMPLETED', outcome = 'RCA', "
+        "completed_at = now() WHERE id = %s",
+        investigation,
+    )
+    before = sql(
+        postgres,
+        "SELECT lease_expires_at FROM roottrail.investigation WHERE id = %s",
+        investigation,
+    )[0]["lease_expires_at"]
+    assert await queue.heartbeat(investigation, "w1", TTL)
+    assert not await queue.heartbeat(investigation, "w2", TTL)
+    after = sql(
+        postgres,
+        "SELECT lease_expires_at FROM roottrail.investigation WHERE id = %s",
+        investigation,
+    )[0]["lease_expires_at"]
+    assert after == before, "a finished investigation's lease is not extended"
+    await queue.release(investigation, "w1")
+    assert not await queue.heartbeat(investigation, "w1", TTL)
+
+
+async def test_heartbeat_during_post_completion_delivery_does_not_cancel_the_run(
+    queue: PostgresQueueRepository, postgres: RoottrailPostgres
+) -> None:
+    """Regression (T187a): the worker's heartbeat fires while the pipeline delivers after
+    `COMPLETED`; the run must finish undisturbed."""
+    investigation = enqueue(postgres, service(postgres), 1, T0)
+    delivered: list[uuid.UUID] = []
+
+    async def run(claim: ClaimedInvestigation, token: CancelToken) -> None:
+        del token
+        sql(
+            postgres,
+            "UPDATE roottrail.investigation SET status = 'COMPLETED', outcome = 'RCA', "
+            "completed_at = now() WHERE id = %s",
+            claim.id,
+        )
+        await asyncio.sleep(0.5)  # "delivery": several heartbeats fire meanwhile
+        delivered.append(claim.id)
+
+    settings = QueueSettings(
+        heartbeat_interval=timedelta(milliseconds=100),
+        lease_ttl=timedelta(seconds=1),
+        poll_interval=timedelta(milliseconds=50),
+    )
+    worker = InvestigationWorker(queue, run, owner="worker-hb", settings=settings)
+    stop = asyncio.Event()
+    task = asyncio.create_task(worker.run(stop))
+    for _ in range(100):
+        if delivered:
+            break
+        await asyncio.sleep(0.05)
+    stop.set()
+    await task
+
+    assert delivered == [investigation]
+    row = status(postgres, investigation)
+    assert row["status"] == "COMPLETED"
+    assert row["lease_owner"] is None
+
+
 async def test_expired_lease_requeues_once_then_fails(
     queue: PostgresQueueRepository, postgres: RoottrailPostgres
 ) -> None:

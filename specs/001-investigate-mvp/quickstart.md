@@ -247,7 +247,14 @@ kind create cluster --name roottrail
 helm repo add cnpg https://cloudnative-pg.github.io/charts; helm install cnpg cnpg/cloudnative-pg -n cnpg-system --create-namespace
 # values-local.yaml uses the `local` profile, which references images by tag (every other profile needs digests):
 #   kind load docker-image roottrail-backend:local roottrail-ui:local roottrail-eval:local --name roottrail
-# values-local.yaml points the model profiles at a local OpenAI-compatible endpoint; the chart ships no vLLM.
+# values-local.yaml sets no model profiles (settings.models) and no connector connections; the chart ships no
+# vLLM. Add them in your own override: settings.models (profiles must resolve into settings.models.allowedCidrs,
+# the private ranges by default) and, for the worker's data sources, worker.env.ROOTTRAIL__CONNECTORS (JSON,
+# as in deploy/local/scripts/_roottrail.ps1; the chart has no dedicated value for it).
+# NetworkPolicy (V12): kindnet, kind's default CNI, enforces NetworkPolicy but does not police a pod's traffic
+# to its own node's host-network endpoints (kube-apiserver, kubelet), even under deny-all egress (T188). To check
+# that roottrail-api cannot reach the Kubernetes API, create the cluster with Calico instead
+# (`networking.disableDefaultCNI: true`, `podSubnet: 192.168.0.0/16`, then apply the Calico manifest).
 # It runs a single CNPG instance and disables backups (no object store in kind); the 35-day backup
 # retention is checked on the rendered values-pilot.yaml (`helm template ... | Select-String retentionPolicy`).
 helm install roottrail deploy/charts/roottrail -n roottrail --create-namespace -f deploy/charts/roottrail/values-local.yaml
@@ -281,12 +288,14 @@ with no RBAC and no mounted token and mounts no connector or vLLM Secret
 webhook-token, callback-HMAC, redaction-HMAC and Mattermost bot-token Secrets, the last for the
 three callback follow-ups only, plan P18); the Jobs are the migration hook Job, the
 content-audit CronJob `roottrail-content-audit` (connects as `roottrail_auditor`, which can only
-`SELECT` the content tables: an `INSERT` as that role fails) and the eval Jobs (eval/release-gate
-Job, memory-promotion benchmark CronJob); retention and import run inside `roottrail-worker`; the
+`SELECT` the content tables: an `INSERT` as that role fails) with its suspended twin
+`roottrail-content-audit-import`, and the eval Jobs (eval/release-gate Job, both off in
+values-local.yaml, and the memory-promotion benchmark CronJob); retention and import run inside `roottrail-worker`; the
 Jobs have resource limits, a non-root securityContext and their own ServiceAccounts with no
 Kubernetes API rights (`kubectl auth can-i --list --as system:serviceaccount:roottrail:roottrail-migrate`
 shows nothing beyond the defaults); `kubectl -n roottrail create job --from=cronjob/roottrail-content-audit audit-now`
-completes and its log holds a metadata-only report; the public Ingress routes `/`, `/api` and
+completes and its log holds a metadata-only report (on a database with findings the Job ends
+`Failed`, exit 1, by design: the report still lists only table, row id, column and detector); the public Ingress routes `/`, `/api` and
 `/auth` only; `/mcp` is reachable only through the internal Ingress, rejects requests without an
 OIDC access token carrying the operator role (401/403), and an authorised `metrics.instant_query`
 returns a result executed by `roottrail-worker` (trace step and `EXTERNAL_CALL` audit event from the

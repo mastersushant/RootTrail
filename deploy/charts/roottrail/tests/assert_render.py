@@ -15,6 +15,9 @@ Renders the chart with `helm template` and checks the output:
 - Phase 8: roottrail.intake.volatile-labels in roottrail-config, its label-name validation.
 - Phase 9: roottrail.models (with API keys from the vLLM Secret) reaches roottrail-worker and the
   eval, release-gate and memory-promotion Jobs, never roottrail-api; it is validated at render.
+- Phase 10: the content-audit CronJobs (T186a) run as roottrail_auditor with only its Secret.
+- Phase 10: optional ServiceMonitors for the api/worker metrics ports (T183, on in pilot), the
+  finished pilot values, and JIT off on the CNPG cluster (T187).
 
 Run from the repository root (CI job `helm`):
 
@@ -147,13 +150,49 @@ def test_internal_ingress_routes_only_machine_paths() -> None:
     assert ingress_paths(ing) == [
         ("/api/v1/intake", "roottrail-api", "http"),
         ("/api/v1/integrations/mattermost", "roottrail-api", "http"),
+        ("/mcp", "roottrail-api", "http"),
     ]
     only_intake = helm_template(
-        "--set", "ingress.internal.enabled=true,ingress.internal.mattermost=false"
+        "--set",
+        "ingress.internal.enabled=true,ingress.internal.mattermost=false,ingress.internal.mcp=false",
     )
     assert [p for p, _, _ in ingress_paths(get(only_intake, "Ingress", "roottrail-internal"))] == [
         "/api/v1/intake"
     ]
+
+
+def test_mcp_is_routed_only_by_the_internal_ingress() -> None:
+    """T182 (plan P3): /mcp only on the internal Ingress, never on the public one."""
+    docs = helm_template("--set", "ingress.internal.enabled=true")
+    public = ingress_paths(get(docs, "Ingress", "roottrail-public"))
+    for path, service, _ in public:
+        # No public path reaches roottrail-api's /mcp (only `/`, the UI, is a prefix of it).
+        assert not (service == "roottrail-api" and "/mcp".startswith(path)), path
+        assert not path.startswith("/mcp"), path
+    internal = ingress_paths(get(docs, "Ingress", "roottrail-internal"))
+    assert ("/mcp", "roottrail-api", "http") in internal
+    only_mcp = helm_template(
+        "--set",
+        "ingress.internal.enabled=true,ingress.internal.intake=false,"
+        "ingress.internal.mattermost=false",
+    )
+    assert ingress_paths(get(only_mcp, "Ingress", "roottrail-internal")) == [
+        ("/mcp", "roottrail-api", "http")
+    ]
+    settings = config(docs)
+    assert settings["ROOTTRAIL__MCP__AUDIENCES"] == "[]"
+    assert settings["ROOTTRAIL__MCP__ADHOC_MAX_TOOL_CALLS"] == "20"
+    assert settings["ROOTTRAIL__MCP__ADHOC_WINDOW"] == "PT10M"
+    assert settings["ROOTTRAIL__MCP__ENABLED"] == "true"
+    # Pilot must name the access-token audience (the start-up validator refuses an empty list).
+    pilot = config(helm_template("-f", f"{CHART}/values-pilot.yaml"))
+    assert json.loads(pilot["ROOTTRAIL__MCP__AUDIENCES"]), "pilot /mcp needs an audience"
+    expect_fail(
+        "none of intake, mattermost and mcp is routed",
+        "--set",
+        "ingress.internal.enabled=true,ingress.internal.intake=false,"
+        "ingress.internal.mattermost=false,ingress.internal.mcp=false",
+    )
 
 
 def test_internal_ingress_must_not_merge_with_public() -> None:
@@ -510,7 +549,9 @@ def test_phase9_jobs_off_by_default() -> None:
     docs = helm_template()
     assert find(docs, "Job", "roottrail-eval") is None
     assert find(docs, "Job", "roottrail-release-gate") is None
-    assert config(docs)["ROOTTRAIL__BENCHMARK__RELEASE_GATE__TOLERANCE"] == "0.0"
+    # The api/worker settings reject roottrail.benchmark.release-gate.* (extra="forbid", T188):
+    # it reaches only the release-gate hook Job (test_phase9_release_gate_hook)
+    assert "ROOTTRAIL__BENCHMARK__RELEASE_GATE__TOLERANCE" not in config(docs)
 
 
 def test_phase9_eval_job() -> None:
@@ -564,7 +605,9 @@ def test_phase9_release_gate_hook() -> None:
     )
     assert "roottrail_app:" in env["ROOTTRAIL__DB__URL"]
     assert "ROOTTRAIL__DB__MIGRATOR_URL" not in env
-    assert _secret_refs(c) == {"roottrail-db-app", "roottrail-db-gate"}
+    assert env["ROOTTRAIL__BENCHMARK__RELEASE_GATE__TOLERANCE"] == "0.0"
+    # Pilot configures settings.models (T183), so the gate also reads the vLLM API keys.
+    assert _secret_refs(c) == {"roottrail-db-app", "roottrail-db-gate", "roottrail-vllm"}
     assert "roottrail-db-migrator" not in _mounted_secrets(pod)
     # Release defaults to the chart appVersion
     docs = helm_template("--set", "releaseGate.enabled=true")
@@ -689,6 +732,131 @@ def test_phase9_models_are_validated() -> None:
     bad_name["profiles"]["Big_One"] = bad_name["profiles"].pop("embedder")
     bad_name["routes"]["embedding"] = "Big_One"
     expect_fail("lower-case DNS label", *_models_args(bad_name))
+
+
+# --- Phase 10: content-audit CronJob (T186a; plan P16, research R26) ---------------------------
+
+
+def _cron_pod(docs: list[Doc], name: str) -> Doc:
+    return get(docs, "CronJob", name)["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+
+
+def test_phase10_content_audit_cronjobs() -> None:
+    docs = helm_template("--set", "settings.contentAudit.sampleSize=500")
+    sa = get(docs, "ServiceAccount", "roottrail-content-audit")
+    assert sa["automountServiceAccountToken"] is False
+    for name, scope, suspended in (
+        ("roottrail-content-audit", "all", False),
+        ("roottrail-content-audit-import", "import", True),
+    ):
+        cron = get(docs, "CronJob", name)
+        assert cron["spec"]["schedule"] == "0 4 1 * *"
+        assert cron["spec"]["concurrencyPolicy"] == "Forbid"
+        assert cron["spec"]["suspend"] is suspended
+        assert cron["spec"]["jobTemplate"]["spec"]["backoffLimit"] == 0
+        pod = _cron_pod(docs, name)
+        assert pod["serviceAccountName"] == "roottrail-content-audit"
+        assert pod["automountServiceAccountToken"] is False
+        assert pod["securityContext"]["runAsNonRoot"] is True
+        [c] = pod["containers"]
+        assert c["command"] == ["roottrail-worker", "job", "content-audit"]
+        assert c["args"] == ["--scope", scope]
+        assert "backend" in c["image"]
+        assert c["securityContext"]["readOnlyRootFilesystem"] is True
+        env = env_of(c)
+        assert "roottrail_auditor:" in env["ROOTTRAIL__DB__AUDITOR_URL"]
+        assert env["ROOTTRAIL__CONTENT_AUDIT__SAMPLE_SIZE"] == "500"
+        assert not {"ROOTTRAIL__DB__URL", "ROOTTRAIL__DB__MIGRATOR_URL"} & set(env)
+        assert _secret_refs(c) == {"roottrail-db-auditor"}  # its own Secret, nothing else
+        assert _mounted_secrets(pod) == set()
+        assert "envFrom" not in c
+    assert not any(
+        r.get("kind") in {"Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding"}
+        and "roottrail-content-audit" in str(r.get("subjects", ""))
+        for r in docs
+    )
+    netpol = get(docs, "NetworkPolicy", "roottrail-db-only-jobs")
+    [expr] = netpol["spec"]["podSelector"]["matchExpressions"]
+    assert "content-audit" in expr["values"]
+    # The auditor Secret reaches no other workload.
+    for d in docs:
+        if d.get("kind") in {"Deployment", "Job"}:
+            assert "roottrail-db-auditor" not in json.dumps(d), d["metadata"]["name"]
+
+
+def test_phase10_content_audit_schedule_and_disable() -> None:
+    docs = helm_template("--set", "settings.contentAudit.schedule=0 3 * * 1")
+    assert get(docs, "CronJob", "roottrail-content-audit")["spec"]["schedule"] == "0 3 * * 1"
+    docs = helm_template("--set", "contentAuditJob.enabled=false")
+    assert find(docs, "CronJob", "roottrail-content-audit") is None
+    assert find(docs, "ServiceAccount", "roottrail-content-audit") is None
+
+
+# --- Phase 10: ServiceMonitors, finished pilot values (T183), JIT off (T187) ------------------
+
+
+def test_phase10_service_monitors_off_by_default() -> None:
+    docs = helm_template()
+    assert not [d for d in docs if d.get("kind") == "ServiceMonitor"]
+
+
+def test_phase10_service_monitors_in_pilot() -> None:
+    docs = helm_template("-f", f"{CHART}/values-pilot.yaml")
+    monitors = {d["metadata"]["name"]: d for d in docs if d.get("kind") == "ServiceMonitor"}
+    assert set(monitors) == {"roottrail-api", "roottrail-worker"}
+    for component, monitor in (
+        ("api", monitors["roottrail-api"]),
+        ("worker", monitors["roottrail-worker"]),
+    ):
+        assert monitor["apiVersion"] == "monitoring.coreos.com/v1"
+        assert monitor["metadata"]["labels"]["release"] == "kube-prometheus-stack"
+        selector = monitor["spec"]["selector"]["matchLabels"]
+        assert selector["app.kubernetes.io/component"] == component
+        assert monitor["spec"]["namespaceSelector"] == {"matchNames": ["roottrail"]}
+        [endpoint] = monitor["spec"]["endpoints"]
+        assert endpoint["port"] == "metrics"
+        assert endpoint["path"] == "/metrics"
+        # The named port exists only on the component's headless metrics Service, never on the
+        # API Service (security review M1).
+        services = [
+            d
+            for d in docs
+            if d.get("kind") == "Service"
+            and all(d["metadata"]["labels"].get(k) == v for k, v in selector.items())
+        ]
+        with_metrics = [
+            d["metadata"]["name"]
+            for d in services
+            if any(p.get("name") == "metrics" for p in d["spec"]["ports"])
+        ]
+        assert with_metrics == [f"roottrail-{component}-metrics"], with_metrics
+
+
+def test_phase10_service_monitor_needs_api_metrics_port() -> None:
+    expect_fail(
+        "serviceMonitor.enabled needs api.metricsPort",
+        "--set",
+        "serviceMonitor.enabled=true,api.metricsPort=null",
+    )
+
+
+def test_phase10_pilot_values_finished() -> None:
+    docs = helm_template("-f", f"{CHART}/values-pilot.yaml")
+    data = config(docs)
+    worker_env = env_of(container(docs, "roottrail-worker", "worker"))
+    api_env = env_of(container(docs, "roottrail-api", "api"))
+    assert "ROOTTRAIL__MODELS" in json.dumps(worker_env) or "ROOTTRAIL__MODELS" in json.dumps(data)
+    assert "ROOTTRAIL__MODELS" not in json.dumps(api_env)
+    rendered = json.dumps(docs)
+    assert "mattermost.internal" in rendered
+    assert "otel-collector.observability:4317" in rendered
+    cluster = get(docs, "Cluster", "roottrail-db")
+    assert cluster["spec"]["postgresql"]["parameters"]["jit"] == "off"
+
+
+def test_phase10_jit_off_by_default() -> None:
+    cluster = get(helm_template(), "Cluster", "roottrail-db")
+    assert cluster["spec"]["postgresql"]["parameters"]["jit"] == "off"
 
 
 TESTS: list[Callable[[], None]] = [

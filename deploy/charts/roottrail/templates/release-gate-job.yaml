@@ -59,12 +59,15 @@ spec:
           {{- include "roottrail.job.container" (dict "ctx" . "job" .Values.releaseGate) | nindent 10 }}
           command: ["roottrail-eval", "run", "--suite", "pilot", "--release", {{ $release | quote }}]
           envFrom:
-            # Kill-switch staleness and roottrail.benchmark.release-gate.*
+            # Kill-switch staleness
             - configMapRef:
                 name: roottrail-config
           env:
             - name: ROOTTRAIL_PROFILE
               value: {{ .Values.global.profile | quote }}
+            # roottrail.benchmark.release-gate.tolerance (eval only; the api/worker settings reject it)
+            - name: ROOTTRAIL__BENCHMARK__RELEASE_GATE__TOLERANCE
+              value: {{ .Values.settings.benchmark.releaseGate.tolerance | toString | quote }}
             {{- include "roottrail.dbUrlEnv" (dict "ctx" . "role" "app" "env" "ROOTTRAIL__DB__URL") | trim | nindent 12 }}
             # The candidate's roottrail.models and the vLLM API keys (_models.tpl)
             {{- include "roottrail.modelsEnv" . | trim | nindent 12 }}

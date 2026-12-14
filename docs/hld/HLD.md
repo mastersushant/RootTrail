@@ -2,15 +2,15 @@
 
 | | |
 |---|---|
-| **Version** | 0.1 (draft) |
-| **Date** | 2026-12-10 |
-| **Status** | Draft for architecture & security review |
+| **Version** | 0.2 |
+| **Date** | 2026-12-13 (0.1: 2026-12-10) |
+| **Status** | Updated to the built system: phases 1-9 committed, phase 10 (polish) in progress; see §1.6. For architecture & security review |
 | **Feature** | `001-investigate-mvp` |
-| **Sources** | [Vision PRD](../../RootTrail%20Vision%20PRD%20Self-Improving%20AI%20Reliability%20Platform.md) · [Feature spec](../../specs/001-investigate-mvp/spec.md) · [Implementation plan](../../specs/001-investigate-mvp/plan.md) · [Research R1-R26](../../specs/001-investigate-mvp/research.md) · [Data model](../../specs/001-investigate-mvp/data-model.md) · [Contracts](../../specs/001-investigate-mvp/contracts/) · [Quickstart](../../specs/001-investigate-mvp/quickstart.md) · [Constitution v1.2.0](../../.specify/memory/constitution.md) |
+| **Sources** | [Vision PRD](../../RootTrail%20Vision%20PRD%20Self-Improving%20AI%20Reliability%20Platform.md) · [Feature spec](../../specs/001-investigate-mvp/spec.md) · [Implementation plan](../../specs/001-investigate-mvp/plan.md) · [Research R1-R26](../../specs/001-investigate-mvp/research.md) · [Data model](../../specs/001-investigate-mvp/data-model.md) · [Contracts](../../specs/001-investigate-mvp/contracts/) · [Quickstart](../../specs/001-investigate-mvp/quickstart.md) · [Constitution v1.3.0](../../.specify/memory/constitution.md) · [ADR-001 to ADR-025](../adr/) · [Onboarding course](../../notebooks/README.md) |
 
 This document summarises the design. Where it conflicts with them, `plan.md` and `research.md` are
 authoritative. Research decisions are cited as **R*n***, requirements as **FR-*nnn*** and success
-criteria as **SC-*nnn***. Planned ADRs (ADR-001 to ADR-009) are listed in the plan but not yet written.
+criteria as **SC-*nnn***. The decisions are recorded as ADR-001 to ADR-025 in [`docs/adr/`](../adr/).
 
 ---
 
@@ -74,6 +74,32 @@ this table; it records why the MVP differs and which source decided it.
 | "Model-agnostic design via LiteLLM" | No LiteLLM; a thin in-process `llm` gateway package with per-task routing over OpenAI-compatible endpoints (Pydantic AI) | LiteLLM is an extra proxy service, still needs per-task routing, and cannot see tool calls or wall clock for budgets | Research R7 (and R5) |
 | "Meet engineers in Slack"; chat delivery generally | Mattermost (self-hosted) only, behind a chat-delivery SPI so Slack and Teams can be added later | The pilot uses self-hosted Mattermost | Spec clarification 2026-12-08 (chat platform); FR-020 |
 | Read-only ServiceNow connector in the foundation phase; RCAs posted to ServiceNow tickets in assist mode | No ServiceNow integration in 001; ServiceNow INC intake and work-note posting are the planned follow-on feature 002, targeted before pilot week 13; KPI baselines come from ServiceNow outside RootTrail | Keeps 001 strictly read-only and small; the work note is the first write action and needs its own policy grant and security review | Spec Assumptions (out of scope) and clarification 2026-12-09 (ServiceNow → 002); plan decision P6 |
+
+### 1.6 Implementation status (2026-12-13)
+
+The design below is built as described, except where this table or a section marks an item as open. Task
+numbers refer to [tasks.md](../../specs/001-investigate-mvp/tasks.md).
+
+| Phase | Scope | State |
+|---|---|---|
+| 1-2 | Setup and foundation: workspace, domain, schema and migrations, safety (redaction, policy, budgets, kill switch, hash-chained trace and audit), model gateway, auth, Helm chart | Committed |
+| 3 (US1) | Alert → investigation → verified, cited RCA in Mattermost | Committed |
+| 4 (US7) | Kill switch API and UI, roles and per-service ownership, audit log, user-bound single-use Mattermost callbacks, webhook hardening | Committed |
+| 5 (US2) | Investigation history, detail and paged trace API with `chainVerified` (§7.1) | Committed |
+| 6 (US3) | Grading (web, Mattermost dialog, usefulness), KPIs and monthly snapshots, acknowledgement tracking, grade reminders | Committed |
+| 7 (US4) | Shadow and assist posting modes, assist accuracy gate, dual-approval waiver and its expiry (§5.6) | Committed |
+| 8 (US5) | Deduplication with volatile labels, correlation, late alerts and RCA amendments, follow-ups, hourly cap, the queue and budgets | Committed |
+| 9 (US6) | Similar past incidents (retrieval, re-score, `CONTRADICTED` leads), historical import with redaction, memory promotion gate, per-release benchmark gate, graded investigations as benchmark cases (§4.5, §5.5) | Committed |
+| 10 | Retention and partition maintenance, MCP server (worker-executed), internal ingress for machine paths, content audit CronJob, log-safety test, performance and load tests, runbooks, security review package | In progress (uncommitted on 2026-12-13) |
+
+**Open items**
+
+| Item | What is missing | Effect |
+|---|---|---|
+| **T177a** | Full-pipeline replay of benchmark cases. The pilot suite and the memory promotion suite score cases with the retrieval-only replayer (`RetrievalReplayer`: which similar incidents and category memory offers), not by re-running the investigation with the chat models | Prompt, routing and chat-model changes do not yet move the pilot metrics; the release gate and the promotion gate measure retrieval quality only. Must land before the pilot relies on the release gate |
+| **T190a** | TLS in transit (Ingress → `roottrail-api`, API/worker → Postgres with `sslmode=verify-full`, model endpoint, connectors) and encryption at rest | Blocked on the week-1 security sign-off (open item OI-S2, risk 12). Diagram 02 marks the affected links "TLS: T190a" |
+| **T014a** | Local Keycloak (dev OIDC IdP with the test users and groups), OTel Collector and optional model profile in `deploy/local/compose.yaml` | Locally, signed-in users (e.g. waiver approvers) are created as server-side sessions by hand (§8.5) |
+| Pilot placeholders | `values-pilot.yaml`: host names, ingress classes, OIDC issuer and client, group names, Mattermost channel ids, model endpoints, alert-source CIDRs and tokens | Filled in by the platform team at installation; the chart refuses some unsafe combinations (for example an internal Ingress equal to the public one) |
 
 ---
 
@@ -290,6 +316,22 @@ partial", which are counted separately, FR-037), insufficient-evidence rate, cit
 verifier flip rate, cost, latency and injection-corpus pass rate. A regression against the baseline needs a
 recorded waiver from the tech lead and product lead (`benchmark_run.waiver`) (R17).
 
+**Per-release benchmark gate (as built).** A Helm pre-upgrade hook runs `roottrail-eval run --suite pilot
+--release <version>` (`ReleaseGate`): it creates a scratch database migrated to the candidate's schema (role
+`roottrail_gate`), replays the pilot suite, and compares the gated metrics (top-1, top-3, citation validity,
+injection pass rate) with the last accepted (`PASSED` or `WAIVED`) run of another release. No regression → `PASSED`;
+regression or a failed run → `FAILED`, which stops the upgrade until a dual-approval waiver makes the run `WAIVED`
+(`POST /api/v1/admin/benchmark-runs/{id}/waiver-approvals`). **A first release with no accepted baseline
+`PASSED` and becomes the baseline** (decided 2026-12-13). The run writes a Markdown report shown on the web UI's
+benchmark-runs page.
+
+**Graded investigations become cases.** Grading writes or updates a `GRADED_INVESTIGATION` benchmark case in
+the same transaction (fixtures from the stored, redacted evidence, label from the latest grade; "UNVERIFIED -
+partial" never labels a case). When retention purges the evidence the case becomes `LABEL_ONLY`.
+
+**Open (T177a).** The pilot and memory-promotion suites currently replay **retrieval only** (§1.6); the
+full-pipeline replay through the chat models described above is the follow-up task T177a.
+
 ---
 
 ## 5. Investigation lifecycle and data flow
@@ -407,6 +449,11 @@ grade / import ──► IncidentMemoryEntry PENDING (open batch) ──► sche
 | Decision | No regression → `PROMOTED` (entries `ACTIVE`, `promoted_at`; superseded entries `SUPERSEDED`). Regression → `REJECTED` with a per-metric report. A rejected batch is promoted only through a waiver approved separately by an authenticated member of each configured approver group, tech lead and product lead (`POST /api/v1/admin/memory-batches/{id}/waiver-approvals`). A failed run promotes nothing and carries the entries to the next batch. Every decision writes a `MEMORY_PROMOTION_DECIDED` audit event (metadata only) |
 | Read path | `SimilarIncidentRetriever` reads `status=ACTIVE` only (partial HNSW index) |
 | Lag | Similar-incident leads lag grades and imports by up to one cycle plus the run time (about a day by default), accepted by the product owner. After the one-time import the operator triggers one run by hand so imported memory is active before shadow mode |
+| Retrieval (as built) | `SimilarIncidentRetriever`: the 20 nearest `ACTIVE` entries of the service by cosine (HNSW), then a deterministic re-score (cosine 0.55, alert-name Jaccard 0.25, category agreement 0.10, key labels 0.05, recency 0.05 with a 180-day half-life) to the top 3 leads with their matching features. A lead whose hypothesis the verifier finds contradicted is ranked below every non-contradicted hypothesis and recorded as `CONTRADICTED` |
+| Bookkeeping | The worker's `memory-promotion-bookkeeping` task (every 5 min) decides an `EVALUATING` batch from its finished run and fails one whose CronJob died (`evaluation-timeout`); its entries move to the open batch |
+| Open (T177a) | The replay is retrieval-only today (§1.6): it measures which leads and category memory offers, not the full investigation |
+
+![Learning loop: grade, memory, promotion gate, similar incidents, benchmark cases and the release gate](diagrams/06-learning-loop.svg)
 
 ### 5.6 Posting modes and the assist gate (FR-022, FR-044, FR-045, Principle III)
 
@@ -672,8 +719,8 @@ vLLM service (outside the RootTrail chart) and network boundaries.*
 |---|---|
 | `roottrail-api` Deployment | `roottrail-api`: FastAPI on Uvicorn serving `/api/v1`, the OIDC BFF endpoints (`/auth/*`), Mattermost callbacks, import uploads and `/mcp`. Intake records, deduplicates and correlates alerts and enqueues investigations in one transaction, but the API **never runs investigations or tool calls**: `/mcp` requests are authenticated, validated and enqueued as tool-call jobs for the worker, while the three Mattermost callback follow-ups (user lookup, dialog open, ephemeral Confirm) are made by the API itself through the `CALLBACK_ONLY` guard (plan P18). It mounts no connector or vLLM Secret (the Mattermost bot token only for those three calls) and runs as ServiceAccount `roottrail-api` with no RBAC and no token. Stateless; multiple replicas are supported (sessions in Postgres, kill switch via `LISTEN` on every replica) |
 | `roottrail-worker` Deployment | `roottrail-worker`: the asyncio worker. It runs everything from the Postgres queue onward (leases, global concurrency cap; plan, gather, hypothesise, verify, report, deliver), plus grade reminders, Alertmanager silences polling, KPI snapshots, import processing, memory-promotion bookkeeping, assist-waiver expiry and cancellation, `/mcp` tool calls from the `worker_call` queue (own slots, default 4 per replica, outside the investigation cap) and the daily retention purge (on a separate `roottrail_retention` connection pool used only by `safety.trace.TraceRetentionPurger`; no CronJob). Multiple replicas are supported: the queue uses `SKIP LOCKED` leases and every replica `LISTEN`s for the kill switch |
-| `ui` Deployment (nginx) | Serves the SPA. The public Ingress routes `/` to the UI and `/api` and `/auth` to `roottrail-api` on one origin; it does not route `/mcp` |
-| Internal Ingress | Routes only `/mcp` to `roottrail-api`, on the internal ingress class; never exposed to the internet (plan P3) |
+| `ui` Deployment (nginx) | Serves the SPA. The public Ingress (`ingress-public.yaml`) routes `/` to the UI and `/auth` plus the browser API prefixes, listed one by one (`roottrail.publicApiPaths`: `/api/v1/me`, `/api/v1/investigations`, ...), to `roottrail-api` on one origin. It never routes the machine-to-machine paths below; a new browser API prefix must be added to that list |
+| Internal Ingress | `ingress-internal.yaml`, on an internal ingress class: routes only the machine-to-machine paths to `roottrail-api`: the alert intake webhooks `/api/v1/intake`, the Mattermost callbacks `/api/v1/integrations/mattermost` and `/mcp` (plan P3, security review H1(e)). The chart fails if its host and class equal the public Ingress; its controller pods are allowed by `networkPolicy.internalIngressController.from` |
 | CNPG `Cluster` `roottrail-db` + `ScheduledBackup` | PostgreSQL + pgvector managed by the CloudNativePG operator (a cluster prerequisite): HA (1 primary + 2 replicas), managed roles `roottrail_migrator`, `roottrail_app`, `roottrail_retention`, `roottrail_gate` (release-gate scratch databases) and `roottrail_auditor` (read-only, content audit); the bootstrap SQL pre-creates the `vector` extension; backups retained 35 days (plan P1, P5, P16) |
 | Migration Job `roottrail-migrate` | Helm `post-install,pre-upgrade` hook running `roottrail-worker job migrate` (`alembic upgrade head`) from the app image under the `roottrail_migrator` role; the only place migrations run (R9). `post-install` rather than `pre-install` because the CNPG cluster and role Secrets are created by the same release; upgrades migrate `pre-upgrade`, before new pods roll. A first install must not use `helm install --wait` (API and worker stay unready until the post-install Job has migrated): install, then wait for the Job and the rollouts (plan P4, ADR-010) |
 | Content-audit CronJob `roottrail-content-audit` | Monthly by default (`roottrail.content-audit.schedule`; also run by hand before shadow mode for the import), backend image running `roottrail-worker job content-audit` as `roottrail_auditor` (`SELECT` only on the content tables): samples stored content, scans it for secrets and PII and writes a metadata-only report to its log, never to the database; a finding exits non-zero (SC-007, SC-012, plan P16, R26) |
@@ -769,7 +816,9 @@ the podinfo demo workload with a load generator, Prometheus (with demo alert rul
 (webhook to RootTrail on the host at `host.docker.internal:8080`), Elasticsearch 8.17.0 (not
 OpenSearch) fed by fluent-bit, Grafana and Mattermost 10.5.1 (with bot bootstrap). A Keycloak dev
 IdP, an OTel Collector and an optional vLLM CPU `model` profile are planned but not in the stack
-yet. `deploy/local/scripts/trigger-fault.ps1` injects faults (errors, latency, target down) for the
+yet (**T014a**, open): until then, quickstart runs create signed-in users such as the waiver approvers as
+server-side sessions, and the local Mattermost matches callbacks to sessions by username/email
+(`ALLOW_USERNAME_EMAIL_FALLBACK`, local only). `deploy/local/scripts/trigger-fault.ps1` injects faults (errors, latency, target down) for the
 validation scenarios. RootTrail itself runs on the host (`uv run roottrail-api`,
 `uv run roottrail-worker`, port 8080); locally, migrations run with `uv run alembic upgrade head` as
 `roottrail_migrator` before the processes start (they never migrate themselves).
@@ -996,9 +1045,9 @@ zero. Blocked attempts are reported separately (R15, R20, SC-005).
   silences APIs, Mattermost. `roottrail-api`: Postgres, IdP, OTel Collector and Mattermost (only
   the three callback follow-ups, enforced in code by the `CALLBACK_ONLY` guard; plan P15, P18).
   Migration Job and content-audit CronJob: Postgres only. Eval Jobs: Postgres and vLLM.
-- Required ingress: Ingress controller (`/` UI, `/api`, `/auth` per R14, plan P17); `/mcp` only on
-  the internal Ingress (PO-D(c)); alert sources and
-  Mattermost to the intake and callback paths. Intake accepts only allow-listed source networks
+- Required ingress: public Ingress controller (`/` UI, `/auth` and the browser API prefixes per R14, plan P17);
+  internal Ingress controller for `/mcp` (PO-D(c)), and for alert sources and Mattermost to the intake and
+  callback paths (security review H1(e)). Intake accepts only allow-listed source networks
   (PO-D(h)).
 
 #### 9.4.9 Kill switch and budgets
@@ -1378,11 +1427,12 @@ confirmation at review. Where the plan does not state a mitigation, the mitigati
 | 9 | **ServiceNow follow-on (feature 002) before pilot week 13.** The PRD's assist phase posts RCAs to ServiceNow tickets; 001 has no ServiceNow integration. 002 (INC read as an alert source, RCA as a work note, read-only otherwise) is targeted before week 13 | Teams working in ServiceNow do not see RCAs there until 002 lands | Product lead, with the tech lead | 002 builds on 001's alert-intake normaliser (FR-002) and delivery SPI pattern, which 001 keeps stable; the work note is the first write action and needs a policy grant and security review (plan P6) |
 | 10 | **Callback UX — DECIDED (product owner, 2026-12-09), closed.** Anti-replay makes Acknowledge and Useful/Not useful two clicks (button, then an ephemeral Confirm bound to the clicking user) | Slightly more friction; acknowledgement time is the Confirm press | Product lead | Accepted as designed (spec clarification 2026-12-09, FR-039; plan risk 10 closed). Grading rate (SC-008) is still watched in shadow mode |
 | 11 | **Owning-group data.** Per-service access control needs each pilot service's SSO groups and a group claim in tokens | Enabling a service blocked, or engineers locked out of their service | Platform/SRE engineers, with the IdP administrators | `owning_groups` is required to enable a service (it may be empty while the service is being onboarded, FR-040); verify group claims for pilot users during foundation |
-| 12 | **Encryption at rest and TLS in transit (security open item S2).** Not yet decided: TLS on every in-cluster hop (Ingress → app, app → Postgres, app → platform vLLM, connectors, Mattermost, OTel) or a mesh; encryption at rest for the CNPG volumes and backup store; key ownership and rotation | Security sign-off blocked until decided | Security and risk partner, with the platform team | *(Proposed:)* CNPG's built-in TLS for Postgres, TLS on both Ingresses, encrypted storage class and backup bucket; decide at week-1 sign-off (plan risk 12); placeholder task T190a implements the decision |
+| 12 | **Encryption at rest and TLS in transit (security open item S2; implementation task T190a, blocked on the sign-off).** Not yet decided: TLS on every in-cluster hop (Ingress → app, app → Postgres, app → platform vLLM, connectors, Mattermost, OTel) or a mesh; encryption at rest for the CNPG volumes and backup store; key ownership and rotation | Security sign-off blocked until decided | Security and risk partner, with the platform team | *(Proposed:)* CNPG's built-in TLS for Postgres, TLS on both Ingresses, encrypted storage class and backup bucket; decide at week-1 sign-off (plan risk 12); placeholder task T190a implements the decision |
 | 13 | **Similar-incident lag — DECIDED (product owner, 2026-12-09, plan P9).** New memory is retrieved only after the next promotion run (default daily); a regressing batch stays out until a waiver | Leads for a recurrence within a day of its first grade are missing | AI engineers (tech lead and product lead for waivers) | Accepted as designed (FR-042, §5.5); trigger the promotion by hand after the historical import; watch rejected batches in shadow mode |
 | 14 | **Assist gate for low-volume services — DECIDED (product owner, 2026-12-10, plan P14), closed.** A quiet service may not reach 20 graded shadow-mode RCAs within the 90-day look-back | Without an override the service would stay in shadow mode | Product lead, with the reliability lead | Dual-approval waiver (tech lead + product lead, reasons recorded, audited, 90 days, renewable; accuracy still shown; revert to shadow at expiry unless the gate is met) (FR-045, §5.6). Track `GET /services/{key}/assist-gate` per pilot service from week 5 |
 | 15 | **Postmortem links are not fetched** (FR-043). Only the link and the pasted text are stored | Memory reflects a postmortem only as far as the resolver pastes it (≤ 3,000 characters in Mattermost, ≤ 20,000 in the web UI) | Product lead | Accepted by design (no new egress); the grade dialog points to the web UI for longer postmortems |
 | 16 | **Mattermost callback follow-ups — DECIDED (product owner, 2026-12-10, plan P18), closed.** `roottrail-api` makes the three callback follow-ups itself (user lookup `GET /api/v4/users/{id}`, dialog open `POST /api/v4/actions/dialogs/open`, ephemeral Confirm `POST /api/v4/posts/ephemeral`) through `MattermostCallbackClient` over a narrow egress to Mattermost; the bot token is mounted in the API and the worker. Callbacks do not use the `worker_call` queue; `/mcp` tool calls still go through it and are executed by `roottrail-worker` (P15) | Callbacks no longer depend on the worker; the HTTP-facing process now holds the bot token (threat T13) | Tech lead, with the security and risk partner | `CALLBACK_ONLY` method + path guard in code, NetworkPolicy egress rule, audit of every call; no connector, model or Kubernetes access in the API; checklist item 16b |
+| 17 | **Benchmark replay is retrieval-only (T177a).** The pilot and memory-promotion suites do not yet re-run the investigation with the chat models | Release and promotion gates cannot catch prompt, routing or chat-model regressions | AI engineers | Build the full-pipeline replayer (T177a) before the pilot relies on the release gate; until then review prompt and routing changes against the synthetic suite in CI |
 
 ---
 

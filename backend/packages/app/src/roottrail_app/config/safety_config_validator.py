@@ -221,6 +221,22 @@ def platform_operator_group_rule(settings: Settings) -> Iterable[SafetyViolation
         )
 
 
+def mcp_audience_rule(settings: Settings) -> Iterable[SafetyViolation]:
+    """`/mcp` accepts only access tokens issued for it: an empty audience list would fall back
+    to the BFF client id, the audience of the login's ID tokens (T181)."""
+    mcp = settings.mcp
+    if (
+        mcp.enabled
+        and not settings.profile.allows_dev_overrides
+        and not any(a.strip() for a in mcp.audiences)
+    ):
+        yield SafetyViolation(
+            "roottrail.mcp.audiences",
+            "must list the audience of the IdP access tokens issued for /mcp (or set"
+            " roottrail.mcp.enabled to false)",
+        )
+
+
 def _any_address(cidr: str) -> bool:
     try:
         return ipaddress.ip_network(cidr, strict=False).prefixlen == 0
@@ -357,6 +373,7 @@ class SafetyConfigValidator:
         content_audit_rule,
         kpi_storm_rule,
         platform_operator_group_rule,
+        mcp_audience_rule,
         alert_source_rule,
         trusted_proxy_rule,
         mattermost_identity_rule,

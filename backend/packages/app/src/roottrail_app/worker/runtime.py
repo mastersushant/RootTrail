@@ -8,7 +8,8 @@ clients exist) and `/metrics` on the internal listener (port 9464, T051).
 
 The worker-call executor (T052a) claims `/mcp` tool calls in its own slots; the `MCP_TOOL_CALL`
 handler (the MCP tool executor over the decorated `ConnectorRegistry`, T181a with T052 wiring) is
-registered through `handlers`. Until then no kind is claimed and such calls time out.
+registered with the investigation path (`build_mcp_tool_executor`); a worker without it claims no
+kind, and such calls time out.
 
 Investigations (T094): the investigation path is built by
 `roottrail_app.wiring.investigation_wiring`; the queue loop (`InvestigationWorker`, woken by the
@@ -46,6 +47,8 @@ from roottrail_app.jobs.memory_promotion import (
     MEMORY_PROMOTION_TASK_NAME,
     build_memory_promotion_bookkeeping,
 )
+from roottrail_app.jobs.retention import retention_tasks
+from roottrail_app.mcp.tool_executor import build_mcp_tool_executor
 from roottrail_app.observability.health import CheckKind, HealthRegistry, database_check
 from roottrail_app.observability.telemetry import Telemetry
 from roottrail_app.observability.worker_http import serve_worker_http
@@ -184,6 +187,18 @@ class WorkerRuntime:
         redactor = PipelineRedactor(
             HmacPseudonymiser(settings.redaction.load_hmac_key().get_secret_value())
         )
+        investigations = (
+            investigation_factory(settings, engine)
+            if investigation_factory is not None
+            else default_investigation_factory(settings, engine)
+        )
+        if handlers is None and investigations is not None:
+            # T181a: `/mcp` tool calls run through the investigation path's decorated connectors.
+            handlers = {
+                WorkerCallKind.MCP_TOOL_CALL: build_mcp_tool_executor(
+                    settings, engine, investigations
+                )
+            }
         executor = WorkerCallExecutor(
             engine,
             settings.worker_call,
@@ -191,11 +206,6 @@ class WorkerRuntime:
             RedactingResultSanitizer(redactor),
             replica_id=replica_id(),
             listener=listener,
-        )
-        investigations = (
-            investigation_factory(settings, engine)
-            if investigation_factory is not None
-            else default_investigation_factory(settings, engine)
         )
         investigation_worker = None
         if investigations is not None:
@@ -301,6 +311,10 @@ class WorkerRuntime:
                     MEMORY_PROMOTION_TASK_NAME, MEMORY_PROMOTION_INTERVAL, bookkeeping.tick
                 )
             )
+        # T179: daily retention purge and partition maintenance (own roottrail_retention pool).
+        if self.redactor is not None:
+            for name, interval, tick in retention_tasks(self.settings, self.engine, self.redactor):
+                tasks.append(ScheduledTask(name, interval, tick))
         return tuple(tasks)
 
     async def run(self, stop: asyncio.Event) -> None:

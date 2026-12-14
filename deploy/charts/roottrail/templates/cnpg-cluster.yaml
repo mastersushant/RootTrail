@@ -6,7 +6,7 @@ CNPG Cluster roottrail-db (T054; plan P1, P5, P16; research R9, R26; data-model.
 - Managed roles: roottrail_migrator (owner of the database, DDL; migration Job only),
   roottrail_app (runtime DML), roottrail_retention (partition drop/purge; worker purger pool),
   roottrail_gate (CREATEDB for the roottrail_gate_* scratch databases; no CONNECT on roottrail),
-  roottrail_auditor (login only; SELECT grants come from Alembic revision 0013).
+  roottrail_auditor (login only; SELECT grants come from Alembic revision 0018).
   CONNECT on the roottrail database is revoked from PUBLIC and granted to the NOLOGIN group
   roottrail_connect, which every role except roottrail_gate joins. Table grants are written by
   the Alembic revisions, never here.
@@ -122,7 +122,7 @@ spec:
           name: {{ include "roottrail.dbRoleSecret" (dict "ctx" . "role" "gate") }}
       - name: {{ $roles.auditor.name }}
         ensure: present
-        comment: RootTrail content audit, SELECT only on the sampled content tables (revision 0013)
+        comment: RootTrail content audit, SELECT only on the sampled content tables (revision 0018)
         login: true
         superuser: false
         createdb: false

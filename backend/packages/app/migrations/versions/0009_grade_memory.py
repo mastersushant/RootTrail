@@ -24,7 +24,7 @@ Create Date: 2026-12-11
   (deferrable, checked at commit).
 
 `roottrail_auditor` gets its SELECT grants on `grade` and `incident_memory_entry` from revision
-0013 (T186a), not here.
+0018 (T186a), not here.
 """
 
 from collections.abc import Sequence

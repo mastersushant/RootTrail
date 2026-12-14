@@ -8,7 +8,7 @@ Roles (created outside the migrations: CNPG managed roles, or the local init scr
 support): `roottrail_migrator` runs this and owns every object; `roottrail_app` gets DML only (no
 DDL); `roottrail_retention` gets only what each table's revision grants explicitly (row-wise purges,
 tombstones, partition maintenance through SECURITY DEFINER functions).
-`roottrail_auditor` gets nothing here (its SELECT-only grants come from revision 0013, never default
+`roottrail_auditor` gets nothing here (its SELECT-only grants come from revision 0018, never default
 privileges, research R26). Default privileges below cover tables the migrator creates later;
 append-only tables revoke UPDATE/DELETE again in their own revisions (R10).
 """

@@ -27,7 +27,7 @@ through the decorated connector (policy → tracing → redaction → connector)
 investigation, and stores the redacted, capped result, which the API returns as the tool result.
 Errors map to MCP tool errors: `POLICY_DENIED` (scope, look-back or read-only guard),
 `BUDGET_EXHAUSTED`, `KILL_SWITCH_ACTIVE`, `TIMEOUT` (await timed out; the call is cancelled) and the
-`ConnectorError` subclasses. `roottrail-api` holds no connector credentials and no Kubernetes
+`ConnectorError` subclasses; the full list and shape are below. `roottrail-api` holds no connector credentials and no Kubernetes
 ServiceAccount token, so it cannot reach a data source itself.
 
 | Tool | Input (JSON schema summary) | Output |
@@ -39,6 +39,56 @@ ServiceAccount token, so it cannot reach a data source itself.
 | `k8s.workload_state` | `{cluster, namespace, kind, name? , labelSelector?}` | replicas, conditions, restarts, images, node, resource requests/limits |
 | `k8s.rollout_history` | `{cluster, namespace, deployment, since}` | revisions with image/config diffs and timestamps (deploy events) |
 | `git.recent_changes` | `{repo, branch?, paths?, since, until}` | commits (sha, author pseudonym, time, title, files changed stats), links |
+
+**Scope argument** (T181): every tool's published input schema is its Pydantic input model's
+schema plus two properties, `investigationId` (uuid) and `serviceKey` (service key); **exactly one**
+is required (enforced by the server; neither or both → `INVALID_ARGUMENTS`). `investigationId`
+charges the call to that investigation (its service's scope, its budget, its trace chain);
+`serviceKey` uses that service's scope and the caller's ad-hoc budget
+(`roottrail.mcp.adhoc-max-tool-calls`, 20, per caller and service in `roottrail.mcp.adhoc-window`,
+10 min). An unknown service or investigation, or one outside the caller's visible services
+(FR-040: owning groups; platform operators see all), → `ACCESS_DENIED`, without saying
+which. Disabled services (`enabled=false`, no intake routing) can still be queried by their owners;
+the kill switch still applies.
+
+**Authentication** (T181): `Authorization: Bearer <access token>`, a JWT signed by a key of the IdP
+JWKS, with `iss` = the IdP issuer, `aud` one of `roottrail.mcp.audiences` (required outside the
+local/test profiles), `exp` and `sub`; ID tokens are refused (`typ` claim `ID`, or a `nonce`
+claim). Missing or invalid → HTTP 401 (`WWW-Authenticate: Bearer`); without the OPERATOR role →
+HTTP 403. A session cookie is never accepted. The JWKS is refetched only for an unknown `kid`, at
+most once per 60 s.
+
+**Error shape**: tool errors are MCP tool results, not JSON-RPC errors:
+`{"isError": true, "structuredContent": {"error": "<CODE>", "message": "<optional, ≤600 chars>"},
+"content": [{"type": "text", "text": "<the same object as JSON>"}]}`. A success returns the tool's
+output model (camelCase) as `structuredContent` and as JSON text.
+
+| Code | When |
+|---|---|
+| `INVALID_ARGUMENTS` | arguments fail the tool's input schema, or not exactly one of `investigationId`/`serviceKey` (API: nothing enqueued) |
+| `UNKNOWN_TOOL` | no tool of that name |
+| `ACCESS_DENIED` | the service or investigation is unknown or not visible to the caller (nothing enqueued) |
+| `POLICY_DENIED` | scope, look-back or read-only guard refusal; also no configured connection or capability serves the query |
+| `BUDGET_EXHAUSTED` | the investigation's budget (verifier reserve held back) or the ad-hoc budget is spent |
+| `KILL_SWITCH_ACTIVE` | global or service kill switch active, or its state unconfirmed (fail closed) |
+| `TIMEOUT` | no worker completed the call within `roottrail.worker-call.mcp-timeout`; the call is cancelled |
+| `SourceUnavailable`, `SourceTimeout`, `SourceRejected`, `QueryInvalid` | the `ConnectorError` subclass the connector raised |
+| `INTERNAL_ERROR` | an unexpected worker failure (logged by type only; nothing unredacted is stored) |
+
+**Tracing of ad-hoc calls**: a `serviceKey` call has no investigation, so it writes no
+`trace_step` rows (the hash-chained trace belongs to an investigation); its record is the
+`worker_call` row (caller, groups, service, tool, validated arguments, redacted result or error
+code; deleted 24 h after completion) plus the `EXTERNAL_CALL` / `EXTERNAL_CALL_BLOCKED` audit
+events with `investigation_id` null. A call charged to an investigation writes `TOOL_CALL` /
+`TOOL_RESULT` steps in that investigation's trace in phase `CONTROL`, and its audit events carry
+the investigation id.
+
+**Budget visibility is one-way**: a call charged to an investigation rebuilds its ledger from the
+checkpointed `Investigation.budget_snapshot` (limits, start) and `usage.tool_calls` plus the MCP
+calls already charged to it, so MCP calls see the investigation's spend; the running
+investigation's in-memory ledger does not see MCP calls made during the run. An investigation past
+its wall-clock deadline (e.g. completed) returns `BUDGET_EXHAUSTED`; one not started yet uses its
+service's budget from the call time.
 
 Constraints shared by all tools: `start/end/since` must be within the service's look-back caps;
 `dataSource/cluster/namespace/indexPattern/repo` must be in the service scope; results are capped

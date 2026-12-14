@@ -28,7 +28,7 @@ Create Date: 2026-12-13
   `benchmark_run`.
 
 Every table is kept: `roottrail_app` gets no DELETE or TRUNCATE. `roottrail_auditor` gets nothing
-here.
+here (its SELECT on `historical_incident` comes from revision 0018).
 """
 
 from collections.abc import Sequence

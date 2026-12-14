@@ -31,6 +31,13 @@ key named like a password, token or key, an `*.env` variable ending in `TOKEN`, 
 | `vllm`, `connectors[]` | see `values.yaml` | worker |
 | `settings.ackTracking.sources.<name>.secretName` | `token`, or `username` + `password` (silences API) | worker |
 
+Connector connections (`roottrail.connectors.connections.<name>`, the `connectionRef` of a
+service's data sources: type and base URL) have no dedicated chart value yet. Set them on the
+worker only, as one JSON variable, for example
+`worker.env.ROOTTRAIL__CONNECTORS: '{"connections":{"prom":{"type":"prometheus","options":{"base-url":"http://prometheus.monitoring:9090"}}}}'`
+(shape as in `deploy/local/scripts/_roottrail.ps1`), plus a `networkPolicy.egress.*` rule for each
+target. Their credentials come from `secrets.connectors`.
+
 ## Pilot hardening (Phase 4, US7)
 
 ### 1. Mattermost bot: custom role with `create_post_ephemeral` only
@@ -168,6 +175,21 @@ Button contexts are signed with `key`. To rotate without breaking buttons alread
   (`https://<internal host>/api/v1/integrations/mattermost/dialogs`). Without it the **Correct** /
   **Partially correct** / **Wrong** buttons cannot open the dialog (the `ChatWriteGuard` refuses a
   dialog URL that is not on this list).
+
+### 8. Monitoring (`serviceMonitor.*`, T183)
+
+With `serviceMonitor.enabled` (on in `values-pilot.yaml`, off by default) the chart renders two
+Prometheus Operator `ServiceMonitor`s, `roottrail-api` and `roottrail-worker`. They scrape
+`/metrics` (the OpenTelemetry Prometheus exporter) on the port named `metrics` of the headless
+Services `roottrail-api-metrics` (`api.metricsPort`, required: the render fails without it) and
+`roottrail-worker-metrics` (`worker.healthPort`), never the API port. The cluster needs the
+`monitoring.coreos.com` CRDs; set `serviceMonitor.labels` to what the Prometheus
+`serviceMonitorSelector` matches, and run Prometheus in a namespace `networkPolicy.monitoring`
+admits. `interval` (30s) and `scrapeTimeout` (10s) are per endpoint.
+
+The CNPG cluster runs with `jit: "off"` (`database.postgresqlParameters`): JIT compilation cost
+~0.5 s on the investigation list query (UNGRADED filter) that otherwise runs in under 1 ms at 100k
+investigations (T187).
 
 ## Grading, acknowledgements and reminders (Phase 6, US3)
 

@@ -40,6 +40,12 @@ class OidcSettings(BaseModel):
     clock_skew: timedelta = Field(default=timedelta(seconds=60), ge=timedelta(0))
     http_timeout: timedelta = Field(default=timedelta(seconds=10), gt=timedelta(0))
     metadata_ttl: timedelta = Field(default=timedelta(hours=1), gt=timedelta(0))
+    jwks_max_age: timedelta = Field(
+        default=timedelta(hours=1), ge=timedelta(minutes=5), le=timedelta(hours=24)
+    )
+    """`roottrail.security.oidc.jwks-max-age`: the cached JWKS is refetched on the first
+    validation after this age, so a key the IdP revoked without a new `kid` stops being trusted
+    (security review L-R7b)."""
 
     @property
     def configured(self) -> bool:

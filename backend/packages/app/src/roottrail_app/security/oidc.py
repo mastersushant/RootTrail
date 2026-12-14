@@ -10,10 +10,14 @@ Errors surface as `OidcError` with a fixed, content-free reason; IdP responses a
 logged or returned to the browser.
 """
 
+import base64
+import json
+import logging
+import math
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, Final, cast
 
 import httpx2
 from authlib.integrations.httpx_client import AsyncOAuth2Client
@@ -24,6 +28,7 @@ from joserfc.jwk import KeySet
 from roottrail_app.config.security_settings import OidcSettings
 
 __all__ = [
+    "AccessTokenClaims",
     "IdTokenClaims",
     "OidcClient",
     "OidcError",
@@ -32,6 +37,26 @@ __all__ = [
 ]
 
 _DISCOVERY_PATH = "/.well-known/openid-configuration"
+JWKS_REFRESH_INTERVAL_S: Final = 60.0
+"""At most one JWKS fetch attempt per this many seconds (unknown `kid`, or a stale cache)."""
+JWKS_STALE_GRACE_S: Final = 300.0
+"""When refetching a JWKS older than `jwks_max_age` fails, its keys stay trusted for this long
+past the max age (an IdP blip); after that validation fails closed until a refetch succeeds."""
+
+_log = logging.getLogger(__name__)
+
+
+def _header_kid(token: str) -> str | None:
+    """The `kid` of a compact JWS header, unverified; `None` when absent or unreadable."""
+    try:
+        segment = token.split(".", 1)[0]
+        header: object = json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(header, dict):
+        return None
+    kid = cast("dict[str, object]", header).get("kid")
+    return kid if isinstance(kid, str) else None
 
 
 class OidcError(Exception):
@@ -62,6 +87,14 @@ class IdTokenClaims:
     display_name: str
     groups_claim: object
     """Raw value of the configured group claim; normalised by `role_mapper.groups_from_claim`."""
+
+
+@dataclass(frozen=True, slots=True)
+class AccessTokenClaims:
+    """A validated bearer access token (`/mcp`): subject and the raw group claim."""
+
+    subject: str
+    groups_claim: object
 
 
 def _str(document: Mapping[str, object], key: str) -> str:
@@ -107,6 +140,8 @@ class OidcClient:
         self._metadata: ProviderMetadata | None = None
         self._metadata_at = 0.0
         self._jwks: KeySet | None = None
+        self._jwks_fetched_at = -math.inf
+        self._jwks_attempted_at = -math.inf
 
     async def aclose(self) -> None:
         await self._http.aclose()
@@ -117,7 +152,19 @@ class OidcClient:
         ttl = self._settings.metadata_ttl.total_seconds()
         if self._metadata is not None and self._clock() - self._metadata_at < ttl:
             return self._metadata
-        document = await self._get_json(self._issuer + _DISCOVERY_PATH)
+        try:
+            document = await self._get_json(self._issuer + _DISCOVERY_PATH)
+        except OidcError as exc:
+            if self._metadata is None:
+                raise
+            # An IdP blip: keep the cached endpoints (the issuer is configured, keys are
+            # governed by the JWKS max age) and retry in JWKS_REFRESH_INTERVAL_S.
+            _log.warning(
+                "OIDC discovery refetch failed; keeping the cached metadata",
+                extra={"reason": exc.reason},
+            )
+            self._metadata_at = self._clock() - ttl + JWKS_REFRESH_INTERVAL_S
+            return self._metadata
         issuer = _str(document, "issuer")
         if issuer.rstrip("/") != self._issuer:
             raise OidcError("issuer_mismatch")
@@ -152,14 +199,39 @@ class OidcClient:
         return cast("Mapping[str, object]", document)
 
     async def _key_set(self, *, refresh: bool = False) -> KeySet:
-        if self._jwks is None or refresh:
-            metadata = await self.metadata()
-            document = await self._get_json(metadata.jwks_uri)
+        """The JWKS: fetched when absent, on `refresh` (an unknown `kid`, throttled by the
+        caller) or once older than `jwks_max_age` (throttled to one attempt per
+        `JWKS_REFRESH_INTERVAL_S`). A failed refetch keeps the cached keys only up to
+        `JWKS_STALE_GRACE_S` past the max age; then it fails closed."""
+        now = self._clock()
+        age = now - self._jwks_fetched_at
+        max_age = self._settings.jwks_max_age.total_seconds()
+        stale = self._jwks is not None and age >= max_age
+        due = stale and now - self._jwks_attempted_at >= JWKS_REFRESH_INTERVAL_S
+        if self._jwks is None or refresh or due:
+            self._jwks_attempted_at = now
             try:
-                self._jwks = KeySet.import_key_set(cast("Any", document))
-            except (JoseError, ValueError, TypeError, KeyError) as exc:
-                raise OidcError("jwks_invalid") from exc
+                self._jwks = await self._fetch_key_set()
+                self._jwks_fetched_at = self._clock()
+                return self._jwks
+            except OidcError as exc:
+                if self._jwks is None:
+                    raise
+                _log.warning(
+                    "JWKS refetch failed; keeping the cached keys",
+                    extra={"reason": exc.reason, "age_s": int(age)},
+                )
+        if age >= max_age + JWKS_STALE_GRACE_S:
+            raise OidcError("jwks_unavailable")  # never trust revoked-maybe keys indefinitely
         return self._jwks
+
+    async def _fetch_key_set(self) -> KeySet:
+        metadata = await self.metadata()
+        document = await self._get_json(metadata.jwks_uri)
+        try:
+            return KeySet.import_key_set(cast("Any", document))
+        except (JoseError, ValueError, TypeError, KeyError) as exc:
+            raise OidcError("jwks_invalid") from exc
 
     # -- authorization code flow -------------------------------------------------------------
 
@@ -258,15 +330,60 @@ class OidcClient:
             groups_claim=claims.get(self._settings.groups_claim),
         )
 
-    async def _decode(self, id_token: str) -> jwt.Token:
+    async def validate_access_token(
+        self, access_token: str, *, audiences: frozenset[str]
+    ) -> AccessTokenClaims:
+        """Verify a bearer access token (a JWT signed with an IdP JWKS key; `/mcp`, T181).
+
+        Signature (configured algorithms only), `iss` (exact), `aud` (one of `audiences`; the
+        client id when empty), `exp` and `sub`; ID tokens (`typ` claim `ID`, or a `nonce`) are
+        refused. Raises `OidcError("access_token_invalid")`.
+        """
+        metadata = await self.metadata()
+        try:
+            decoded = await self._decode(access_token)
+        except (JoseError, ValueError) as exc:
+            raise OidcError("access_token_invalid") from exc
+        claims: dict[str, Any] = decoded.claims
+        wanted = sorted(audiences or {self._client_id})
+        registry = jwt.JWTClaimsRegistry(
+            now=int(self._clock()),
+            leeway=int(self._settings.clock_skew.total_seconds()),
+            iss={"essential": True, "value": metadata.issuer},
+            aud={"essential": True, "values": wanted},
+            sub={"essential": True},
+            exp={"essential": True},
+        )
+        try:
+            registry.validate(claims)
+        except JoseError as exc:
+            raise OidcError("access_token_invalid") from exc
+        subject = claims["sub"]
+        if not isinstance(subject, str) or not subject:
+            raise OidcError("access_token_invalid")
+        # An ID token is not a bearer credential: Keycloak marks it `typ: ID`, and only an ID
+        # token carries the login `nonce`.
+        typ = claims.get("typ")
+        if (isinstance(typ, str) and typ.lower() == "id") or "nonce" in claims:
+            raise OidcError("access_token_invalid")
+        return AccessTokenClaims(
+            subject=subject, groups_claim=claims.get(self._settings.groups_claim)
+        )
+
+    async def _decode(self, token: str) -> jwt.Token:
+        """Verify against the cached JWKS. The JWKS is refetched only for a `kid` it does not
+        hold (the IdP rotated its keys), at most once per `JWKS_REFRESH_INTERVAL_S`: a forged
+        token with a known `kid`, or a flood of unknown ones, cannot make us hammer the IdP."""
         algorithms = list(self._settings.allowed_algorithms)
         key_set = await self._key_set()
-        try:
-            return jwt.decode(id_token, key_set, algorithms=algorithms)
-        except JoseError:
-            # The IdP may have rotated its keys: refresh once and retry.
+        kid = _header_kid(token)
+        if (
+            kid is not None
+            and not any(key.kid == kid for key in key_set)
+            and self._clock() - self._jwks_attempted_at >= JWKS_REFRESH_INTERVAL_S
+        ):
             key_set = await self._key_set(refresh=True)
-            return jwt.decode(id_token, key_set, algorithms=algorithms)
+        return jwt.decode(token, key_set, algorithms=algorithms)
 
     async def end_session_url(self, *, id_token_hint: str | None) -> str | None:
         """RP-initiated logout URL, or None when the IdP has no end-session endpoint."""

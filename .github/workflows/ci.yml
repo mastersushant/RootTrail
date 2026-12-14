@@ -96,7 +96,7 @@ jobs:
   helm:
     name: helm lint + kubeconform
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
@@ -138,6 +138,10 @@ jobs:
       # roottrail-config
       - name: Chart render assertions
         run: uv run --no-project --with pyyaml python deploy/charts/roottrail/tests/assert_render.py
+      # Every key the chart hands the api, worker, eval and release-gate processes loads into
+      # their Settings (T188: an eval-only key in roottrail-config crash-looped the api/worker)
+      - name: Chart config keys load into Settings
+        run: uv run pytest backend/packages/app/tests/test_chart_settings_keys.py
 
   images:
     name: container images

@@ -54,6 +54,7 @@ from roottrail_app.wiring.memory_wiring import (
     build_memory_embedding_task,
     build_similar_incident_retriever,
 )
+from roottrail_app.workercall.adhoc_trace import AdHocTraceRouter
 from roottrail_connectors.spi import Connector
 from roottrail_delivery.delivery_service import DeliveryService
 from roottrail_delivery.mattermost import (
@@ -183,7 +184,10 @@ def build_investigation_runtime(
     redactor = PipelineRedactor(
         HmacPseudonymiser(settings.redaction.load_hmac_key().get_secret_value())
     )
-    writer = SessionTraceWriter(sessions, TraceStepStore(redactor), AuditEventStore(redactor))
+    # T181a: ad-hoc `/mcp` tool calls have no investigation trace chain (AdHocTraceRouter).
+    writer = AdHocTraceRouter(
+        SessionTraceWriter(sessions, TraceStepStore(redactor), AuditEventStore(redactor))
+    )
     kill_state = KillSwitchState(clock, settings.kill_switch)
     kill_switch = KillSwitchGuard(kill_state)
     db_url = settings.db.require_url()

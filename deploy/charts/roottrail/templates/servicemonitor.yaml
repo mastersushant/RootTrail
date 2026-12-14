@@ -1,0 +1,43 @@
+{{- /*
+ServiceMonitors (Prometheus Operator, monitoring.coreos.com/v1; T183) for the OpenTelemetry
+Prometheus exporters of roottrail-api and roottrail-worker. Optional: serviceMonitor.enabled
+(off by default, on in values-pilot.yaml; the cluster must have the Prometheus Operator CRDs).
+
+Each scrapes only the port named `metrics` of its component's headless metrics Service:
+roottrail-api-metrics (api.metricsPort, security review M1) and roottrail-worker-metrics
+(worker.healthPort). The selector also matches the roottrail-api Service, but that one has no
+`metrics` port, so the API port is never scraped. The NetworkPolicy admits
+networkPolicy.monitoring to those two ports only.
+*/ -}}
+{{- $sm := .Values.serviceMonitor }}
+{{- if $sm.enabled }}
+{{- if not .Values.api.metricsPort }}
+{{- fail "serviceMonitor.enabled needs api.metricsPort: roottrail-api is scraped only on its separate metrics listener (security review M1)" }}
+{{- end }}
+{{- range $component := list "api" "worker" }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: roottrail-{{ $component }}
+  labels:
+    {{- include "roottrail.componentLabels" (dict "ctx" $ "component" $component) | nindent 4 }}
+    {{- with $sm.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "roottrail.selectorLabels" (dict "ctx" $ "component" $component) | nindent 6 }}
+  namespaceSelector:
+    matchNames:
+      - {{ $.Release.Namespace }}
+  endpoints:
+    - port: metrics
+      path: /metrics
+      scheme: http
+      interval: {{ $sm.interval }}
+      scrapeTimeout: {{ $sm.scrapeTimeout }}
+      honorLabels: false
+{{- end }}
+{{- end }}

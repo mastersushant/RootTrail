@@ -316,11 +316,35 @@ def test_app_cannot_run_partition_functions(postgres: RoottrailPostgres) -> None
         conn.execute("SELECT roottrail.drop_partitions_before('trace_step', now())")
 
 
-@pytest.mark.parametrize("table", ["service", "trace_step", "audit_event", "alembic_version"])
-def test_auditor_has_no_grants_yet(postgres: RoottrailPostgres, table: str) -> None:
-    # Its SELECT-only grants come from revision 0013 (T186a); nothing implicit before that.
+@pytest.mark.parametrize("table", ["service", "audit_event", "alembic_version", "kill_switch"])
+def test_auditor_cannot_read_unaudited_tables(postgres: RoottrailPostgres, table: str) -> None:
+    # Revision 0018 (T186a) grants SELECT on the seven audited tables only; nothing implicit.
     with postgres.connect(DbRole.AUDITOR) as conn, pytest.raises(errors.InsufficientPrivilege):
         conn.execute(_q("SELECT 1 FROM {t}", "roottrail", table))
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [
+        ("trace_step", "created_at"),
+        ("evidence_item", "created_at"),
+        ("rca_report", "created_at"),
+        ("alert", "last_seen_at"),
+    ],
+)
+def test_auditor_reads_audited_tables_only(
+    postgres: RoottrailPostgres, table: str, column: str
+) -> None:
+    ident = sql.Identifier("roottrail", table)
+    with postgres.connect(DbRole.AUDITOR) as conn:
+        conn.execute(sql.SQL("SELECT 1 FROM {t} LIMIT 1").format(t=ident))
+    for statement in (
+        sql.SQL("DELETE FROM {t}").format(t=ident),
+        sql.SQL("UPDATE {t} SET {c} = {c}").format(t=ident, c=sql.Identifier(column)),
+        sql.SQL("INSERT INTO {t} DEFAULT VALUES").format(t=ident),
+    ):
+        with postgres.connect(DbRole.AUDITOR) as conn, pytest.raises(errors.InsufficientPrivilege):
+            conn.execute(statement)
 
 
 def test_global_kill_switch_row_is_seeded_and_kept(postgres: RoottrailPostgres) -> None:
